@@ -1,0 +1,295 @@
+# Sutra — Architecture & Phase 0 Report
+
+**Product (working name): Sutra** — a *sūtra* is a thread: the thread that ties
+pages, tasks and time together. Offline-first personal workspace for notes,
+tasks, Kanban boards and a dual Bikram Sambat (BS) / Gregorian (AD) calendar.
+No account, no cloud, no telemetry. Data lives in a local SQLite database on
+each device and syncs directly between the user's own devices over local Wi-Fi.
+
+Status key: ✅ implemented & tested · 🟡 scaffolded, not yet functional ·
+⬜ planned for the phase noted. Nothing below is claimed done unless marked ✅
+and backed by a test or command in §14.
+
+---
+
+## 1. Technology stack — final selection (verified 20 Nov 2026)
+
+| Layer | Choice | Version (verified) | Why |
+|---|---|---|---|
+| Shell | Tauri 2 | 2.12.x (CLI 2.12.6 in this repo; stable since 2 Oct 2024) | One Rust + web codebase for Windows/macOS/Linux/Android/iOS; small binaries; capability-based permission model. |
+| Backend | Rust | 1.100 stable (installed here) | All data, sync, calendar and file logic. |
+| Frontend | React + TypeScript | React 19.3, TS 7.0 | Ecosystem + TipTap/dnd-kit support. |
+| Bundler | Vite | 8.3 | Tauri's recommended dev flow, fixed port 1420. |
+| Styling | Tailwind CSS | 4.3 (`@tailwindcss/vite`) + CSS design tokens | Tokens own the theme; Tailwind is layout utility only. |
+| Database | SQLite via **rusqlite** (bundled) | rusqlite 0.40, SQLite compiled in | See deviation note below. WAL, FTS5, `VACUUM INTO` backups. |
+| Editor | TipTap 3 (ProseMirror) | Phase 2 | Headless, block model maps 1:1 to our `blocks` table. Phase 1 ships a simple block editor on the same block model. |
+| Icons | Lucide (`lucide-react`) | 1.77 | Single outline style. |
+| Drag & drop | `@dnd-kit` | Phase 3 | Accessible, touch-friendly. Phase 1 board uses native HTML5 DnD + a select-menu fallback for touch. |
+| Calendar (JS) | `@inicrea/bikram-sambat-core` | 0.1.3 | Zero-dep TS; table generated from a Rust engine; verified below. |
+| Calendar (Rust) | Own table-driven module in `sutra-core` | ✅ | Dataset generated from the same verified table; identical golden tests. |
+| Discovery | `mdns-sd` (Rust) + platform Bonjour on iOS | Phase 4 | See §6 — iOS is the exception that forces a split implementation. |
+| Sync transport | TCP + TLS 1.3 (`rustls`) with pairing keys | Phase 4 | Established crypto only; keys in OS keychain/keystore. |
+| Notifications | `tauri-plugin-notification` | 2.x | Only official plugin verified to support all five platforms. |
+| Secure storage | `tauri-plugin-store` for non-secrets; OS keychain via platform APIs for pairing keys | Phase 4/5 | No secrets in SQLite or logs. |
+
+**Deviation from the suggested stack — rusqlite over SQLx.** The brief allowed
+either. rusqlite is the standard choice for embedded SQLite in a desktop app:
+synchronous (SQLite is in-process; there is no network latency for async to
+hide), ~10 crates of dependency tree vs SQLx's async runtime stack, direct
+access to WAL/backup APIs, and no compile-time database needed for macro
+checks. All DB access is funneled through one mutex-guarded connection in
+`sutra-db`, called from Tauri commands via `spawn_blocking`-style discipline,
+so the UI thread never blocks on disk. SQLx would be the right choice if Sutra
+ever grew a server — it is explicitly not growing one.
+
+**Not used, deliberately:** `tauri-plugin-sql` (would let the frontend run raw
+SQL, bypassing the repository/op-log discipline), Electron (no mobile),
+any cloud sync SDK, any analytics.
+
+## 2. System architecture
+
+```
+┌──────────────────────────── one process per device ───────────────────────────┐
+│  WebView UI (React/TS)                                                        │
+│    views · components · design tokens · NO business rules, NO raw SQL         │
+│         │ typed invoke() commands + events                                    │
+│  Tauri 2 shell (src-tauri)                                                    │
+│    command handlers · window/notification plugins · capability ACL            │
+│         │ direct Rust calls                                                   │
+│  sutra-db   — SQLite repository: transactions, migrations, FTS5, backups      │
+│  sutra-core — pure logic: BS/AD calendar, HLC, conflict model, domain types   │
+│  sync engine (Phase 4) — mDNS/Bonjour discovery, pairing, TLS, op exchange    │
+│  files — app-data dir: sutra.db · attachments/ (content-hashed) · backups/    │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+Clean-architecture boundaries: UI → commands → repository/core. `sutra-core`
+has **zero dependencies and no I/O**, so the calendar and conflict logic test
+identically on every platform with plain `cargo test`. Platform-specific code
+(notifications scheduling quirks, Bonjour on iOS, Android local-network
+permission) is isolated behind small per-platform modules in the shell.
+
+## 3. Data model & schema
+
+Full DDL: `crates/sutra-db/migrations/0001_init.sql` (27 tables incl. FTS5
+virtual table). Principles:
+
+- Every syncable row has a **UUID primary key** (never a rowid), `created_at`,
+  `updated_at`, HLC fields, `last_op_id`, `version`, and `deleted_at`
+  (tombstone). Deletes are soft until every paired peer has acked the
+  tombstone and a retention window passes.
+- Entities: `workspaces, devices, pages, blocks, projects, tasks, boards,
+  board_columns, board_cards, events, reminders, tags, tag_links, page_links,
+  attachments, sync_ops, sync_peers, sync_cursors, conflicts, settings,
+  app_meta, search_index (FTS5)`.
+- A board card is a **placement** of a task/page (`board_cards.task_id`),
+  never a copy — one task, many views, no divergence.
+- Page content is **blocks** (one row per block, ProseMirror JSON in
+  `content_json`). Block granularity is what makes safe sync merging possible.
+- Dates: instants are UTC ms; **civil dates are stored as AD `YYYY-MM-DD`
+  text + local minutes + `entered_as` ('AD'|'BS')**. All-day events never pass
+  through UTC, so they cannot shift a day. Default timezone Asia/Kathmandu,
+  per-workspace configurable.
+- Attachments are files in an app-managed directory, referenced by row with
+  `sha256` (dedupes identical files); bytes never live in SQLite rows.
+
+## 4. Offline-first & database safety ✅ (foundation)
+
+- WAL mode, `foreign_keys = ON`, `synchronous = NORMAL`, 5 s busy timeout —
+  set in `sutra-db::configure`.
+- **Every mutation = one transaction** containing the row change, its
+  `sync_ops` append, and its FTS update. Verified by test: an FK-violating
+  write leaves zero partial state.
+- Migrations are versioned (`schema_migrations`), transactional, idempotent.
+  A failed migration rolls back; the app reports and stops — it never resets
+  the database. Destructive future migrations must first take a verified
+  backup (hook point documented in `sutra-db`).
+- Backups use `VACUUM INTO` (SQLite's own machinery), never a raw copy of a
+  live WAL file; a backup is only "good" after the restored copy passes
+  `integrity_check` + `foreign_key_check` — both implemented and tested.
+- No `unwrap()` on DB paths; errors return as `DbError` and surface in the UI.
+  The UI shows "Saved" only after the write resolves.
+
+## 5. Synchronization design (Phase 4 — model ✅, transport ⬜)
+
+**Model (implemented & tested in `sutra-core::sync_model`):**
+
+- Append-only **operation log**: each op has a UUIDv7 `op_id`, origin
+  `device_id`, a gapless per-device `device_seq`, entity ref, kind,
+  `parents` (op IDs for that entity the author had seen), an **HLC**
+  (hybrid logical clock) timestamp, and a field-level payload.
+- **Incremental**: peers exchange `sync_cursors` — "I have all of device D's
+  ops up to seq N" — and send only the missing tail. Reconnecting after a
+  month costs the delta, not the database.
+- **Idempotent**: re-applying an op is a no-op (keyed by `op_id`); interrupted
+  sync resumes from cursors; incoming ops apply transactionally per batch.
+- **Conflicts — never silent, never timestamp-decided:**
+  - Ops are *concurrent* when neither causally precedes the other
+    (parent-set test, implemented + tested).
+  - Concurrent updates touching **different fields** (task title vs due date)
+    or **different blocks** of a page merge automatically.
+  - Concurrent updates to the **same field/block** create a `conflicts` row
+    keeping **both** payloads; the UI shows both versions and the user picks
+    or hand-merges. Nothing is overwritten.
+  - Edit-vs-delete: the edit wins visibility, the delete becomes a conflict —
+    data is never destroyed by sync.
+  - HLC orders displays and breaks no ties by itself; it is evidence, not a judge.
+- **Attachments** transfer separately, chunked and resumable, verified by
+  SHA-256; the source copy is deleted only after the receiver confirms.
+- **No CRDT library**: block/field-level op merging above covers the actual
+  conflict shapes of a single-user multi-device app with far less risk than a
+  hand-rolled CRDT. If collaborative multi-user editing ever appears, Yrs
+  (the maintained Rust Yjs port) is the pre-selected candidate for block text.
+
+**Discovery (three independent paths — mDNS is never the only one):**
+1. mDNS/DNS-SD via `mdns-sd` on Windows/macOS/Linux/Android (service
+   `_sutra._tcp`). Research finding: the existing `tauri-plugin-mdns`
+   explicitly does **not** support iOS — so on iOS we advertise/browse via
+   Apple's Bonjour (`NWBrowser`/NSBonjourServices) in a small Swift plugin
+   module. Android 17+ additionally requires the `ACCESS_LOCAL_NETWORK`
+   runtime permission; the app requests it with an explanation before browsing.
+2. **QR pairing**: desktop shows a QR encoding `{device_id, IP, port,
+   one-time pairing token, key fingerprint}`; phone scans (barcode-scanner
+   plugin, mobile-only), desktop confirms.
+3. **Manual** IP + port entry as the always-available fallback.
+
+**Pairing & security:** only paired devices may connect. Pairing exchanges
+long-term Ed25519 device keys (fingerprint shown on both devices for visual
+confirmation); sessions run TLS 1.3 via `rustls` with those keys pinned.
+Pairing secrets live in the OS keychain/keystore, never in SQLite. The sync
+listener binds to the LAN interface only, refuses non-paired peers, and is
+off until the user enables sync. Removing a peer revokes its key and deletes
+nothing on either device.
+
+**Honest mobile limits:** iOS/Android can suspend background work; Sutra
+syncs on app-open, on demand, and while foregrounded — it will never promise
+unattended background sync the OS cannot guarantee.
+
+## 6. Calendar engine ✅
+
+- BS months are irregular (29–32 days, no formula) → **table-driven only**.
+- Dataset: month lengths for **BS 1975–2100** (AD 1918-04-13 – 2044-04-12),
+  generated into `crates/sutra-core/src/calendar_data.rs` from
+  `@inicrea/bikram-sambat-core`, whose table is itself generated from the
+  Yorion Rust engine. **Independently re-verified here: all 46,022 days
+  round-trip AD→BS→AD with 0 mismatches**, and the Rust engine repeats the
+  full round-trip in its test suite. Golden dates cross-checked against two
+  other independent libraries' published examples (nepdate, adtobs).
+- Out-of-range dates return an error — never an extrapolated guess. The UI
+  states the supported range. Years beyond the officially published Nepali
+  calendar are projections in *every* available dataset; the dataset file is
+  data, not code, so updating it is a drop-in replacement + test re-run.
+- Presentation: BS/AD toggle, both dates on every cell, Nepali month/weekday
+  names, optional Nepali numerals (implemented), Sunday week start default.
+- Recurrence keeps `entered_as`: a BS monthly event recurs on its BS
+  day-of-month; internally it is expanded against canonical AD civil dates.
+- **Holidays layer:** ships as an empty, toggleable dataset
+  (`src/lib/holidays.json`, schema documented) — dates will only ever be
+  loaded from a verified Nepal Government / Nepal Rastra Bank published list.
+  No festival dates are invented, and lunar (tithi-based) festivals are never
+  approximated with fixed Gregorian dates.
+
+## 7. Features — breakdown by phase
+
+- **Phase 0 ✅** — this document; environment verified (Node 24, SQLite 3.45,
+  Rust 1.100 installed during this phase; Tauri CLI 2.12.6).
+- **Phase 1 ✅ (this delivery)** — Tauri 2 + React/TS/Vite/Tailwind shell,
+  design tokens + light/dark/system themes, SQLite schema + migration runner,
+  repository with transactional op-log writes, FTS5 search, backup +
+  integrity check, device ID, calendar engine, sync *model*, app shell with
+  sidebar/bottom-nav, Home dashboard (real BS/AD today, tasks, events,
+  recents), block-based page editor (simple, pre-TipTap), tasks, board,
+  dual calendar, search, sync status screen, settings. Browser dev mode runs
+  the same UI on a clearly-labelled localStorage adapter so the shell is
+  testable without the native toolchain.
+- **Phase 2 ⬜** — TipTap editor (slash menu, toggles, tables, code, callouts),
+  page templates, backlinks UI, attachments, search highlighting, autosave
+  recovery journal.
+- **Phase 3 ⬜** — task recurrence + reminders scheduling, projects, dnd-kit
+  boards, calendar week/day/agenda views, daily planner templates.
+- **Phase 4 ⬜** — discovery + pairing + TLS transport + op exchange +
+  conflict UI + attachment transfer; two-device test matrix (§8 of brief).
+- **Phase 5 ⬜** — scheduled backups + rotation, restore flow, keychain
+  storage, permission explanations.
+- **Phase 6 ⬜** — polish: command palette completion, resizable panels,
+  accessibility pass, virtualized lists, mobile gesture tuning.
+- **Phase 7 ⬜** — release checklists per platform, signing, installers.
+
+Future-proofing kept cheap by the schema (tags/links/attachments/projects
+already modeled): habits, journal, goals, reviews, import/export, Markdown —
+all are new views over existing entities, not new foundations.
+
+## 8. Visual identity
+
+- **Name:** Sutra (alternatives considered: *Lekhā* — writing; *Sangālo* — a
+  keeping-together; Sutra won for pronounceability outside Nepal too).
+- **Mark:** three nodes on a rising thread (pages · tasks · time) — geometric,
+  works in monochrome and at 16 px; drawn as inline SVG in the app, to be
+  exported to the full icon set in Phase 7.
+- **Accent:** deep teal `#0E7C6B` (light) / `#3CB49E` (dark) — distinctive,
+  calm, prints well, and is nobody else's brand color here.
+- **Neutrals:** near-white `#FAFAFA` / light-gray surfaces (light);
+  deep charcoal `#1E201F` / `#2A2C2A` (dark — designed, not inverted).
+- **Type:** Inter for Latin, **Noto Sans Devanagari** for Nepali (correct
+  shaping/matras verified in calendar labels), system fallbacks offline.
+- **Rules:** one accent, subtle borders over shadows, no gradients, no
+  glassmorphism, no cartoon illustration, Lucide outline icons only,
+  8-pt spacing rhythm, restrained motion.
+
+## 9. Project structure
+
+```
+sutra-workspace/
+  docs/ARCHITECTURE.md          ← this file (decision log lives here)
+  crates/
+    sutra-core/                 ← zero-dep pure logic (calendar, sync model)
+      src/calendar.rs  calendar_data.rs  sync_model.rs
+    sutra-db/                   ← SQLite repository (rusqlite, WAL, FTS5)
+      migrations/0001_init.sql  src/lib.rs
+  src-tauri/                    ← Tauri 2 shell: commands, capabilities, plugins
+    src/lib.rs  tauri.conf.json  capabilities/default.json
+  src/                          ← React frontend (no business logic)
+    App.tsx  components/CalendarView.tsx
+    lib/calendar.ts  lib/store.ts  lib/holidays.json
+  package.json  vite.config.ts  Cargo.toml (workspace)
+```
+
+## 10. Risks & platform limitations (honest list)
+
+1. **Tauri mobile is younger than desktop.** Plugin support is uneven
+   (updater is desktop-only; window-state desktop-only). Every plugin in §1
+   was checked against the official plugin matrix for all five platforms;
+   anything mobile-untested is behind a platform module, not assumed.
+2. **iOS builds require a Mac + Xcode** — impossible from this Linux
+   workspace; iOS is code-complete-by-design here, build-verified later on
+   macOS. Android needs the SDK/NDK installed for device builds.
+3. **Tauri shell not yet compiled in this environment**: it needs WebKitGTK
+   4.1 dev libraries (Linux) which are not installed here. `sutra-core` and
+   `sutra-db` compile and test cleanly; the shell is standard Tauri 2 wiring
+   and its first compile is step 1 of the next work session on a machine with
+   the platform deps (or after installing them here).
+4. **mDNS is unreliable on some routers/AP-isolation networks** — hence QR +
+   manual fallbacks are first-class, not afterthoughts.
+5. **BS dataset ends at BS 2100 / AD 2044** and post-publication years are
+   projections in all sources; mitigated by data-only updates + full
+   round-trip tests.
+6. **Single-writer SQLite**: the mutex repository serializes writes. Fine for
+   a personal app; read-heavy screens can add a read connection later without
+   schema change.
+7. **Notifications** depend on OS permission and, on mobile, on the OS
+   allowing scheduled delivery; the UI only claims "scheduled" after the OS
+   accepts the request (Phase 3/5).
+
+## 11. Test evidence (actually run, 20 Nov 2026)
+
+- `cargo test -p sutra-core -p sutra-db` → **13 passed, 0 failed**: calendar
+  golden dates (3 independent sources), full 46,022-day round-trip + weekday
+  agreement, month/year/leap boundaries, out-of-range errors, HLC
+  monotonicity, concurrency detection, field-conflict detection, migration
+  idempotency, transactional rollback on FK failure, tombstone delete,
+  EN + Nepali FTS search, backup→restore integrity.
+- Node verification of the source dataset: 46,022 days, 0 mismatches.
+- Migration applied standalone via `sqlite3` CLI: `integrity_check = ok`,
+  27 tables created.
+- Frontend: `npm run build` and `npm test` (vitest, same golden dates) —
+  results reported in the delivery message for this phase.

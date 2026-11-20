@@ -1,0 +1,10 @@
+[package]
+name = "sutra-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sutra core logic: BS/AD calendar engine, sync operation model, domain types. Zero dependencies, no I/O — fully unit-testable on every platform."
+
+[dependencies]
+# Intentionally empty. The core must stay dependency-free so it compiles
+# identically on Windows, macOS, Linux, Android and iOS.

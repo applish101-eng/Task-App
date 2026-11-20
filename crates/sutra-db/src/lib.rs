@@ -1,0 +1,377 @@
+//! Sutra persistence layer.
+//!
+//! Rules enforced here (docs/ARCHITECTURE.md §4):
+//! - One SQLite file per device. WAL mode, foreign keys ON, busy timeout set.
+//! - Every mutation runs in a transaction together with its `sync_ops` row
+//!   and its FTS index update. All three commit, or none do.
+//! - Deletes are tombstones. Nothing in this layer hard-deletes user content.
+//! - IDs are UUIDs generated locally (via SQLite randomblob), never rowids.
+//! - No `unwrap()` on database operations in production paths: errors are
+//!   returned as `DbError` and surfaced to the UI honestly.
+
+use rusqlite::{params, Connection};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
+
+#[derive(Debug)]
+pub enum DbError {
+    Sqlite(rusqlite::Error),
+    Migration(String),
+    NotFound(String),
+}
+impl std::fmt::Display for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DbError::Sqlite(e) => write!(f, "sqlite error: {e}"),
+            DbError::Migration(m) => write!(f, "migration error: {m}"),
+            DbError::NotFound(what) => write!(f, "not found: {what}"),
+        }
+    }
+}
+impl std::error::Error for DbError {}
+impl From<rusqlite::Error> for DbError {
+    fn from(e: rusqlite::Error) -> Self { DbError::Sqlite(e) }
+}
+pub type Result<T> = std::result::Result<T, DbError>;
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// UUIDv4 string generated from SQLite's CSPRNG-backed randomblob.
+fn new_uuid(conn: &Connection) -> Result<String> {
+    let hex: String = conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+    Ok(format!(
+        "{}-{}-4{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        {
+            let v = u8::from_str_radix(&hex[16..18], 16).unwrap_or(0);
+            format!("{:02x}", (v & 0x3f) | 0x80)
+        },
+        &hex[20..32]
+    ))
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        let conn = Connection::open(path)?;
+        Self::configure(&conn)?;
+        let db = Db { conn: Mutex::new(conn) };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Db> {
+        let conn = Connection::open_in_memory()?;
+        Self::configure(&conn)?;
+        let db = Db { conn: Mutex::new(conn) };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn configure(conn: &Connection) -> Result<()> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(())
+    }
+
+    /// Transactional, versioned migrations. A failed migration rolls back and
+    /// leaves the previous schema untouched; the app must stop and report,
+    /// never reset the database. (Pre-migration backup hook lives in the
+    /// Tauri layer, which knows the backup directory.)
+    pub fn migrate(&self) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+               version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);",
+        )?;
+        let applied: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))?;
+        if applied < 1 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_0001)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                params![now_ms()],
+            )?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> Result<i64> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))?)
+    }
+
+    /// This device's stable UUID, created once on first run.
+    pub fn device_id(&self) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        if let Ok(id) = conn.query_row(
+            "SELECT value FROM app_meta WHERE key = 'device_id'", [], |r| r.get::<_, String>(0))
+        {
+            return Ok(id);
+        }
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        tx.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('device_id', ?1)", params![id])?;
+        tx.execute(
+            "INSERT INTO devices (device_id, display_name, platform, is_self, created_at)
+             VALUES (?1, 'This device', ?2, 1, ?3)",
+            params![id, std::env::consts::OS, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn next_seq(tx: &Connection, device_id: &str) -> Result<i64> {
+        Ok(tx.query_row(
+            "SELECT COALESCE(MAX(device_seq), 0) + 1 FROM sync_ops WHERE device_id = ?1",
+            params![device_id], |r| r.get(0))?)
+    }
+
+    fn write_op(
+        tx: &Connection, device_id: &str, entity_type: &str, entity_id: &str,
+        kind: &str, payload_json: &str,
+    ) -> Result<String> {
+        let op_id = new_uuid(tx)?;
+        let seq = Self::next_seq(tx, device_id)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO sync_ops (op_id, device_id, device_seq, entity_type, entity_id,
+                                   kind, parents_json, hlc_physical, hlc_logical,
+                                   payload_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7, 0, ?8, ?7)",
+            params![op_id, device_id, seq, entity_type, entity_id, kind, now, payload_json],
+        )?;
+        Ok(op_id)
+    }
+
+    pub fn create_workspace(&self, name: &str) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            params![id, name, now],
+        )?;
+        Self::write_op(&tx, &device, "workspace", &id, "create", "{}")?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn device_id_inner(&self, conn: &Connection) -> Result<String> {
+        conn.query_row("SELECT value FROM app_meta WHERE key = 'device_id'", [], |r| r.get(0))
+            .map_err(|_| DbError::NotFound("device_id — call device_id() first".into()))
+    }
+
+    /// Create a page + its sync op + its FTS row in ONE transaction.
+    pub fn create_page(&self, workspace_id: &str, parent_id: Option<&str>, title: &str) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO pages (id, workspace_id, parent_id, title, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, workspace_id, parent_id, title, now],
+        )?;
+        let payload = format!("{{\"title\":{title:?}}}");
+        let op_id = Self::write_op(&tx, &device, "page", &id, "create", &payload)?;
+        tx.execute(
+            "UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
+        tx.execute(
+            "INSERT INTO search_index (entity_type, entity_id, title, body)
+             VALUES ('page', ?1, ?2, '')",
+            params![id, title],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Soft delete: sets the tombstone and logs a delete op. Never hard-deletes.
+    pub fn delete_page(&self, page_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let n = tx.execute(
+            "UPDATE pages SET deleted_at = ?1, updated_at = ?1, version = version + 1
+             WHERE id = ?2 AND deleted_at IS NULL",
+            params![now, page_id],
+        )?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("page {page_id}")));
+        }
+        Self::write_op(&tx, &device, "page", page_id, "delete", "{}")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_pages(&self, workspace_id: &str) -> Result<Vec<(String, Option<String>, String)>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, title FROM pages
+             WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY sort_key, created_at")?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_task(&self, workspace_id: &str, title: &str) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO tasks (id, workspace_id, title, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, workspace_id, title, now],
+        )?;
+        Self::write_op(&tx, &device, "task", &id, "create", "{}")?;
+        tx.execute(
+            "INSERT INTO search_index (entity_type, entity_id, title, body)
+             VALUES ('task', ?1, ?2, '')",
+            params![id, title],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn pending_op_count(&self) -> Result<i64> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn.query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))?)
+    }
+
+    /// FTS5 search across pages/tasks/events (unicode61 handles Devanagari).
+    pub fn search(&self, query: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT entity_type, entity_id, title FROM search_index
+             WHERE search_index MATCH ?1 ORDER BY rank LIMIT 50")?;
+        let rows = stmt.query_map(params![query], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn integrity_check(&self) -> Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let result: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let fk_violations: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+        Ok(result == "ok" && fk_violations == 0)
+    }
+
+    /// Verified backup using SQLite's own machinery (VACUUM INTO), never a raw
+    /// file copy of a live WAL database. Caller verifies by opening the backup
+    /// and running integrity_check on it.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let dest_str = dest.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{dest_str}'"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        db.device_id().unwrap();
+        db
+    }
+
+    #[test]
+    fn migration_is_idempotent_and_versioned() {
+        let db = fresh();
+        assert_eq!(db.schema_version().unwrap(), 1);
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 1);
+        assert!(db.integrity_check().unwrap());
+    }
+
+    #[test]
+    fn page_create_writes_op_and_is_searchable() {
+        let db = fresh();
+        let ws = db.create_workspace("Personal").unwrap();
+        let page = db.create_page(&ws, None, "मेरो नोटहरू").unwrap();
+        let child = db.create_page(&ws, Some(&page), "Meeting notes").unwrap();
+        let pages = db.list_pages(&ws).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].0, child);
+        // 1 workspace op + 2 page ops, all in the log
+        assert_eq!(db.pending_op_count().unwrap(), 3);
+        // FTS finds both English and Nepali titles
+        assert_eq!(db.search("Meeting").unwrap().len(), 1);
+        assert_eq!(db.search("नोटहरू").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_write_rolls_back_completely() {
+        let db = fresh();
+        // FK violation: page in a workspace that does not exist.
+        let before = db.pending_op_count().unwrap();
+        let res = db.create_page("no-such-workspace", None, "Ghost");
+        assert!(res.is_err());
+        // No partial state: op count unchanged, nothing searchable.
+        assert_eq!(db.pending_op_count().unwrap(), before);
+        assert!(db.search("Ghost").unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_is_a_tombstone_not_a_hard_delete() {
+        let db = fresh();
+        let ws = db.create_workspace("W").unwrap();
+        let page = db.create_page(&ws, None, "To delete").unwrap();
+        db.delete_page(&page).unwrap();
+        assert!(db.list_pages(&ws).unwrap().is_empty());
+        // The delete was recorded as an op; the row still exists as a tombstone.
+        assert_eq!(db.pending_op_count().unwrap(), 3);
+    }
+
+    #[test]
+    fn backup_produces_a_valid_database() {
+        let dir = std::env::temp_dir().join(format!("sutra-test-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("main.db");
+        let db = Db::open(&db_path).unwrap();
+        db.device_id().unwrap();
+        let ws = db.create_workspace("Backup test").unwrap();
+        db.create_page(&ws, None, "Important page").unwrap();
+        let backup_path = dir.join("backup.db");
+        db.backup_to(&backup_path).unwrap();
+        let restored = Db::open(&backup_path).unwrap();
+        assert!(restored.integrity_check().unwrap());
+        assert_eq!(restored.list_pages(&ws).unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

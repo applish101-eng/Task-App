@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+/* Sutra design tokens — see docs/ARCHITECTURE.md §11.
+   Accent: deep teal "sutra thread" #0E7C6B. Dark theme is deep charcoal
+   (never pure black) and is designed independently, not inverted. */
+:root, [data-theme="light"] {
+  --bg: #fafafa;
+  --bg-secondary: #f3f4f2;
+  --surface: #ffffff;
+  --text: #1c1e1c;
+  --text-secondary: #6b716c;
+  --border: #e3e6e2;
+  --accent: #0e7c6b;
+  --accent-contrast: #ffffff;
+  --accent-soft: #e3f2ee;
+  --danger: #b3372f;
+  --warning: #9a6a00;
+}
+[data-theme="dark"] {
+  --bg: #1e201f;
+  --bg-secondary: #262826;
+  --surface: #2a2c2a;
+  --text: #ecefec;
+  --text-secondary: #9aa39c;
+  --border: #3a3d3a;
+  --accent: #3cb49e;
+  --accent-contrast: #0d1512;
+  --accent-soft: #22332e;
+  --danger: #e08a83;
+  --warning: #d9b45c;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.btn-accent {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-weight: 550;
+  border: none;
+  cursor: pointer;
+}
+.btn-accent:hover { filter: brightness(1.07); }
+.btn-ghost {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: var(--text);
+  width: 100%;
+}
+.input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.nav-item { border-radius: 8px; padding: 6px 10px; color: var(--text-secondary); display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; background: none; border: none; cursor: pointer; font-size: 14px; }
+.nav-item:hover { background: var(--bg-secondary); color: var(--text); }
+.nav-item.active { background: var(--accent-soft); color: var(--text); font-weight: 550; }
+::selection { background: var(--accent-soft); }

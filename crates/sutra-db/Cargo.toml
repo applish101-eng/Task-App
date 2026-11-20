@@ -1,0 +1,12 @@
+[package]
+name = "sutra-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sutra persistence layer: SQLite via rusqlite (bundled), WAL, migrations, transactional op-log writes, FTS5 search, verified backups."
+
+[dependencies]
+sutra-core = { path = "../sutra-core" }
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[dev-dependencies]
