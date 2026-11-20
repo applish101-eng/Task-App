@@ -91,7 +91,7 @@ fn ad_to_ordinal(d: AdDate) -> i64 {
     days + (d.day as i64 - 1)
 }
 
-fn ad_from_ordinal(mut n: i64) -> AdDate {
+fn ad_from_ordinal(n: i64) -> AdDate {
     // Civil-from-days algorithm (Howard Hinnant), shifted to our ordinal base.
     // Convert ordinal (days since 0001-01-01) to days since 1970-01-01 first:
     let unix = n - 719_162; // ordinal of 1970-01-01
@@ -105,7 +105,6 @@ fn ad_from_ordinal(mut n: i64) -> AdDate {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = if month <= 2 { y + 1 } else { y } as i32;
-    n = n; // silence: ordinal fully consumed above
     AdDate { year, month, day }
 }
 

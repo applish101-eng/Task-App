@@ -76,3 +76,20 @@ body {
 .nav-item:hover { background: var(--bg-secondary); color: var(--text); }
 .nav-item.active { background: var(--accent-soft); color: var(--text); font-weight: 550; }
 ::selection { background: var(--accent-soft); }
+
+/* TipTap / ProseMirror editor */
+.sutra-editor .tiptap { outline: none; min-height: 300px; }
+.sutra-editor .tiptap p { margin: 0.35em 0; }
+.sutra-editor .tiptap h1 { font-size: 1.65em; font-weight: 700; margin: 0.7em 0 0.35em; line-height: 1.25; }
+.sutra-editor .tiptap h2 { font-size: 1.35em; font-weight: 680; margin: 0.7em 0 0.3em; line-height: 1.3; }
+.sutra-editor .tiptap h3 { font-size: 1.12em; font-weight: 640; margin: 0.6em 0 0.25em; }
+.sutra-editor .tiptap ul, .sutra-editor .tiptap ol { padding-left: 1.4em; margin: 0.35em 0; }
+.sutra-editor .tiptap blockquote { border-left: 3px solid var(--accent); margin: 0.6em 0; padding: 0.1em 0 0.1em 0.9em; color: var(--text-secondary); }
+.sutra-editor .tiptap pre { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 13.5px; overflow-x: auto; }
+.sutra-editor .tiptap hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+.sutra-editor .tiptap ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+.sutra-editor .tiptap ul[data-type="taskList"] li { display: flex; gap: 8px; align-items: flex-start; }
+.sutra-editor .tiptap ul[data-type="taskList"] li > label { margin-top: 3px; }
+.sutra-editor .tiptap ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--text-secondary); text-decoration: line-through; }
+.sutra-editor .tiptap p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--text-secondary); float: left; height: 0; pointer-events: none; }
+.sutra-editor .tiptap a { color: var(--accent); }

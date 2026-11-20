@@ -11,11 +11,18 @@
 export type Priority = 'none' | 'low' | 'medium' | 'high' | 'urgent'
 export type TaskStatus = 'inbox' | 'todo' | 'in_progress' | 'done'
 
+/**
+ * A block is ONE top-level ProseMirror node. `contentJson` is that node's
+ * full JSON (including its stable `attrs.id`, minted by TipTap's UniqueId
+ * extension). The database stores exactly this JSON in blocks.content_json —
+ * the editor's model and the storage model are the same, so there is no
+ * translation layer to drift. Lists are single blocks (the whole list node);
+ * sync merges at top-level-node granularity.
+ */
 export interface Block {
   id: string
-  type: 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'todo' | 'bullet' | 'quote' | 'divider'
-  text: string
-  checked?: boolean
+  type: string // ProseMirror node type: paragraph|heading|bulletList|orderedList|taskList|blockquote|codeBlock|horizontalRule
+  contentJson: string
 }
 
 export interface Page {
@@ -93,4 +100,11 @@ export function uid(): string {
   return crypto.randomUUID()
 }
 
-export const emptyBlock = (): Block => ({ id: uid(), type: 'paragraph', text: '' })
+export const emptyBlock = (): Block => {
+  const id = uid()
+  return {
+    id,
+    type: 'paragraph',
+    contentJson: JSON.stringify({ type: 'paragraph', attrs: { id } }),
+  }
+}

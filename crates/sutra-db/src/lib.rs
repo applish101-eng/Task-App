@@ -57,6 +57,76 @@ fn new_uuid(conn: &Connection) -> Result<String> {
     ))
 }
 
+#[derive(Debug, Clone)]
+pub struct BlockIn {
+    pub id: String,
+    pub block_type: String,
+    pub content_json: String,
+    pub sort_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockOut {
+    pub id: String,
+    pub block_type: String,
+    pub content_json: String,
+    pub sort_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskOut {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub due_date: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventOut {
+    pub id: String,
+    pub title: String,
+    pub start_date: String,
+    pub all_day: bool,
+}
+
+/// Recursively collect human-readable text from a block's JSON content.
+/// Works for both the simple {"text": "..."} shape and full ProseMirror
+/// node JSON ({"type":"paragraph","content":[{"type":"text","text":"..."}]}).
+pub fn extract_text(content_json: &str) -> String {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                if let Some(serde_json::Value::String(t)) = map.get("text") {
+                    out.push(t.clone());
+                }
+                for (k, val) in map {
+                    if k != "text" {
+                        walk(val, out);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let parsed: std::result::Result<serde_json::Value, _> = serde_json::from_str(content_json);
+    match parsed {
+        Ok(v) => {
+            let mut parts = Vec::new();
+            walk(&v, &mut parts);
+            parts.join(" ")
+        }
+        Err(_) => content_json.to_string(),
+    }
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -145,19 +215,31 @@ impl Db {
 
     fn write_op(
         tx: &Connection, device_id: &str, entity_type: &str, entity_id: &str,
-        kind: &str, payload_json: &str,
+        kind: &str, payload_json: &str, parents: &[String],
     ) -> Result<String> {
         let op_id = new_uuid(tx)?;
         let seq = Self::next_seq(tx, device_id)?;
         let now = now_ms();
+        let parents_json = serde_json::to_string(parents).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT INTO sync_ops (op_id, device_id, device_seq, entity_type, entity_id,
                                    kind, parents_json, hlc_physical, hlc_logical,
                                    payload_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7, 0, ?8, ?7)",
-            params![op_id, device_id, seq, entity_type, entity_id, kind, now, payload_json],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?8)",
+            params![op_id, device_id, seq, entity_type, entity_id, kind, parents_json, now, payload_json],
         )?;
         Ok(op_id)
+    }
+
+    /// The entity's current last_op_id — the causal parent of its next op.
+    fn last_op_of(tx: &Connection, table: &str, entity_id: &str) -> Option<String> {
+        // `table` is only ever a hardcoded literal from this module.
+        tx.query_row(
+            &format!("SELECT last_op_id FROM {table} WHERE id = ?1"),
+            params![entity_id], |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
     }
 
     pub fn create_workspace(&self, name: &str) -> Result<String> {
@@ -170,9 +252,24 @@ impl Db {
             "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![id, name, now],
         )?;
-        Self::write_op(&tx, &device, "workspace", &id, "create", "{}")?;
+        Self::write_op(&tx, &device, "workspace", &id, "create", "{}", &[])?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// First-run bootstrap: returns the default workspace, creating it if the
+    /// user has none. Called by the Tauri layer at startup.
+    pub fn get_or_create_default_workspace(&self, name: &str) -> Result<String> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            if let Ok(id) = conn.query_row(
+                "SELECT id FROM workspaces WHERE deleted_at IS NULL ORDER BY created_at LIMIT 1",
+                [], |r| r.get::<_, String>(0))
+            {
+                return Ok(id);
+            }
+        }
+        self.create_workspace(name)
     }
 
     fn device_id_inner(&self, conn: &Connection) -> Result<String> {
@@ -192,8 +289,8 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
             params![id, workspace_id, parent_id, title, now],
         )?;
-        let payload = format!("{{\"title\":{title:?}}}");
-        let op_id = Self::write_op(&tx, &device, "page", &id, "create", &payload)?;
+        let payload = serde_json::json!({ "title": title }).to_string();
+        let op_id = Self::write_op(&tx, &device, "page", &id, "create", &payload, &[])?;
         tx.execute(
             "UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
         tx.execute(
@@ -219,9 +316,111 @@ impl Db {
         if n == 0 {
             return Err(DbError::NotFound(format!("page {page_id}")));
         }
-        Self::write_op(&tx, &device, "page", page_id, "delete", "{}")?;
+        let parent = Self::last_op_of(&tx, "pages", page_id);
+        Self::write_op(&tx, &device, "page", page_id, "delete", "{}",
+                       &parent.into_iter().collect::<Vec<_>>())?;
+        // A tombstoned page must disappear from search in the same transaction.
+        tx.execute(
+            "DELETE FROM search_index WHERE entity_type = 'page' AND entity_id = ?1",
+            params![page_id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn update_page_title(&self, page_id: &str, title: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let parent = Self::last_op_of(&tx, "pages", page_id);
+        let n = tx.execute(
+            "UPDATE pages SET title = ?1, updated_at = ?2, version = version + 1
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![title, now, page_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("page {page_id}")));
+        }
+        let payload = serde_json::json!({ "title": title }).to_string();
+        let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, page_id])?;
+        tx.execute(
+            "UPDATE search_index SET title = ?1 WHERE entity_type = 'page' AND entity_id = ?2",
+            params![title, page_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replace a page's block set atomically: upserts the given blocks,
+    /// tombstones blocks that vanished, refreshes the FTS body from the
+    /// blocks' extracted text, and appends ONE update op whose parents point
+    /// at the page's previous op. Block IDs are caller-owned and stable —
+    /// the editor (TipTap UniqueId) mints them, this layer never rewrites them.
+    pub fn save_page_blocks(&self, page_id: &str, blocks: &[BlockIn]) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        // Tombstone blocks that are no longer present.
+        let keep: Vec<String> = blocks.iter().map(|b| b.id.clone()).collect();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM blocks WHERE page_id = ?1 AND deleted_at IS NULL")?;
+            let existing: Vec<String> = stmt
+                .query_map(params![page_id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            drop(stmt);
+            for old in existing {
+                if !keep.contains(&old) {
+                    tx.execute(
+                        "UPDATE blocks SET deleted_at = ?1, updated_at = ?1, version = version + 1 WHERE id = ?2",
+                        params![now, old])?;
+                }
+            }
+        }
+        let mut body = String::new();
+        for b in blocks {
+            tx.execute(
+                "INSERT INTO blocks (id, page_id, type, content_json, sort_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                 ON CONFLICT(id) DO UPDATE SET type = excluded.type,
+                   content_json = excluded.content_json, sort_key = excluded.sort_key,
+                   updated_at = excluded.updated_at, deleted_at = NULL, version = version + 1",
+                params![b.id, page_id, b.block_type, b.content_json, b.sort_key, now])?;
+            let text = extract_text(&b.content_json);
+            if !text.is_empty() {
+                if !body.is_empty() { body.push('\n'); }
+                body.push_str(&text);
+            }
+        }
+        let parent = Self::last_op_of(&tx, "pages", page_id);
+        let payload = serde_json::json!({ "blocks": blocks.len() }).to_string();
+        let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute(
+            "UPDATE pages SET updated_at = ?1, last_op_id = ?2, version = version + 1 WHERE id = ?3",
+            params![now, op_id, page_id])?;
+        tx.execute(
+            "UPDATE search_index SET body = ?1 WHERE entity_type = 'page' AND entity_id = ?2",
+            params![body, page_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_page_blocks(&self, page_id: &str) -> Result<Vec<BlockOut>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, type, content_json, sort_key FROM blocks
+             WHERE page_id = ?1 AND deleted_at IS NULL ORDER BY sort_key")?;
+        let rows = stmt.query_map(params![page_id], |r| {
+            Ok(BlockOut {
+                id: r.get(0)?, block_type: r.get(1)?,
+                content_json: r.get(2)?, sort_key: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
     }
 
     pub fn list_pages(&self, workspace_id: &str) -> Result<Vec<(String, Option<String>, String)>> {
@@ -250,7 +449,7 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?4)",
             params![id, workspace_id, title, now],
         )?;
-        Self::write_op(&tx, &device, "task", &id, "create", "{}")?;
+        Self::write_op(&tx, &device, "task", &id, "create", "{}", &[])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('task', ?1, ?2, '')",
@@ -258,6 +457,79 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(id)
+    }
+
+    pub fn list_tasks(&self, workspace_id: &str) -> Result<Vec<TaskOut>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, status, priority, due_date, created_at, updated_at FROM tasks
+             WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY created_at")?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(TaskOut {
+                id: r.get(0)?, title: r.get(1)?, status: r.get(2)?, priority: r.get(3)?,
+                due_date: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    pub fn set_task_status(&self, task_id: &str, status: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let completed = if status == "done" { Some(now) } else { None };
+        let n = tx.execute(
+            "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?3, version = version + 1
+             WHERE id = ?4 AND deleted_at IS NULL",
+            params![status, completed, now, task_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("task {task_id}")));
+        }
+        let payload = serde_json::json!({ "status": status }).to_string();
+        let parent = Self::last_op_of(&tx, "tasks", task_id);
+        let op_id = Self::write_op(&tx, &device, "task", task_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![op_id, task_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_event(&self, workspace_id: &str, title: &str, start_date: &str) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO events (id, workspace_id, title, start_date, end_date, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5)",
+            params![id, workspace_id, title, start_date, now])?;
+        Self::write_op(&tx, &device, "event", &id, "create", "{}", &[])?;
+        tx.execute(
+            "INSERT INTO search_index (entity_type, entity_id, title, body)
+             VALUES ('event', ?1, ?2, '')",
+            params![id, title])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn list_events(&self, workspace_id: &str) -> Result<Vec<EventOut>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, start_date, start_minutes FROM events
+             WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY start_date")?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(EventOut {
+                id: r.get(0)?, title: r.get(1)?, start_date: r.get(2)?,
+                all_day: r.get::<_, Option<i64>>(3)?.is_none(),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
     }
 
     pub fn pending_op_count(&self) -> Result<i64> {
@@ -356,6 +628,81 @@ mod tests {
         assert!(db.list_pages(&ws).unwrap().is_empty());
         // The delete was recorded as an op; the row still exists as a tombstone.
         assert_eq!(db.pending_op_count().unwrap(), 3);
+    }
+
+    #[test]
+    fn deleted_page_disappears_from_search() {
+        // Audit regression test: tombstoned pages must not stay searchable.
+        let db = fresh();
+        let ws = db.create_workspace("W").unwrap();
+        let page = db.create_page(&ws, None, "Vanishing page").unwrap();
+        assert_eq!(db.search("Vanishing").unwrap().len(), 1);
+        db.delete_page(&page).unwrap();
+        assert!(db.search("Vanishing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_ops_chain_parents_to_previous_op() {
+        // Audit regression test: causal parents must be recorded, or
+        // concurrency detection in Phase 4 has nothing to work with.
+        let db = fresh();
+        let ws = db.create_workspace("W").unwrap();
+        let page = db.create_page(&ws, None, "Chain").unwrap();
+        db.update_page_title(&page, "Chain v2").unwrap();
+        let (parents, title) = {
+            let conn = db.conn.lock().unwrap();
+            let parents: String = conn.query_row(
+                "SELECT parents_json FROM sync_ops WHERE entity_id = ?1 AND kind = 'update'",
+                params![page], |r| r.get(0)).unwrap();
+            let title: String = conn.query_row(
+                "SELECT title FROM pages WHERE id = ?1", params![page], |r| r.get(0)).unwrap();
+            (parents, title)
+        }; // lock released before calling back into the Db API
+        assert_ne!(parents, "[]", "update op must record its parent op");
+        assert_eq!(title, "Chain v2");
+        assert_eq!(db.search("Chain").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn page_blocks_round_trip_and_feed_search() {
+        let db = fresh();
+        let ws = db.create_workspace("W").unwrap();
+        let page = db.create_page(&ws, None, "Doc").unwrap();
+        let blocks = vec![
+            BlockIn { id: "b1".into(), block_type: "heading1".into(),
+                      content_json: "{\"type\":\"heading\",\"content\":[{\"type\":\"text\",\"text\":\"नेपाल नोट\"}]}".into(),
+                      sort_key: "a0".into() },
+            BlockIn { id: "b2".into(), block_type: "paragraph".into(),
+                      content_json: "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Body text here\"}]}".into(),
+                      sort_key: "a1".into() },
+        ];
+        db.save_page_blocks(&page, &blocks).unwrap();
+        let got = db.get_page_blocks(&page).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, "b1");
+        // Block body text is searchable (English + Nepali).
+        assert_eq!(db.search("Body").unwrap().len(), 1);
+        assert_eq!(db.search("नेपाल").unwrap().len(), 1);
+        // Removing a block tombstones it; it leaves the page and search body.
+        db.save_page_blocks(&page, &blocks[..1]).unwrap();
+        assert_eq!(db.get_page_blocks(&page).unwrap().len(), 1);
+        assert!(db.search("Body").unwrap().is_empty());
+    }
+
+    #[test]
+    fn tasks_and_events_round_trip() {
+        let db = fresh();
+        let ws = db.create_workspace("W").unwrap();
+        let task = db.create_task(&ws, "Do it").unwrap();
+        db.set_task_status(&task, "done").unwrap();
+        let tasks = db.list_tasks(&ws).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].status, "done");
+        let ev = db.create_event(&ws, "Meeting", "2026-11-21").unwrap();
+        let events = db.list_events(&ws).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, ev);
+        assert!(events[0].all_day);
     }
 
     #[test]

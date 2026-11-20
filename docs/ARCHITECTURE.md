@@ -293,3 +293,58 @@ sutra-workspace/
   27 tables created.
 - Frontend: `npm run build` and `npm test` (vitest, same golden dates) —
   results reported in the delivery message for this phase.
+
+---
+
+## 12. Audit addendum (20 Nov 2026) — doc vs implementation, native verification
+
+A full audit compared this document against the code before the native build.
+**Issues found and fixed (not optional polish):**
+
+1. 🔴 **The frontend never called Rust.** `invoke()` appeared nowhere in the
+   React code; the UI showed "SQLite" in native mode while actually using
+   localStorage. Fixed: `src/lib/native.ts` adapter + App branches on
+   `isTauri` once; in native mode localStorage is not even *read*
+   (state initializer skips it), all reads/writes go through commands.
+2. 🔴 **Tombstoned pages stayed in search results** (FTS row never removed).
+   Fixed in the same transaction as the delete; regression test added.
+3. 🔴 **Op-log parents were always `[]`** — causality chains didn't exist, so
+   Phase 4 conflict detection would have had nothing to work with. Update ops
+   now record the entity's previous `last_op_id` as parent (pages, tasks;
+   verified in the live DB: update ops carry real parent UUIDs).
+4. 🟠 **No update path existed at all** (no title edit, no block persistence,
+   no task list/status, no events in the DB layer). Added with tests.
+5. 🟠 **Op payload JSON was built with Rust `{:?}` formatting** (not JSON
+   escaping). Now `serde_json`.
+6. 🟠 **No app icons** — bundling would have failed. Generated the full
+   Tauri icon set from the Sutra mark.
+7. 🟡 Schema count clarified: the migration creates 27 tables (incl. FTS5
+   shadow tables); a live database has **28** (`schema_migrations` is created
+   by the runner at first open).
+8. 🟡 DB commands were synchronous on the command thread; they are now
+   `async` (blocking pool) per §2's stated discipline.
+9. 🟡 Smoke self-test built into the app (`SUTRA_SMOKE=1`): runs the real
+   command-path operations (workspace bootstrap, page create/edit, block
+   save, FTS search, task status, backup + integrity verify) inside the app
+   process against the real DB file, and can assert restart persistence
+   (`SUTRA_SMOKE_EXPECT_MIN`).
+
+**Native verification (this machine, Xvfb, 20 Nov 2026):** WebKitGTK 4.1
+deps installed (one environment workaround: the VM's custom `libzstd1
++hatch1` build blocks the stock `libzstd-dev`; resolved by installing the
+real headers with a relaxed version pin — the system library was NOT
+downgraded). `tauri build --debug --no-bundle` produced
+`target/debug/sutra-app`. Two consecutive smoke runs passed (run 2 found
+run 1's page: restart persistence proven); a normal launch stayed alive
+14 s+ with zero panics; the resulting `sutra.db` passed `integrity_check`,
+held the Nepali-titled pages, chained op parents, and answered an FTS
+`MATCH 'नेपाल'` query. Backup files were created and re-opened verified.
+
+**Phase 2 editor decision (recorded here per the no-silent-redesign rule):**
+TipTap's document is NOT a separate storage model. Each top-level
+ProseMirror node is one row in the existing `blocks` table; its JSON —
+including the stable id minted by `@tiptap/extension-unique-id` — is stored
+verbatim in `content_json`. Lists are single blocks (merge granularity =
+top-level node). No schema migration was needed; Phase 1 rows written by the
+smoke test use the same JSON shape. Frontend bundle is now ~224 kB gzip
+(ProseMirror); code-splitting the editor is a Phase 6 task.
