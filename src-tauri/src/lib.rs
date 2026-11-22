@@ -1,29 +1,36 @@
 //! Tauri 2 shell: owns the SQLite database, exposes typed commands to the
-//! frontend, and (from Phase 4) runs the local sync server.
+//! frontend, and runs the local-network sync server (Phase 4, sync_net.rs).
 //! Business rules live in `sutra-core` / `sutra-db`, never in React.
 //!
-//! All database commands are `async` and run the blocking SQLite work on
-//! Tauri's blocking thread pool — the UI thread is never stalled by disk I/O.
+//! All database commands are `async`; the DB layer serializes access through
+//! its own mutex, so the UI thread is never stalled by disk I/O.
 //!
-//! Headless self-verification: when the environment variable
-//! `SUTRA_SMOKE=1` is set, the app runs an end-to-end smoke suite against the
-//! REAL app database (create/edit/search/backup/verify), prints
-//! `SUTRA_SMOKE_OK` / `SUTRA_SMOKE_FAIL` lines, and exits. This is how the
-//! native data path is tested on machines without a display-driven UI test.
+//! Headless self-verification:
+//! - `SUTRA_SMOKE=1` runs the data-path smoke suite in-process and exits.
+//! - `SUTRA_SMOKE_SEED=1` seeds a page; `SUTRA_EXPOSE_CODE_FILE=<path>`
+//!   writes this device's pairing code to a file;
+//!   `SUTRA_SMOKE_SYNC_TO=<ip:port>` + `SUTRA_SMOKE_SYNC_CODE_FILE=<path>`
+//!   pair with and sync from a second running instance, printing
+//!   SUTRA_SYNC_OK / SUTRA_SYNC_FAIL. Together these verify real
+//!   two-process network sync without a display-driven UI test.
+
+mod sync_net;
 
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::Arc;
 use sutra_core::calendar::{self, AdDate, BsDate};
-use sutra_db::{BlockIn, Db};
+use sutra_db::{BlockIn, ConflictOut, Db, PeerOut};
+use sync_net::{Discovered, NetState, SyncOutcome};
 use tauri::Manager;
 
 pub struct AppState {
-    pub db: Mutex<Option<Db>>,
-    pub device_id: Mutex<Option<String>>,
-    pub workspace_id: Mutex<Option<String>>,
-    pub db_path: Mutex<Option<PathBuf>>,
-    pub data_dir: Mutex<Option<PathBuf>>,
+    pub db: Arc<Db>,
+    pub device_id: String,
+    pub workspace_id: String,
+    pub db_path: PathBuf,
+    pub data_dir: PathBuf,
+    pub net: Arc<NetState>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -32,9 +39,7 @@ fn with_db<T, F>(state: &tauri::State<'_, AppState>, f: F) -> CmdResult<T>
 where
     F: FnOnce(&Db) -> Result<T, sutra_db::DbError>,
 {
-    let guard = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let db = guard.as_ref().ok_or("database not open")?;
-    f(db).map_err(|e| e.to_string())
+    f(&state.db).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -50,19 +55,16 @@ pub struct Bootstrap {
 
 #[tauri::command]
 async fn bootstrap(state: tauri::State<'_, AppState>) -> CmdResult<Bootstrap> {
-    let device_id = state.device_id.lock().ok().and_then(|g| g.clone()).ok_or("no device id")?;
-    let workspace_id = state.workspace_id.lock().ok().and_then(|g| g.clone()).ok_or("no workspace")?;
-    let db_path = state.db_path.lock().ok().and_then(|g| g.as_ref().map(|p| p.to_string_lossy().to_string())).unwrap_or_default();
     let (schema_version, pending_ops) = with_db(&state, |db| {
         Ok((db.schema_version()?, db.pending_op_count()?))
     })?;
     Ok(Bootstrap {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        device_id,
-        workspace_id,
+        device_id: state.device_id.clone(),
+        workspace_id: state.workspace_id.clone(),
         schema_version,
         storage: "sqlite".to_string(),
-        db_path,
+        db_path: state.db_path.to_string_lossy().to_string(),
         pending_ops,
     })
 }
@@ -186,15 +188,95 @@ pub struct BackupResult {
 
 #[tauri::command]
 async fn backup_now(state: tauri::State<'_, AppState>) -> CmdResult<BackupResult> {
-    let data_dir = state.data_dir.lock().ok().and_then(|g| g.clone()).ok_or("no data dir")?;
-    let backups = data_dir.join("backups");
+    let backups = state.data_dir.join("backups");
     std::fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
     let dest = backups.join(format!("sutra-backup-{}.db", sutra_db::now_ms()));
     with_db(&state, |db| db.backup_to(&dest))?;
-    // A backup only counts when the copy itself passes integrity checks.
     let check = Db::open(&dest).map_err(|e| e.to_string())?;
     let verified = check.integrity_check().map_err(|e| e.to_string())?;
     Ok(BackupResult { path: dest.to_string_lossy().to_string(), verified })
+}
+
+// ---- Sync commands ---------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct SyncIdentity {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub fingerprint: String,
+    pub pairing_code: String,
+    pub port: u16,
+}
+
+#[derive(Serialize)]
+pub struct WorkspaceDto {
+    pub id: String,
+    pub name: String,
+}
+
+#[tauri::command]
+async fn list_workspaces(state: tauri::State<'_, AppState>) -> CmdResult<Vec<WorkspaceDto>> {
+    let rows = with_db(&state, |db| db.list_workspaces())?;
+    Ok(rows.into_iter().map(|(id, name)| WorkspaceDto { id, name }).collect())
+}
+
+#[tauri::command]
+async fn sync_identity(state: tauri::State<'_, AppState>) -> CmdResult<SyncIdentity> {
+    Ok(SyncIdentity {
+        device_id: state.device_id.clone(),
+        name: sync_net::device_name(),
+        platform: std::env::consts::OS.to_string(),
+        fingerprint: state.net.identity.fingerprint.clone(),
+        pairing_code: state.net.identity.pairing_code.clone(),
+        port: sync_net::SYNC_PORT,
+    })
+}
+
+#[tauri::command]
+async fn sync_discovered(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Discovered>> {
+    Ok(state.net.discovered.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn sync_peers(state: tauri::State<'_, AppState>) -> CmdResult<Vec<PeerOut>> {
+    with_db(&state, |db| db.list_peers())
+}
+
+#[tauri::command]
+async fn sync_connect(
+    state: tauri::State<'_, AppState>,
+    address: String,
+    code: Option<String>,
+) -> CmdResult<SyncOutcome> {
+    let addr: std::net::SocketAddr = address
+        .parse()
+        .map_err(|_| format!("invalid address: {address}"))?;
+    sync_net::sync_with_address(state.db.clone(), state.net.clone(), addr, code).await
+}
+
+#[tauri::command]
+async fn sync_with_peer(
+    state: tauri::State<'_, AppState>,
+    device_id: String,
+) -> CmdResult<SyncOutcome> {
+    let addr = state.net.addr_of(&device_id)
+        .ok_or("peer address unknown — it may be offline or not yet discovered")?;
+    sync_net::sync_with_address(state.db.clone(), state.net.clone(), addr, None).await
+}
+
+#[tauri::command]
+async fn sync_conflicts(state: tauri::State<'_, AppState>) -> CmdResult<Vec<ConflictOut>> {
+    with_db(&state, |db| db.list_conflicts())
+}
+
+#[tauri::command]
+async fn sync_resolve(
+    state: tauri::State<'_, AppState>,
+    conflict_id: String,
+    keep_remote: bool,
+) -> CmdResult<()> {
+    with_db(&state, |db| db.resolve_conflict(&conflict_id, keep_remote))
 }
 
 #[derive(Serialize)]
@@ -236,7 +318,7 @@ fn bs_to_ad(year: i32, month: u32, day: u32) -> CmdResult<AdOut> {
 fn run_smoke(app: &tauri::AppHandle, db_path: PathBuf, data_dir: PathBuf) {
     let expect_min: i64 = std::env::var("SUTRA_SMOKE_EXPECT_MIN")
         .ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let app = app.clone(); // AppHandle is reference-counted; the thread needs 'static
+    let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let fail = |msg: &str| -> ! {
@@ -250,7 +332,6 @@ fn run_smoke(app: &tauri::AppHandle, db_path: PathBuf, data_dir: PathBuf) {
         println!("SUTRA_SMOKE_OK integrity schema_version={}", db.schema_version().unwrap_or(-1));
         let _ = db.device_id().unwrap_or_else(|e| fail(&format!("device_id: {e}")));
         let ws = db.get_or_create_default_workspace("Personal").unwrap_or_else(|e| fail(&format!("workspace: {e}")));
-        // Restart-persistence expectation: pages from earlier runs must exist.
         let before = db.list_pages(&ws).unwrap_or_else(|e| fail(&format!("list: {e}"))).len() as i64;
         if before < expect_min {
             fail(&format!("expected >= {expect_min} pre-existing pages, found {before}"));
@@ -293,6 +374,62 @@ fn run_smoke(app: &tauri::AppHandle, db_path: PathBuf, data_dir: PathBuf) {
     });
 }
 
+/// Two-instance sync verification hooks (see file header).
+fn sync_smoke_hooks(db: &Arc<Db>, net: &Arc<NetState>, workspace_id: &str) {
+    if std::env::var("SUTRA_SMOKE_SEED").ok().as_deref() == Some("1") {
+        let pages = db.list_pages(workspace_id).unwrap_or_default();
+        if !pages.iter().any(|(_, _, t)| t == "Sync seed page") {
+            if let Ok(page) = db.create_page(workspace_id, None, "Sync seed page") {
+                let _ = db.save_page_blocks(&page, &[BlockIn {
+                    id: format!("{page}-seed"), block_type: "paragraph".into(),
+                    content_json: "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Seeded on device A — must appear on device B\"}]}".into(),
+                    sort_key: "a0".into(),
+                }]);
+            }
+        }
+        println!("SUTRA_SYNC_SEED_OK");
+    }
+    if let Ok(path) = std::env::var("SUTRA_EXPOSE_CODE_FILE") {
+        let _ = std::fs::write(&path, &net.identity.pairing_code);
+    }
+    if let Ok(target) = std::env::var("SUTRA_SMOKE_SYNC_TO") {
+        let code_file = std::env::var("SUTRA_SMOKE_SYNC_CODE_FILE").unwrap_or_default();
+        let expect_title = std::env::var("SUTRA_SMOKE_EXPECT_TITLE").ok();
+        let (db2, net2) = (db.clone(), net.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let code = std::fs::read_to_string(&code_file).ok()
+                .map(|s| s.trim().to_string());
+            let addr: std::net::SocketAddr = match target.parse() {
+                Ok(a) => a,
+                Err(e) => { eprintln!("SUTRA_SYNC_FAIL bad target: {e}"); return; }
+            };
+            match sync_net::sync_with_address(db2.clone(), net2, addr, code).await {
+                Ok(outcome) => {
+                    println!("SUTRA_SYNC_OK status={} sent={} received={} conflicts={}",
+                             outcome.status, outcome.sent, outcome.received, outcome.conflicts);
+                    if let Some(title) = expect_title {
+                        // Poll briefly: the peer's ops may land just after.
+                        for _ in 0..20 {
+                            let found = db2.held_cursors().map(|_| {
+                                // Search every workspace we know about via FTS.
+                                db2.search(&title).map(|hits| !hits.is_empty()).unwrap_or(false)
+                            }).unwrap_or(false);
+                            if found {
+                                println!("SUTRA_SYNC_OK verified_title_present");
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
+                        eprintln!("SUTRA_SYNC_FAIL expected title not found after sync: {title}");
+                    }
+                }
+                Err(e) => eprintln!("SUTRA_SYNC_FAIL {e}"),
+            }
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -305,20 +442,33 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("sutra.db");
-            let db = Db::open(&db_path)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            let db = Arc::new(
+                Db::open(&db_path)
+                    .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?,
+            );
             let device_id = db
                 .device_id()
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let workspace_id = db
                 .get_or_create_default_workspace("Personal")
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            let net = sync_net::net_state(&data_dir);
+            // Sync server + discovery run for the app's lifetime.
+            {
+                let (db2, net2) = (db.clone(), net.clone());
+                tauri::async_runtime::spawn(async move {
+                    sync_net::run_server(db2, net2).await;
+                });
+                sync_net::start_discovery(net.clone(), device_id.clone());
+            }
+            sync_smoke_hooks(&db, &net, &workspace_id);
             app.manage(AppState {
-                db: Mutex::new(Some(db)),
-                device_id: Mutex::new(Some(device_id)),
-                workspace_id: Mutex::new(Some(workspace_id)),
-                db_path: Mutex::new(Some(db_path.clone())),
-                data_dir: Mutex::new(Some(data_dir.clone())),
+                db,
+                device_id,
+                workspace_id,
+                db_path: db_path.clone(),
+                data_dir: data_dir.clone(),
+                net,
             });
             if std::env::var("SUTRA_SMOKE").ok().as_deref() == Some("1") {
                 run_smoke(app.handle(), db_path, data_dir);
@@ -329,7 +479,9 @@ pub fn run() {
             bootstrap, list_pages, create_page, update_page_title, delete_page,
             save_page_blocks, get_page_blocks, list_tasks, create_task,
             set_task_status, list_events, create_event, search_native,
-            backup_now, ad_to_bs, bs_to_ad
+            backup_now, ad_to_bs, bs_to_ad, list_workspaces,
+            sync_identity, sync_discovered, sync_peers, sync_connect,
+            sync_with_peer, sync_conflicts, sync_resolve
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sutra");

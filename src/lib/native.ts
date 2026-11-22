@@ -22,6 +22,7 @@ interface EventRow { id: string; title: string; date: string; all_day: boolean }
 interface BlockRow { id: string; type: string; content_json: string; sort_key: string }
 
 export const nativeBootstrap = () => invoke<BootstrapInfo>('bootstrap')
+export const nativeListWorkspaces = () => invoke<Array<{ id: string; name: string }>>('list_workspaces')
 export const nativeListPages = (workspaceId: string) => invoke<PageRow[]>('list_pages', { workspaceId })
 export const nativeCreatePage = (workspaceId: string, parentId: string | null, title: string) =>
   invoke<string>('create_page', { workspaceId, parentId, title })
@@ -37,6 +38,37 @@ export const nativeCreateEvent = (workspaceId: string, title: string, date: stri
 export const nativeSearch = (query: string) => invoke<Array<[string, string, string]>>('search_native', { query })
 export const nativeBackup = () => invoke<{ path: string; verified: boolean }>('backup_now')
 export const nativePendingOps = async () => (await nativeBootstrap()).pending_ops
+
+// ---- Sync (Phase 4) -------------------------------------------------------
+
+export interface SyncIdentity {
+  device_id: string; name: string; platform: string
+  fingerprint: string; pairing_code: string; port: number
+}
+export interface DiscoveredPeer { device_id: string; name: string; addr: string }
+export interface Peer {
+  device_id: string; display_name: string; platform: string
+  key_fingerprint: string; last_sync_at: number | null; revoked: boolean
+}
+export interface SyncOutcome {
+  status: string; peer_device_id: string; peer_name: string
+  sent: number; received: number; conflicts: number
+}
+export interface Conflict {
+  id: string; entity_type: string; entity_id: string; field: string | null
+  local_payload_json: string; remote_payload_json: string; created_at: number
+}
+
+export const nativeSyncIdentity = () => invoke<SyncIdentity>('sync_identity')
+export const nativeSyncDiscovered = () => invoke<DiscoveredPeer[]>('sync_discovered')
+export const nativeSyncPeers = () => invoke<Peer[]>('sync_peers')
+export const nativeSyncConnect = (address: string, code: string | null) =>
+  invoke<SyncOutcome>('sync_connect', { address, code })
+export const nativeSyncWithPeer = (deviceId: string) =>
+  invoke<SyncOutcome>('sync_with_peer', { deviceId })
+export const nativeSyncConflicts = () => invoke<Conflict[]>('sync_conflicts')
+export const nativeSyncResolve = (conflictId: string, keepRemote: boolean) =>
+  invoke<void>('sync_resolve', { conflictId, keepRemote })
 
 // ---- Block mapping -------------------------------------------------------
 // Blocks ARE ProseMirror nodes (see store.ts): the row's content_json is the

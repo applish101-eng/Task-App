@@ -9,5 +9,6 @@ description = "Sutra persistence layer: SQLite via rusqlite (bundled), WAL, migr
 sutra-core = { path = "../sutra-core" }
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

@@ -12,6 +12,9 @@
 use rusqlite::{params, Connection};
 use std::path::Path;
 use std::sync::Mutex;
+
+pub mod sync;
+pub use sync::{ApplyReport, ConflictOut, OpRecord, PeerOut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
@@ -252,9 +255,25 @@ impl Db {
             "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![id, name, now],
         )?;
-        Self::write_op(&tx, &device, "workspace", &id, "create", "{}", &[])?;
+        let payload = serde_json::json!({ "name": name }).to_string();
+        Self::write_op(&tx, &device, "workspace", &id, "create", &payload, &[])?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// All workspaces on this device, including ones that arrived via sync.
+    /// The UI reads across all of them (a synced workspace keeps its own id);
+    /// new content is created in the primary workspace.
+    pub fn list_workspaces(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name FROM workspaces WHERE deleted_at IS NULL ORDER BY created_at")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
     }
 
     /// First-run bootstrap: returns the default workspace, creating it if the
@@ -273,8 +292,22 @@ impl Db {
     }
 
     fn device_id_inner(&self, conn: &Connection) -> Result<String> {
-        conn.query_row("SELECT value FROM app_meta WHERE key = 'device_id'", [], |r| r.get(0))
-            .map_err(|_| DbError::NotFound("device_id — call device_id() first".into()))
+        // Self-initializing: the device id is created on first use, whichever
+        // entry point comes first (callers invoke this before opening their
+        // transaction, so the insert is safe).
+        if let Ok(id) = conn.query_row(
+            "SELECT value FROM app_meta WHERE key = 'device_id'", [], |r| r.get::<_, String>(0))
+        {
+            return Ok(id);
+        }
+        let id = new_uuid(conn)?;
+        conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('device_id', ?1)", params![id])?;
+        conn.execute(
+            "INSERT INTO devices (device_id, display_name, platform, is_self, created_at)
+             VALUES (?1, 'This device', ?2, 1, ?3)",
+            params![id, std::env::consts::OS, now_ms()])?;
+        Ok(id)
     }
 
     /// Create a page + its sync op + its FTS row in ONE transaction.
@@ -289,7 +322,11 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
             params![id, workspace_id, parent_id, title, now],
         )?;
-        let payload = serde_json::json!({ "title": title }).to_string();
+        // Payloads are SELF-CONTAINED: a peer must be able to rebuild the
+        // entity from the op log alone, without asking us anything else.
+        let payload = serde_json::json!({
+            "workspace_id": workspace_id, "parent_id": parent_id, "title": title,
+        }).to_string();
         let op_id = Self::write_op(&tx, &device, "page", &id, "create", &payload, &[])?;
         tx.execute(
             "UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
@@ -340,7 +377,7 @@ impl Db {
         if n == 0 {
             return Err(DbError::NotFound(format!("page {page_id}")));
         }
-        let payload = serde_json::json!({ "title": title }).to_string();
+        let payload = serde_json::json!({ "field": "title", "title": title }).to_string();
         let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
                                    &parent.into_iter().collect::<Vec<_>>())?;
         tx.execute("UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, page_id])?;
@@ -394,7 +431,16 @@ impl Db {
             }
         }
         let parent = Self::last_op_of(&tx, "pages", page_id);
-        let payload = serde_json::json!({ "blocks": blocks.len() }).to_string();
+        // Full block set in the payload — peers rebuild page content from
+        // this op alone. "field" marks which field the op touches, which is
+        // what field-level conflict detection keys on.
+        let payload = serde_json::json!({
+            "field": "blocks",
+            "blocks": blocks.iter().map(|b| serde_json::json!({
+                "id": b.id, "type": b.block_type,
+                "content_json": b.content_json, "sort_key": b.sort_key,
+            })).collect::<Vec<_>>(),
+        }).to_string();
         let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
                                    &parent.into_iter().collect::<Vec<_>>())?;
         tx.execute(
@@ -449,7 +495,10 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?4)",
             params![id, workspace_id, title, now],
         )?;
-        Self::write_op(&tx, &device, "task", &id, "create", "{}", &[])?;
+        let payload = serde_json::json!({
+            "workspace_id": workspace_id, "title": title, "status": "todo",
+        }).to_string();
+        Self::write_op(&tx, &device, "task", &id, "create", &payload, &[])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('task', ?1, ?2, '')",
@@ -488,7 +537,7 @@ impl Db {
         if n == 0 {
             return Err(DbError::NotFound(format!("task {task_id}")));
         }
-        let payload = serde_json::json!({ "status": status }).to_string();
+        let payload = serde_json::json!({ "field": "status", "status": status }).to_string();
         let parent = Self::last_op_of(&tx, "tasks", task_id);
         let op_id = Self::write_op(&tx, &device, "task", task_id, "update", &payload,
                                    &parent.into_iter().collect::<Vec<_>>())?;
@@ -507,7 +556,10 @@ impl Db {
             "INSERT INTO events (id, workspace_id, title, start_date, end_date, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5)",
             params![id, workspace_id, title, start_date, now])?;
-        Self::write_op(&tx, &device, "event", &id, "create", "{}", &[])?;
+        let payload = serde_json::json!({
+            "workspace_id": workspace_id, "title": title, "start_date": start_date,
+        }).to_string();
+        Self::write_op(&tx, &device, "event", &id, "create", &payload, &[])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('event', ?1, ?2, '')",

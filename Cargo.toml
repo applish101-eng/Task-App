@@ -6,3 +6,12 @@ members = ["crates/sutra-core", "crates/sutra-db", "src-tauri"]
 edition = "2021"
 license = "MIT"
 version = "0.1.0"
+
+# Lightweight release builds: optimize for size + speed, strip symbols.
+# (Debug builds stay fast for development; this only affects --release.)
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

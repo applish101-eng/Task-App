@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CalendarDays, CheckSquare, FileText, Home, Inbox, KanbanSquare, Moon, Plus,
   RefreshCw, Search, Settings as SettingsIcon, Star, Sun, Zap,
@@ -8,6 +8,10 @@ import {
   nativeBootstrap, nativeCreateEvent, nativeCreatePage, nativeCreateTask,
   nativeDeletePage, nativeGetBlocks, nativeListEvents, nativeListPages,
   nativeListTasks, nativeSaveBlocks, nativeSearch, nativeSetTaskStatus, nativeBackup,
+  nativeListWorkspaces,
+  nativeSyncIdentity, nativeSyncDiscovered, nativeSyncPeers, nativeSyncConnect,
+  nativeSyncWithPeer, nativeSyncConflicts, nativeSyncResolve,
+  type SyncIdentity, type DiscoveredPeer, type Peer, type Conflict,
   nativeUpdatePageTitle, rowToEvent, rowToPage, rowToTask, type BootstrapInfo,
 } from './lib/native'
 import {
@@ -15,8 +19,32 @@ import {
   type AppData, type Page, type Task, type TaskStatus,
 } from './lib/store'
 import { adIsoToBs, bsMonthsNe, formatAdLong, todayAdIso, todayBsDate, toNepaliDigits } from './lib/calendar'
-import BlockEditor from './components/BlockEditor'
-import { pageText } from './lib/blocks'
+// The TipTap editor (ProseMirror) is the heaviest part of the bundle; it is
+// code-split so the app shell, calendar and tasks load first and the editor
+// chunk arrives only when a page is opened.
+const BlockEditor = lazy(() => import('./components/BlockEditor'))
+import { pageText, blockText } from './lib/blocks'
+
+/** Human-readable preview of one side of a sync conflict. */
+function conflictPreview(payloadJson: string): string {
+  try {
+    const p = JSON.parse(payloadJson) as Record<string, unknown>
+    if (typeof p.title === 'string') return p.title || '(untitled)'
+    if (typeof p.status === 'string') return `Status: ${p.status}`
+    if (p.state === 'deleted') return 'Deleted'
+    if (p.state === 'exists') return 'Kept (edited)'
+    if (Array.isArray(p.blocks)) {
+      const text = (p.blocks as Array<{ id: string; type: string; content_json: string }>)
+        .map((b) => blockText({ id: b.id, type: b.type, contentJson: b.content_json }))
+        .filter(Boolean)
+        .join(' · ')
+      return text || '(empty page)'
+    }
+    return '(no preview)'
+  } catch {
+    return '(unreadable)'
+  }
+}
 
 type View = 'home' | 'inbox' | 'notes' | 'calendar' | 'tasks' | 'boards' | 'search' | 'favorites' | 'sync' | 'settings'
 type Theme = 'light' | 'dark' | 'system'
@@ -49,6 +77,13 @@ export default function App() {
   const [nativeInfo, setNativeInfo] = useState<BootstrapInfo | null>(null)
   const [nativeSearchResults, setNativeSearchResults] = useState<Array<[string, string, string]>>([])
   const [backupMsg, setBackupMsg] = useState('')
+  const [syncInfo, setSyncInfo] = useState<SyncIdentity | null>(null)
+  const [discovered, setDiscovered] = useState<DiscoveredPeer[]>([])
+  const [peers, setPeers] = useState<Peer[]>([])
+  const [conflicts, setConflicts] = useState<Conflict[]>([])
+  const [addrInput, setAddrInput] = useState('')
+  const [codeInput, setCodeInput] = useState('')
+  const [syncMsg, setSyncMsg] = useState('')
   const workspaceRef = useRef<string | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const nativeSaveTimer = useRef<number | undefined>(undefined)
@@ -62,15 +97,19 @@ export default function App() {
         const info = await nativeBootstrap()
         setNativeInfo(info)
         workspaceRef.current = info.workspace_id
-        const [pages, tasks, events] = await Promise.all([
-          nativeListPages(info.workspace_id),
-          nativeListTasks(info.workspace_id),
-          nativeListEvents(info.workspace_id),
+        // Read across ALL workspaces: synced content keeps the workspace id
+        // it was created in on the other device.
+        const workspaces = await nativeListWorkspaces()
+        const ids = workspaces.length > 0 ? workspaces.map((w) => w.id) : [info.workspace_id]
+        const [pageLists, taskLists, eventLists] = await Promise.all([
+          Promise.all(ids.map((id) => nativeListPages(id))),
+          Promise.all(ids.map((id) => nativeListTasks(id))),
+          Promise.all(ids.map((id) => nativeListEvents(id))),
         ])
         setData({
-          pages: pages.map(rowToPage),
-          tasks: tasks.map(rowToTask),
-          events: events.map(rowToEvent),
+          pages: pageLists.flat().map(rowToPage),
+          tasks: taskLists.flat().map(rowToTask),
+          events: eventLists.flat().map(rowToEvent),
           journal: info.pending_ops,
         })
         setSaveState('saved')
@@ -105,6 +144,97 @@ export default function App() {
     // bootstrap after actions, not guessed on the client.
     if (!isTauri) next.journal += 1
     persist(next)
+  }
+
+  // ---- Sync panel (native only) ----
+  const refreshSyncPanels = async () => {
+    if (!isTauri) return
+    try {
+      const [info, disc, prs, cfs] = await Promise.all([
+        nativeSyncIdentity(), nativeSyncDiscovered(), nativeSyncPeers(), nativeSyncConflicts(),
+      ])
+      setSyncInfo(info)
+      setDiscovered(disc)
+      setPeers(prs)
+      setConflicts(cfs)
+    } catch { /* panels retry on the next interval */ }
+  }
+
+  useEffect(() => {
+    if (!isTauri || view !== 'sync') return
+    void refreshSyncPanels()
+    const t = window.setInterval(() => void refreshSyncPanels(), 5000)
+    return () => window.clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view])
+
+  const reloadNativeData = async () => {
+    if (!isTauri || !workspaceRef.current) return
+    try {
+      const workspaces = await nativeListWorkspaces()
+      const ids = workspaces.length > 0 ? workspaces.map((w) => w.id) : [workspaceRef.current]
+      const [pageLists, taskLists, eventLists] = await Promise.all([
+        Promise.all(ids.map((id) => nativeListPages(id))),
+        Promise.all(ids.map((id) => nativeListTasks(id))),
+        Promise.all(ids.map((id) => nativeListEvents(id))),
+      ])
+      // Replace (not merge): the database is the source of truth after sync,
+      // including tombstones and conflict resolutions. Blocks already loaded
+      // for open pages are preserved by id.
+      setData((d) => {
+        const loadedBlocks = new Map(d.pages.map((p) => [p.id, p.blocks]))
+        return {
+          ...d,
+          pages: pageLists.flat().map(rowToPage).map((p) => ({ ...p, blocks: loadedBlocks.get(p.id) ?? p.blocks })),
+          tasks: taskLists.flat().map(rowToTask),
+          events: eventLists.flat().map(rowToEvent),
+        }
+      })
+    } catch { /* data refresh is best-effort after a successful sync */ }
+  }
+
+  const afterSync = async (msg: string) => {
+    setSyncMsg(msg)
+    await refreshSyncPanels()
+    await reloadNativeData()
+    void refreshPendingOps()
+  }
+
+  const connectByAddress = async () => {
+    const address = addrInput.trim()
+    if (!address) { setSyncMsg('Enter the other device’s address first.'); return }
+    setSyncMsg('Connecting…')
+    try {
+      const outcome = await nativeSyncConnect(address, codeInput.trim() ? codeInput.trim() : null)
+      if (outcome.status === 'needs_pairing') {
+        setSyncMsg(`Found “${outcome.peer_name}”. Enter the pairing code shown on that device and connect again.`)
+      } else {
+        await afterSync(`Synced with ${outcome.peer_name}: sent ${outcome.sent}, received ${outcome.received}${outcome.conflicts ? `, ${outcome.conflicts} conflict(s) need your decision above` : ''}.`)
+      }
+    } catch (e) {
+      setSyncMsg(`Sync failed: ${String(e)}`)
+    }
+  }
+
+  const syncPeer = async (deviceId: string) => {
+    setSyncMsg('Syncing…')
+    try {
+      const outcome = await nativeSyncWithPeer(deviceId)
+      await afterSync(`Synced with ${outcome.peer_name}: sent ${outcome.sent}, received ${outcome.received}${outcome.conflicts ? `, ${outcome.conflicts} conflict(s) above` : ''}.`)
+    } catch (e) {
+      setSyncMsg(`Sync failed: ${String(e)}`)
+    }
+  }
+
+  const resolveConflict = async (conflictId: string, keepRemote: boolean) => {
+    try {
+      await nativeSyncResolve(conflictId, keepRemote)
+      await refreshSyncPanels()
+      await reloadNativeData()
+      setSyncMsg('Conflict resolved. The decision will reach the other device on the next sync.')
+    } catch (e) {
+      setSyncMsg(`Could not resolve: ${String(e)}`)
+    }
   }
 
   const refreshPendingOps = async () => {
@@ -356,7 +486,9 @@ export default function App() {
                 <input value={currentPage.title} placeholder="Untitled"
                   onChange={(e) => updatePage({ ...currentPage, title: e.target.value })}
                   style={{ width: '100%', fontSize: 30, fontWeight: 700, border: 'none', background: 'transparent', color: 'var(--text)', padding: '6px 0 14px', outline: 'none' }} />
-                <BlockEditor page={currentPage} onChange={updatePage} />
+                <Suspense fallback={<p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Loading editor…</p>}>
+                  <BlockEditor page={currentPage} onChange={updatePage} />
+                </Suspense>
               </div>
             : <div style={{ maxWidth: 640, margin: '40px auto', textAlign: 'center' }}>
                 <h2>No page open</h2>
@@ -407,37 +539,102 @@ export default function App() {
         {view === 'sync' && (
           <div style={{ maxWidth: 640, margin: '0 auto' }}>
             <h2>Sync</h2>
-            <section className="card" style={{ padding: 16 }}>
-              <p style={{ margin: '0 0 6px' }}><strong>Status:</strong> {data.journal === 0 ? 'Synced (no pending changes)' : `Changes pending — ${data.journal} local change${data.journal === 1 ? '' : 's'} not yet synced`}</p>
-              <p style={{ margin: '0 0 6px', fontSize: 14, color: 'var(--text-secondary)' }}>
-                Storage on this device: {isTauri ? 'SQLite (sutra.db, WAL mode)' : 'Browser development storage (localStorage). The desktop/mobile builds store the same data in SQLite.'}
-              </p>
-              {isTauri && nativeInfo && (
-                <p style={{ margin: '0 0 6px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
-                  Database: <code>{nativeInfo.db_path}</code><br />
-                  Device ID: <code>{nativeInfo.device_id}</code> · Schema v{nativeInfo.schema_version} · App v{nativeInfo.version}
+            {!isTauri && (
+              <section className="card" style={{ padding: 16 }}>
+                <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
+                  Local-network sync runs in the desktop and mobile builds, where Sutra can open a
+                  network listener and store data in SQLite. This browser preview cannot sync.
+                  Nothing in Sutra contacts a server — there is no cloud.
                 </p>
-              )}
-              {isTauri && (
-                <div style={{ margin: '10px 0' }}>
-                  <button className="btn-accent" onClick={async () => {
-                    setBackupMsg('Creating verified backup…')
-                    try {
-                      const r = await nativeBackup()
-                      setBackupMsg(r.verified ? `Backup created and integrity-verified: ${r.path}` : `Backup written but NOT verified: ${r.path}`)
-                    } catch (e) {
-                      setBackupMsg(`Backup failed: ${String(e)}`)
-                    }
-                  }}>Back up now</button>
-                  {backupMsg && <p style={{ fontSize: 13.5, marginTop: 8 }}>{backupMsg}</p>}
-                </div>
-              )}
-              <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
-                No devices are paired yet. Local Wi-Fi discovery, QR pairing and encrypted sync arrive in
-                Phase 4 — this screen will then list paired devices, last-sync times and any conflicts.
-                Nothing here contacts a server: Sutra has no cloud.
-              </p>
-            </section>
+              </section>
+            )}
+            {isTauri && (
+              <>
+                <section className="card" style={{ padding: 16, marginBottom: 12 }}>
+                  <div style={{ fontWeight: 650, marginBottom: 6 }}>This device</div>
+                  <p style={{ margin: '0 0 4px', fontSize: 14 }}>
+                    {syncInfo ? `${syncInfo.name} · port ${syncInfo.port}` : 'Loading…'}
+                  </p>
+                  <p style={{ margin: '0 0 4px', fontSize: 14, color: 'var(--text-secondary)' }}>
+                    To pair another device with this one, enter this code on the other device:
+                  </p>
+                  <p style={{ margin: '4px 0', fontSize: 30, fontWeight: 750, letterSpacing: 6, color: 'var(--accent)' }}>
+                    {syncInfo ? `${syncInfo.pairing_code.slice(0, 3)} ${syncInfo.pairing_code.slice(3)}` : '——— ———'}
+                  </p>
+                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    Fingerprint: <code>{syncInfo ? `${syncInfo.fingerprint.slice(0, 16)}…` : ''}</code> ·{' '}
+                    {data.journal} change{data.journal === 1 ? '' : 's'} in the local log
+                  </p>
+                  <div style={{ marginTop: 10 }}>
+                    <button className="btn-ghost" onClick={async () => {
+                      setBackupMsg('Creating verified backup…')
+                      try {
+                        const r = await nativeBackup()
+                        setBackupMsg(r.verified ? `Backup created and integrity-verified: ${r.path}` : `Backup written but NOT verified: ${r.path}`)
+                      } catch (e) { setBackupMsg(`Backup failed: ${String(e)}`) }
+                    }}>Back up now</button>
+                    {backupMsg && <span style={{ fontSize: 13, marginLeft: 10 }}>{backupMsg}</span>}
+                  </div>
+                </section>
+
+                {conflicts.length > 0 && (
+                  <section className="card" style={{ padding: 16, marginBottom: 12, borderColor: 'var(--danger)' }}>
+                    <div style={{ fontWeight: 650, marginBottom: 8 }}>Conflicts needing your decision ({conflicts.length})</div>
+                    {conflicts.map((c) => (
+                      <div key={c.id} style={{ borderTop: '1px solid var(--border)', padding: '10px 0' }}>
+                        <div style={{ fontSize: 14, marginBottom: 4 }}>
+                          <strong>{c.entity_type}</strong> · {c.field ? `field: ${c.field}` : 'deleted on the other device while edited here'}
+                        </div>
+                        <div style={{ fontSize: 13.5, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                          <div><div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>THIS DEVICE</div>{conflictPreview(c.local_payload_json)}</div>
+                          <div><div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>OTHER DEVICE</div>{conflictPreview(c.remote_payload_json)}</div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                          <button className="btn-ghost" onClick={() => resolveConflict(c.id, false)}>Keep mine</button>
+                          <button className="btn-ghost" onClick={() => resolveConflict(c.id, true)}>Use theirs</button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                <section className="card" style={{ padding: 16, marginBottom: 12 }}>
+                  <div style={{ fontWeight: 650, marginBottom: 8 }}>Paired devices</div>
+                  {peers.length === 0 && <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>None yet. Pair from the list below or by address.</p>}
+                  {peers.map((p) => (
+                    <div key={p.device_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border)' }}>
+                      <div>
+                        <div style={{ fontWeight: 550 }}>{p.display_name}</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                          {p.platform} · last sync {p.last_sync_at ? new Date(p.last_sync_at).toLocaleString() : 'never'}
+                        </div>
+                      </div>
+                      <button className="btn-accent" onClick={() => syncPeer(p.device_id)}>Sync now</button>
+                    </div>
+                  ))}
+                </section>
+
+                <section className="card" style={{ padding: 16, marginBottom: 12 }}>
+                  <div style={{ fontWeight: 650, marginBottom: 8 }}>On this network</div>
+                  {discovered.length === 0 && <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>No other Sutra devices found yet. Make sure the other device is open on the same Wi-Fi — or connect by address below.</p>}
+                  {discovered.map((d) => (
+                    <div key={d.device_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border)' }}>
+                      <div>
+                        <div style={{ fontWeight: 550 }}>{d.name}</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{d.addr}</div>
+                      </div>
+                      <button className="btn-ghost" onClick={() => { setAddrInput(d.addr); setSyncMsg('Enter the pairing code shown on that device, then Connect.') }}>Connect</button>
+                    </div>
+                  ))}
+                  <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                    <input className="input" style={{ flex: '2 1 200px' }} placeholder="IP address:port (e.g. 192.168.1.20:47474)" value={addrInput} onChange={(e) => setAddrInput(e.target.value)} />
+                    <input className="input" style={{ flex: '1 1 110px' }} placeholder="Pairing code" value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/\s/g, ''))} />
+                    <button className="btn-accent" onClick={connectByAddress}>Connect &amp; sync</button>
+                  </div>
+                  {syncMsg && <p style={{ fontSize: 13.5, marginTop: 10 }}>{syncMsg}</p>}
+                </section>
+              </>
+            )}
           </div>
         )}
 

@@ -340,6 +340,48 @@ run 1's page: restart persistence proven); a normal launch stayed alive
 held the Nepali-titled pages, chained op parents, and answered an FTS
 `MATCH 'नेपाल'` query. Backup files were created and re-opened verified.
 
+## 13. Phase 4 record (22 Nov 2026) — local-network sync, as built
+
+Implemented and verified end-to-end between two real app processes:
+
+- **Op payloads are self-contained** (page creates carry workspace/parent/
+  title; block saves carry the full block set; every update names its
+  `field`). A peer rebuilds state from the log alone — no side channels.
+- **Engine** (`crates/sutra-db/src/sync.rs`): incremental export by
+  per-origin cursors; idempotent apply; fast-forward when a remote op builds
+  on our latest; **base-value comparison** distinguishes "only they changed
+  it" (clean merge) from "both changed it" (conflict) even when the local
+  last op touched a different field; conflicts preserve both versions;
+  edit-vs-delete is a whole-entity conflict; resolution writes a merge op
+  whose parents include the remote op, so conflicts cannot recur.
+- **Transport** (`src-tauri/src/sync_net.rs`): mDNS/DNS-SD discovery
+  (`_sutra._tcp`), TCP + TLS 1.3 (rustls/ring), per-device self-signed
+  certificates; the SHA-256 cert fingerprint is the device identity.
+  Pairing: the receiving device displays a 6-digit code (derived from its
+  TLS private key material, stable across restarts); the owner types it on
+  the connecting device; both then pin each other's fingerprint. 5 failed
+  attempts lock pairing for 60 s. One connection exchanges deltas in both
+  directions; send cursors update from the peer's applied-hello.
+- **Two bugs found by live verification, not by reading code:** (1) a rustls
+  server configured `with_no_client_auth` never requests a client
+  certificate, so the server could not identify the connecting device —
+  fixed with an accept-any client-cert verifier (identity is checked at the
+  application layer against pairing records); (2) a client could sync with
+  itself when its own server won a port race — the client now refuses a
+  peer whose device id equals its own.
+- **Verified**: two instances (separate HOME dirs) on localhost — pairing
+  with the code, seed page + blocks replicated, both sides recorded the
+  peer with the correct fingerprint, second sync with no code moved 0 ops
+  (converged). Engine convergence/conflict behaviour is covered by unit
+  tests with two in-memory databases.
+- Multi-workspace note: synced workspaces keep their original ids; the UI
+  reads across all local workspaces and creates new content in the primary
+  one. A workspace switcher is future UI work.
+- Still open in Phase 4 scope: iOS Bonjour entitlement/native module
+  (manual address + pairing works without it), background sync triggers
+  (sync is user-initiated via Sync now / Connect), and third-device op
+  forwarding is carried by the protocol but not yet exercised live.
+
 **Phase 2 editor decision (recorded here per the no-silent-redesign rule):**
 TipTap's document is NOT a separate storage model. Each top-level
 ProseMirror node is one row in the existing `blocks` table; its JSON —
