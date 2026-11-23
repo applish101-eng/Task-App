@@ -49,7 +49,7 @@ impl CalState {
             Err(_) => CalState { year: 2082, month: 1 },
         }
     }
-    fn step(&mut self, delta: i32) {
+    pub fn step(&mut self, delta: i32) {
         let mut m = self.month as i32 + delta;
         let mut y = self.year;
         while m < 1 {
@@ -145,4 +145,87 @@ pub fn show(ui: &mut egui::Ui, state: &mut CalState, event_days: &HashSet<(i32, 
             }
         });
     ui.label("Big number: Bikram Sambat day · small number: Gregorian day · underlined: has an event");
+}
+
+/// Compact month widget for the right sidebar. Returns the BS date the user
+/// clicked, if any. `marked` days get a dot (tasks due or events that day).
+pub fn compact(
+    ui: &mut egui::Ui,
+    state: &mut CalState,
+    selected: BsDate,
+    marked: &HashSet<(i32, u32, u32)>,
+) -> Option<BsDate> {
+    let mut clicked = None;
+    let today_bs = ad_to_bs(today_ad()).ok();
+    ui.horizontal(|ui| {
+        if ui.small_button("◀").clicked() {
+            state.step(-1);
+        }
+        ui.strong(format!(
+            "{} {}",
+            BS_MONTHS[(state.month - 1) as usize],
+            state.year
+        ));
+        if ui.small_button("▶").clicked() {
+            state.step(1);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Today").clicked() {
+                *state = CalState::current();
+                if let Some(t) = today_bs {
+                    clicked = Some(t);
+                }
+            }
+        });
+    });
+    let days = days_in_bs_month(state.year, state.month).unwrap_or(30);
+    let first_weekday =
+        bs_weekday(BsDate { year: state.year, month: state.month, day: 1 }).unwrap_or(0);
+    egui::Grid::new("bs_compact_grid")
+        .spacing([2.0, 2.0])
+        .min_col_width(30.0)
+        .max_col_width(30.0)
+        .show(ui, |ui| {
+            for wd in ["S", "M", "T", "W", "T", "F", "S"] {
+                ui.weak(wd);
+            }
+            ui.end_row();
+            let mut col = 0;
+            for _ in 0..first_weekday {
+                ui.label("");
+                col += 1;
+            }
+            for day in 1..=days {
+                let bs = BsDate { year: state.year, month: state.month, day };
+                let is_selected = bs == selected;
+                let is_today = today_bs == Some(bs);
+                let mut txt = egui::RichText::new(day.to_string());
+                if is_selected {
+                    txt = txt.color(egui::Color32::WHITE).strong();
+                } else if is_today {
+                    txt = txt.color(crate::theme::ACCENT).strong();
+                }
+                if marked.contains(&(state.year, state.month, day)) {
+                    txt = txt.underline();
+                }
+                let mut btn = egui::Button::new(txt).min_size(egui::vec2(30.0, 24.0));
+                if is_selected {
+                    btn = btn.fill(crate::theme::ACCENT);
+                } else {
+                    btn = btn.fill(egui::Color32::TRANSPARENT);
+                }
+                if ui.add(btn).clicked() {
+                    clicked = Some(bs);
+                }
+                col += 1;
+                if col == 7 {
+                    ui.end_row();
+                    col = 0;
+                }
+            }
+            if col != 0 {
+                ui.end_row();
+            }
+        });
+    clicked
 }

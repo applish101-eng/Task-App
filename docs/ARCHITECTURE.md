@@ -390,3 +390,9 @@ verbatim in `content_json`. Lists are single blocks (merge granularity =
 top-level node). No schema migration was needed; Phase 1 rows written by the
 smoke test use the same JSON shape. Frontend bundle is now ~224 kB gzip
 (ProseMirror); code-splitting the editor is a Phase 6 task.
+
+## §14 Native pivot + three-panel redesign (2026-11-23)
+
+The Tauri build failed on the user's Windows laptop (WebView2 error page; runtime present, proxy-bypass launcher ineffective). At the user's direction the desktop shell was replaced with **sutra-native**: pure-Rust eframe/egui (glow), Windows-only, reusing sutra-core + sutra-db unchanged. src-tauri is retired reference code. Full redesign spec + research: docs/REDESIGN_PLAN.md (Phase 1: audit + 7-repo GitHub research; gpui-notion is the editor-architecture reference, patterns only).
+
+Phase 2 (three-panel workspace) shipped in sutra-native: left sidebar (nav + pages + New page/note) and right sidebar (Today: compact BS/AD calendar, date-filtered to-do with quick-add due dates, wall-clock Pomodoro) — both resizable, independently collapsible to rails (Ctrl+B / Ctrl+Shift+B), auto-railed on narrow windows, state persisted in the `settings` table (scope 'device'). Centre: tab model (Home + closable view tabs, dedupe on open, per-tab editor binding), recents persisted. sutra-db gained get_setting/set_setting and set_task_due_date (field-level op). Inter embedded alongside Noto Sans Devanagari; accent #0E7C6B; light/dark themes in theme.rs.

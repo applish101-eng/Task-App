@@ -546,6 +546,49 @@ impl Db {
         Ok(())
     }
 
+    /// Set or clear a task's due date (AD, "YYYY-MM-DD"). Field-level op,
+    /// mirroring set_task_status, so the change syncs and merges per-field.
+    pub fn set_task_due_date(&self, task_id: &str, due_date: Option<&str>) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let n = tx.execute(
+            "UPDATE tasks SET due_date = ?1, updated_at = ?2, version = version + 1
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![due_date, now, task_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("task {task_id}")));
+        }
+        let payload = serde_json::json!({ "field": "due_date", "due_date": due_date }).to_string();
+        let parent = Self::last_op_of(&tx, "tasks", task_id);
+        let op_id = Self::write_op(&tx, &device, "task", task_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![op_id, task_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Device-local settings (scope 'device', never synced): UI layout,
+    /// theme and other per-machine preferences. Plain upsert — the settings
+    /// table carries no HLC/op columns by design.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let v = conn.query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            params![key], |r| r.get::<_, String>(0)).ok();
+        Ok(v)
+    }
+
+    pub fn set_setting(&self, key: &str, value_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO settings (key, value_json, scope) VALUES (?1, ?2, 'device')
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, value_json])?;
+        Ok(())
+    }
+
     pub fn create_event(&self, workspace_id: &str, title: &str, start_date: &str) -> Result<String> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let device = self.device_id_inner(&conn)?;
