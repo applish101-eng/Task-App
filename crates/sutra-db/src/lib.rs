@@ -77,6 +77,15 @@ pub struct BlockOut {
 }
 
 #[derive(Debug, Clone)]
+pub struct PageRow {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub sort_key: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct TaskOut {
     pub id: String,
     pub title: String,
@@ -484,6 +493,73 @@ impl Db {
         Ok(out)
     }
 
+    /// Full page row for tree UIs (adds sort_key + icon to list_pages).
+    pub fn list_pages_full(&self, workspace_id: &str) -> Result<Vec<PageRow>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, title, sort_key, icon FROM pages
+             WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY sort_key, created_at")?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(PageRow {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                title: r.get(2)?,
+                sort_key: r.get(3)?,
+                icon: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Move a page under a new parent (or to the top level with None).
+    /// Field-level op, mirroring set_task_due_date.
+    pub fn set_page_parent(&self, page_id: &str, parent_id: Option<&str>) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let n = tx.execute(
+            "UPDATE pages SET parent_id = ?1, updated_at = ?2, version = version + 1
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![parent_id, now, page_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("page {page_id}")));
+        }
+        let payload = serde_json::json!({ "field": "parent_id", "parent_id": parent_id }).to_string();
+        let parent = Self::last_op_of(&tx, "pages", page_id);
+        let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, page_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Set a page's sibling ordering key. Field-level op.
+    pub fn set_page_sort_key(&self, page_id: &str, sort_key: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let n = tx.execute(
+            "UPDATE pages SET sort_key = ?1, updated_at = ?2, version = version + 1
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![sort_key, now, page_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("page {page_id}")));
+        }
+        let payload = serde_json::json!({ "field": "sort_key", "sort_key": sort_key }).to_string();
+        let parent = Self::last_op_of(&tx, "pages", page_id);
+        let op_id = Self::write_op(&tx, &device, "page", page_id, "update", &payload,
+                                   &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE pages SET last_op_id = ?1 WHERE id = ?2", params![op_id, page_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn create_task(&self, workspace_id: &str, title: &str) -> Result<String> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let device = self.device_id_inner(&conn)?;
@@ -675,6 +751,32 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.device_id().unwrap();
         db
+    }
+
+    #[test]
+    fn page_parent_sort_and_settings_roundtrip() {
+        let db = fresh();
+        let ws = db.create_workspace("Personal").unwrap();
+        let a = db.create_page(&ws, None, "A").unwrap();
+        let b = db.create_page(&ws, None, "B").unwrap();
+        db.set_page_parent(&b, Some(&a)).unwrap();
+        db.set_page_sort_key(&a, "0001").unwrap();
+        let rows = db.list_pages_full(&ws).unwrap();
+        let rb = rows.iter().find(|r| r.id == b).unwrap();
+        assert_eq!(rb.parent_id.as_deref(), Some(a.as_str()));
+        let ra = rows.iter().find(|r| r.id == a).unwrap();
+        assert_eq!(ra.sort_key, "0001");
+        // settings: device-local key/value roundtrip + overwrite
+        assert_eq!(db.get_setting("ui.layout").unwrap(), None);
+        db.set_setting("ui.layout", "{\"dark\":true}").unwrap();
+        assert_eq!(db.get_setting("ui.layout").unwrap().as_deref(), Some("{\"dark\":true}"));
+        db.set_setting("ui.layout", "{\"dark\":false}").unwrap();
+        assert_eq!(db.get_setting("ui.layout").unwrap().as_deref(), Some("{\"dark\":false}"));
+        // task due date field op
+        let t = db.create_task(&ws, "Dated").unwrap();
+        db.set_task_due_date(&t, Some("2026-11-24")).unwrap();
+        let tasks = db.list_tasks(&ws).unwrap();
+        assert_eq!(tasks[0].due_date.as_deref(), Some("2026-11-24"));
     }
 
     #[test]

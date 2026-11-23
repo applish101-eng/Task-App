@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, AdDate, BsDate};
-use sutra_db::{now_ms, BlockIn, Db, EventOut, TaskOut};
+use sutra_db::{now_ms, BlockIn, Db, EventOut, PageRow, TaskOut};
 
 use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
@@ -24,7 +24,7 @@ pub struct SutraApp {
     pub db_error: Option<String>,
     pub workspace_id: String,
     pub workspace_name: String,
-    pub pages: Vec<(String, Option<String>, String)>,
+    pub pages: Vec<PageRow>,
     pub tasks: Vec<TaskOut>,
     pub events: Vec<EventOut>,
 
@@ -32,6 +32,14 @@ pub struct SutraApp {
     pub tabs: Vec<TabView>,
     pub active_tab: usize,
     pub recents: Vec<String>,
+    pending_tabs: Option<(Vec<TabView>, usize)>,
+
+    // Page organisation (device-local, persisted in settings)
+    pub favorites: Vec<String>,
+    pub archived: Vec<String>,
+    pub collapsed: std::collections::HashSet<String>,
+    pub renaming: Option<(String, String)>,
+    pub pending_delete: Option<String>,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -67,6 +75,30 @@ pub struct SutraApp {
 
 const LAYOUT_KEY: &str = "ui.layout";
 const RECENTS_KEY: &str = "ui.recents";
+const FAVORITES_KEY: &str = "ui.favorites";
+const ARCHIVED_KEY: &str = "ui.archived";
+const COLLAPSED_KEY: &str = "ui.tree_collapsed";
+const TABS_KEY: &str = "ui.tabs";
+
+fn tab_to_string(t: &TabView) -> String {
+    match t {
+        TabView::Home => "home".into(),
+        TabView::Tasks => "tasks".into(),
+        TabView::Calendar => "calendar".into(),
+        TabView::Search => "search".into(),
+        TabView::Page(id) => format!("page:{id}"),
+    }
+}
+
+fn tab_from_str(s: &str) -> Option<TabView> {
+    match s {
+        "home" => Some(TabView::Home),
+        "tasks" => Some(TabView::Tasks),
+        "calendar" => Some(TabView::Calendar),
+        "search" => Some(TabView::Search),
+        _ => s.strip_prefix("page:").map(|id| TabView::Page(id.to_string())),
+    }
+}
 
 impl SutraApp {
     pub fn new() -> Self {
@@ -83,6 +115,12 @@ impl SutraApp {
             tabs: vec![TabView::Home],
             active_tab: 0,
             recents: Vec::new(),
+            pending_tabs: None,
+            favorites: Vec::new(),
+            archived: Vec::new(),
+            collapsed: std::collections::HashSet::new(),
+            renaming: None,
+            pending_delete: None,
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -138,6 +176,7 @@ impl SutraApp {
                         self.reload_pages();
                         self.reload_tasks();
                         self.reload_events();
+                        self.restore_tabs();
                     }
                     Err(e) => self.db_error = Some(format!("Workspace setup failed: {e}")),
                 }
@@ -193,6 +232,31 @@ impl SutraApp {
                 self.recents = v;
             }
         }
+        let read_list = |key: &str| -> Vec<String> {
+            match db.get_setting(key) {
+                Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        };
+        self.favorites = read_list(FAVORITES_KEY);
+        self.archived = read_list(ARCHIVED_KEY);
+        self.collapsed = read_list(COLLAPSED_KEY).into_iter().collect();
+        if let Ok(Some(json)) = db.get_setting(TABS_KEY) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                let tabs: Vec<TabView> = v["tabs"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|t| tab_from_str(t.as_str()?))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let active = v["active"].as_u64().unwrap_or(0) as usize;
+                if !tabs.is_empty() {
+                    self.pending_tabs = Some((tabs, active));
+                }
+            }
+        }
     }
 
     pub fn save_layout(&mut self) {
@@ -206,16 +270,53 @@ impl SutraApp {
         })
         .to_string();
         let _ = db.set_setting(LAYOUT_KEY, &json);
-        let recents = serde_json::to_string(&self.recents).unwrap_or_else(|_| "[]".into());
-        let _ = db.set_setting(RECENTS_KEY, &recents);
+        let write = |key: &str, list: &Vec<String>| {
+            let s = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
+            let _ = db.set_setting(key, &s);
+        };
+        write(RECENTS_KEY, &self.recents);
+        write(FAVORITES_KEY, &self.favorites);
+        write(ARCHIVED_KEY, &self.archived);
+        let collapsed: Vec<String> = self.collapsed.iter().cloned().collect();
+        write(COLLAPSED_KEY, &collapsed);
+        let tabs_json = serde_json::json!({
+            "tabs": self.tabs.iter().map(tab_to_string).collect::<Vec<_>>(),
+            "active": self.active_tab,
+        })
+        .to_string();
+        let _ = db.set_setting(TABS_KEY, &tabs_json);
         self.layout_dirty = false;
+    }
+
+    /// Apply the persisted tab set once pages are loaded: page tabs pointing
+    /// at deleted pages are dropped, Home is guaranteed first.
+    fn restore_tabs(&mut self) {
+        let Some((mut tabs, active)) = self.pending_tabs.take() else {
+            return;
+        };
+        tabs.retain(|t| match t {
+            TabView::Page(id) => self.pages.iter().any(|p| &p.id == id),
+            _ => true,
+        });
+        if !matches!(tabs.first(), Some(TabView::Home)) {
+            tabs.insert(0, TabView::Home);
+        }
+        if tabs.is_empty() {
+            tabs.push(TabView::Home);
+        }
+        self.tabs = tabs;
+        self.active_tab = active.min(self.tabs.len() - 1);
+        if let TabView::Page(id) = self.active_view() {
+            self.load_page(&id);
+            self.touch_recent(&id);
+        }
     }
 
     // ---------- data reloads ----------
 
     pub fn reload_pages(&mut self) {
         if let Some(db) = &self.db {
-            if let Ok(pages) = db.list_pages(&self.workspace_id) {
+            if let Ok(pages) = db.list_pages_full(&self.workspace_id) {
                 self.pages = pages;
             }
         }
@@ -240,8 +341,8 @@ impl SutraApp {
     pub fn page_title(&self, id: &str) -> String {
         self.pages
             .iter()
-            .find(|p| p.0 == id)
-            .map(|p| if p.2.is_empty() { "Untitled".to_string() } else { p.2.clone() })
+            .find(|p| p.id == id)
+            .map(|p| if p.title.is_empty() { "Untitled".to_string() } else { p.title.clone() })
             .unwrap_or_else(|| "Page".to_string())
     }
 
@@ -261,6 +362,7 @@ impl SutraApp {
             return;
         }
         self.tabs.push(view.clone());
+        self.layout_dirty = true;
         let pos = self.tabs.len() - 1;
         self.activate_tab(pos);
     }
@@ -290,6 +392,7 @@ impl SutraApp {
             }
         }
         self.tabs.remove(pos);
+        self.layout_dirty = true;
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len().saturating_sub(1);
         } else if pos < self.active_tab {
@@ -331,8 +434,8 @@ impl SutraApp {
         self.title_buf = self
             .pages
             .iter()
-            .find(|p| &p.0 == page_id)
-            .map(|p| p.2.clone())
+            .find(|p| p.id == page_id)
+            .map(|p| p.title.clone())
             .unwrap_or_default();
         self.body_buf = String::new();
         self.block_ids = Vec::new();
@@ -361,8 +464,8 @@ impl SutraApp {
         let stored_title = self
             .pages
             .iter()
-            .find(|p| &p.0 == &page_id)
-            .map(|p| p.2.clone());
+            .find(|p| p.id == page_id)
+            .map(|p| p.title.clone());
         if stored_title.as_deref() != Some(self.title_buf.as_str()) {
             let ok = match &self.db {
                 Some(db) => db.update_page_title(&page_id, &self.title_buf).is_ok(),
@@ -433,6 +536,236 @@ impl SutraApp {
         if let Some(db) = &self.db {
             if db.set_task_status(task_id, if done { "done" } else { "todo" }).is_ok() {
                 self.reload_tasks();
+            }
+        }
+    }
+
+    // ---------- Phase 3: page organisation ----------
+
+    pub fn is_archived(&self, id: &str) -> bool {
+        self.archived.iter().any(|a| a == id)
+    }
+
+    pub fn is_favorite(&self, id: &str) -> bool {
+        self.favorites.iter().any(|f| f == id)
+    }
+
+    /// Visible pages in tree order: depth-first from roots, children in
+    /// stored order. Archived pages are hidden (their children surface at
+    /// the level above). Returns (id, depth, has_children, is_collapsed).
+    pub fn tree_rows(&self) -> Vec<(String, usize, bool, bool)> {
+        let visible: Vec<&PageRow> = self
+            .pages
+            .iter()
+            .filter(|p| !self.is_archived(&p.id))
+            .collect();
+        let visible_ids: HashSet<&str> = visible.iter().map(|p| p.id.as_str()).collect();
+        let mut children: std::collections::HashMap<Option<String>, Vec<&PageRow>> =
+            std::collections::HashMap::new();
+        for p in &visible {
+            let parent = match &p.parent_id {
+                Some(par) if visible_ids.contains(par.as_str()) => Some(par.clone()),
+                _ => None,
+            };
+            children.entry(parent).or_default().push(p);
+        }
+        let mut out = Vec::new();
+        fn walk(
+            parent: &Option<String>,
+            depth: usize,
+            children: &std::collections::HashMap<Option<String>, Vec<&PageRow>>,
+            collapsed: &HashSet<String>,
+            out: &mut Vec<(String, usize, bool, bool)>,
+        ) {
+            let Some(kids) = children.get(parent) else { return };
+            for kid in kids {
+                let has = children.contains_key(&Some(kid.id.clone()));
+                let is_collapsed = collapsed.contains(&kid.id);
+                out.push((kid.id.clone(), depth, has, is_collapsed));
+                if has && !is_collapsed {
+                    walk(&Some(kid.id.clone()), depth + 1, children, collapsed, out);
+                }
+            }
+        }
+        walk(&None, 0, &children, &self.collapsed, &mut out);
+        out
+    }
+
+    pub fn descendants(&self, id: &str) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut stack = vec![id.to_string()];
+        while let Some(cur) = stack.pop() {
+            for p in &self.pages {
+                if p.parent_id.as_deref() == Some(cur.as_str()) && out.insert(p.id.clone()) {
+                    stack.push(p.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn toggle_favorite(&mut self, id: &str) {
+        if self.is_favorite(id) {
+            self.favorites.retain(|f| f != id);
+        } else {
+            self.favorites.push(id.to_string());
+        }
+        self.layout_dirty = true;
+    }
+
+    pub fn archive_page(&mut self, id: &str) {
+        if !self.is_archived(id) {
+            self.archived.push(id.to_string());
+        }
+        self.favorites.retain(|f| f != id);
+        if let Some(pos) = self.tabs.iter().position(|t| t == &TabView::Page(id.to_string())) {
+            self.close_tab(pos);
+        }
+        self.layout_dirty = true;
+    }
+
+    pub fn restore_page(&mut self, id: &str) {
+        self.archived.retain(|a| a != id);
+        self.layout_dirty = true;
+    }
+
+    pub fn create_subpage(&mut self, parent_id: &str) {
+        let created = match &self.db {
+            Some(db) => db.create_page(&self.workspace_id, Some(parent_id), "Untitled").ok(),
+            None => None,
+        };
+        if let Some(id) = created {
+            self.collapsed.remove(parent_id);
+            self.layout_dirty = true;
+            self.reload_pages();
+            self.open_view(TabView::Page(id));
+        }
+    }
+
+    pub fn duplicate_page(&mut self, id: &str) {
+        let Some(db) = &self.db else { return };
+        let Some(src) = self.pages.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let Ok(new_id) = db.create_page(
+            &self.workspace_id,
+            src.parent_id.as_deref(),
+            &format!("{} copy", if src.title.is_empty() { "Untitled" } else { &src.title }),
+        ) else {
+            return;
+        };
+        if let Ok(blocks) = db.get_page_blocks(id) {
+            let copies: Vec<BlockIn> = blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| BlockIn {
+                    id: format!("dup{:x}-{i}", now_ms()),
+                    block_type: b.block_type.clone(),
+                    content_json: b.content_json.clone(),
+                    sort_key: b.sort_key.clone(),
+                })
+                .collect();
+            let _ = db.save_page_blocks(&new_id, &copies);
+        }
+        self.reload_pages();
+        self.open_view(TabView::Page(new_id));
+    }
+
+    pub fn delete_page_now(&mut self, id: &str) {
+        if self.open_page_id.as_deref() == Some(id) && self.dirty {
+            self.save_current();
+        }
+        if let Some(db) = &self.db {
+            let _ = db.delete_page(id);
+        }
+        if let Some(pos) = self.tabs.iter().position(|t| t == &TabView::Page(id.to_string())) {
+            // Remove directly: close_tab would try to load neighbours first.
+            self.tabs.remove(pos);
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len().saturating_sub(1);
+            } else if pos < self.active_tab {
+                self.active_tab -= 1;
+            }
+            if let TabView::Page(nid) = self.active_view() {
+                self.load_page(&nid);
+            } else {
+                self.open_page_id = None;
+                self.dirty = false;
+            }
+        }
+        self.favorites.retain(|f| f != id);
+        self.archived.retain(|a| a != id);
+        self.recents.retain(|r| r != id);
+        self.collapsed.remove(id);
+        self.pending_delete = None;
+        self.layout_dirty = true;
+        self.reload_pages();
+    }
+
+    pub fn move_page_to(&mut self, id: &str, parent: Option<String>) {
+        if parent.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(db) = &self.db {
+            if db.set_page_parent(id, parent.as_deref()).is_ok() {
+                if let Some(par) = &parent {
+                    self.collapsed.remove(par);
+                }
+                self.layout_dirty = true;
+                self.reload_pages();
+            }
+        }
+    }
+
+    /// Move a page up/down among its siblings by renumbering the sibling
+    /// group's sort keys in the new order (create_page leaves sort keys at
+    /// the column default, so a plain swap is unreliable).
+    pub fn nudge_page(&mut self, id: &str, dir: i32) {
+        let Some(me) = self.pages.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let mut siblings: Vec<PageRow> = self
+            .pages
+            .iter()
+            .filter(|p| p.parent_id == me.parent_id && !self.is_archived(&p.id))
+            .cloned()
+            .collect();
+        let Some(pos) = siblings.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let swap = pos as i32 + dir;
+        if swap < 0 || swap as usize >= siblings.len() {
+            return;
+        }
+        siblings.swap(pos, swap as usize);
+        if let Some(db) = &self.db {
+            for (i, sib) in siblings.iter().enumerate() {
+                let key = format!("{:04}", (i + 1) * 10);
+                if sib.sort_key != key {
+                    let _ = db.set_page_sort_key(&sib.id, &key);
+                }
+            }
+        }
+        self.reload_pages();
+    }
+
+    pub fn commit_rename(&mut self) {
+        let Some((id, raw)) = self.renaming.take() else {
+            return;
+        };
+        let title = raw.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        if self.page_title(&id) == title {
+            return;
+        }
+        if let Some(db) = &self.db {
+            if db.update_page_title(&id, &title).is_ok() {
+                if self.open_page_id.as_deref() == Some(id.as_str()) {
+                    self.title_buf = title;
+                }
+                self.reload_pages();
             }
         }
     }
