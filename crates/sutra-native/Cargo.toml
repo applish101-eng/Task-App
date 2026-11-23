@@ -1,0 +1,13 @@
+[package]
+name = "sutra-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sutra native desktop app (eframe/egui — no WebView, no browser engine) over sutra-db and sutra-core. Windows-first."
+
+[dependencies]
+eframe = "0.29"
+sutra-db = { path = "../sutra-db" }
+sutra-core = { path = "../sutra-core" }
+serde_json = "1"
+dirs = "6"
