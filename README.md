@@ -31,3 +31,16 @@ cargo test -p sutra-core -p sutra-db   # calendar (46,022-day round-trip), sync 
 npm test                               # frontend calendar golden dates (vitest)
 npm run build                          # production frontend build
 ```
+
+## Download the app
+
+Prebuilt files are produced by GitHub Actions on every push:
+
+1. Open the **Actions** tab of this repository.
+2. Click the latest **"Build Sutra (Windows + Android)"** run.
+3. Scroll to **Artifacts** at the bottom:
+   - **Sutra-Windows** — the Windows installer (.exe) plus a portable `sutra-app.exe`. Windows 11 already includes the WebView2 runtime Sutra needs.
+   - **Sutra-Android** — an `.apk` you can open on your Android phone (allow "Install from this source" when asked).
+
+Artifacts are kept for 90 days. To build from source instead, see
+`docs/ARCHITECTURE.md` and the fallback guide in the project files.
