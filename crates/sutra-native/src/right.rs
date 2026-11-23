@@ -18,42 +18,6 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
-/// Three-way segmented control (timer modes). Returns the clicked index.
-fn segmented(ui: &mut egui::Ui, pal: &theme::Palette, labels: [&str; 3], selected: usize) -> Option<usize> {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 28.0),
-        egui::Sense::click(),
-    );
-    ui.painter().rect_filled(rect, 6.0, pal.faint);
-    let seg_w = rect.width() / 3.0;
-    let mut clicked = None;
-    for (i, label) in labels.iter().enumerate() {
-        let seg = egui::Rect::from_min_size(
-            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
-            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
-        );
-        if i == selected {
-            ui.painter().rect_filled(seg, 5.0, pal.surface);
-            ui.painter().rect_stroke(seg, 5.0, Stroke::new(1.0, pal.border));
-        }
-        ui.painter().text(
-            seg.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            if i == selected { pal.text } else { pal.muted },
-        );
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if seg.contains(pos) {
-                    clicked = Some(i);
-                }
-            }
-        }
-    }
-    clicked
-}
-
 impl SutraApp {
     pub fn show_right(&mut self, ctx: &egui::Context) {
         let pal = theme::palette(self.dark);
@@ -123,7 +87,7 @@ impl SutraApp {
                 ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    components::section_card(ui, &pal, "Calendar", &mut sec_cal, |ui| {
+                    components::section(ui, &pal, "Calendar", &mut sec_cal, |ui| {
                         if let Some(d) =
                             calendar::compact(ui, &mut self.right_cal, self.selected_bs, &marked)
                         {
@@ -131,7 +95,7 @@ impl SutraApp {
                         }
                     });
 
-                    components::section_card(ui, &pal, "To Do", &mut sec_todo, |ui| {
+                    components::section(ui, &pal, "To Do", &mut sec_todo, |ui| {
                         ui.label(
                             RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
                                 .size(12.0)
@@ -182,10 +146,10 @@ impl SutraApp {
                         }
                     });
 
-                    components::section_card(ui, &pal, "Focus Timer", &mut sec_timer, |ui| {
+                    components::section(ui, &pal, "Focus Timer", &mut sec_timer, |ui| {
                         let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
                         let current = modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
-                        if let Some(idx) = segmented(ui, &pal, ["Focus", "Short", "Long"], current) {
+                        if let Some(idx) = components::segmented(ui, &pal, &["Focus", "Short", "Long"], current) {
                             self.pomodoro.set_mode(modes[idx]);
                         }
                         ui.add_space(8.0);

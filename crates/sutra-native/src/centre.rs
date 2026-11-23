@@ -115,9 +115,18 @@ impl SutraApp {
                     TabView::Page(_) => self.page_view(ui),
                     TabView::Tasks => self.tasks_view(ui),
                     TabView::Calendar => {
-                        let days = self.marked_days();
+                        let annotations = self.day_annotations();
                         ui.add_space(8.0);
-                        calendar::show(ui, &mut self.full_cal, &days);
+                        if let Some(d) = calendar::show(
+                            ui,
+                            &mut self.full_cal,
+                            self.selected_bs,
+                            &annotations,
+                        ) {
+                            self.selected_bs = d;
+                            self.right_cal.year = d.year;
+                            self.right_cal.month = d.month;
+                        }
                     }
                     TabView::Search => self.search_view(ui),
                 }
@@ -156,6 +165,45 @@ impl SutraApp {
                     stat(ui, &pal, &open_tasks.to_string(), "Open tasks");
                     stat(ui, &pal, &self.events.len().to_string(), "Events");
                 });
+                ui.add_space(20.0);
+                components::section_label(ui, &pal, "Today");
+                let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
+                let due_today: Vec<(String, String, bool)> = self
+                    .tasks
+                    .iter()
+                    .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
+                    .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
+                    .collect();
+                let events_today: Vec<String> = self
+                    .events
+                    .iter()
+                    .filter(|e| e.start_date == today_iso)
+                    .map(|e| e.title.clone())
+                    .collect();
+                let mut toggles: Vec<(String, bool)> = Vec::new();
+                for (id, title, done) in &due_today {
+                    if let Some(new_done) =
+                        components::task_row(ui, &pal, title, *done, None)
+                    {
+                        toggles.push((id.clone(), new_done));
+                    }
+                }
+                for title in &events_today {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("•").color(pal.accent));
+                        ui.label(RichText::new(title).size(13.5).color(pal.text));
+                    });
+                }
+                if due_today.is_empty() && events_today.is_empty() {
+                    ui.label(
+                        RichText::new("Nothing scheduled for today.")
+                            .size(13.0)
+                            .color(pal.muted),
+                    );
+                }
+                for (id, done) in toggles {
+                    self.toggle_task(&id, done);
+                }
                 ui.add_space(20.0);
                 components::section_label(ui, &pal, "Recently opened");
                 let mut open: Option<String> = None;
@@ -198,8 +246,52 @@ impl SutraApp {
         if self.active_view() != TabView::Page(page_id.clone()) {
             return;
         }
+        let mut open_parent: Option<String> = None;
         components::canvas(ui, 860.0, |ui| {
             ui.add_space(18.0);
+            // Breadcrumb when this page lives under another page.
+            let parent = self
+                .pages
+                .iter()
+                .find(|p| p.id == page_id)
+                .and_then(|p| p.parent_id.clone());
+            if let Some(par) = parent {
+                let par_title = self.page_title(&par);
+                let mut go_parent = false;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(&par_title).size(12.5).color(pal.secondary),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        go_parent = true;
+                    }
+                    ui.label(RichText::new("/").size(12.5).color(pal.muted));
+                    ui.label(
+                        RichText::new(&self.title_buf).size(12.5).color(pal.muted),
+                    );
+                });
+                if go_parent {
+                    open_parent = Some(par);
+                }
+                ui.add_space(6.0);
+            }
+            // Page icon tile.
+            egui::Frame::none()
+                .fill(pal.faint)
+                .rounding(10.0)
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                    crate::icons::paint(ui.painter(), crate::icons::Icon::Page, rect, pal.secondary);
+                });
+            ui.add_space(10.0);
             let title_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.title_buf)
                     .font(egui::TextStyle::Heading)
@@ -229,6 +321,9 @@ impl SutraApp {
                 }
             });
         });
+        if let Some(par) = open_parent {
+            self.open_view(TabView::Page(par));
+        }
     }
 
     fn tasks_view(&mut self, ui: &mut egui::Ui) {
@@ -236,7 +331,30 @@ impl SutraApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
-                ui.label(RichText::new("Tasks").size(24.0).strong().color(pal.text));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Tasks").size(24.0).strong().color(pal.text));
+                    let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
+                    ui.label(
+                        RichText::new(format!("{open_n} open · {} total", self.tasks.len()))
+                            .size(12.5)
+                            .color(pal.muted),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(280.0, 28.0),
+                    egui::Layout::left_to_right(egui::Align::TOP),
+                    |ui| {
+                        if let Some(idx) = components::segmented(
+                            ui,
+                            &pal,
+                            &["All", "Active", "Completed"],
+                            self.task_filter as usize,
+                        ) {
+                            self.task_filter = idx as u8;
+                        }
+                    },
+                );
                 ui.add_space(12.0);
                 let mut add = false;
                 ui.horizontal(|ui| {
@@ -302,8 +420,12 @@ impl SutraApp {
                     }
                     ui.add_space(10.0);
                 };
-                render_group(ui, "To do", false, &mut toggles);
-                render_group(ui, "Completed", true, &mut toggles);
+                if self.task_filter != 2 {
+                    render_group(ui, "To do", false, &mut toggles);
+                }
+                if self.task_filter != 1 {
+                    render_group(ui, "Completed", true, &mut toggles);
+                }
                 if rows.is_empty() {
                     ui.label(
                         RichText::new("No tasks yet — add your first one above.")

@@ -68,6 +68,7 @@ pub struct SutraApp {
 
     // Centre views
     pub full_cal: CalState,
+    pub task_filter: u8, // 0 = All, 1 = Active, 2 = Completed
     pub new_task: String,
     pub search_query: String,
     pub search_results: Vec<(String, String, String)>,
@@ -144,6 +145,7 @@ impl SutraApp {
             sec_todo: true,
             sec_timer: true,
             full_cal: CalState::current(),
+            task_filter: 0,
             new_task: String::new(),
             search_query: String::new(),
             search_results: Vec::new(),
@@ -536,6 +538,34 @@ impl SutraApp {
             }
         }
         set
+    }
+
+    /// Titles of events and due tasks per BS day, for calendar annotations.
+    pub fn day_annotations(
+        &self,
+    ) -> std::collections::HashMap<(i32, u32, u32), Vec<String>> {
+        let mut map: std::collections::HashMap<(i32, u32, u32), Vec<String>> =
+            std::collections::HashMap::new();
+        for ev in &self.events {
+            if let Some(bs) = parse_ad_iso(&ev.start_date).and_then(|ad| ad_to_bs(ad).ok()) {
+                map.entry((bs.year, bs.month, bs.day))
+                    .or_default()
+                    .push(ev.title.clone());
+            }
+        }
+        for t in &self.tasks {
+            if t.status == "done" {
+                continue;
+            }
+            if let Some(due) = &t.due_date {
+                if let Some(bs) = parse_ad_iso(due).and_then(|ad| ad_to_bs(ad).ok()) {
+                    map.entry((bs.year, bs.month, bs.day))
+                        .or_default()
+                        .push(t.title.clone());
+                }
+            }
+        }
+        map
     }
 
     pub fn toggle_task(&mut self, task_id: &str, done: bool) {

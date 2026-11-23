@@ -29,17 +29,17 @@ fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool)
     }
 }
 
-/// Full-width navigation row: icon + label, 30 px, subtle active/hover.
+/// Full-width navigation row: icon + label, 28 px, subtle active/hover.
 pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 7.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
     icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
     let text_color = if active { pal.text } else { pal.secondary };
     p.text(
-        rect.min + egui::vec2(30.0, 15.0),
+        rect.min + egui::vec2(30.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
@@ -99,7 +99,8 @@ pub enum TabClick {
     Close,
 }
 
-/// Centre tab: quiet pill; active gets a faint fill + full-strength text.
+/// Centre tab (Linear-style): quiet text tab; the active tab gets
+/// full-strength text and a 2 px accent underline on the tab bar's edge.
 pub fn tab(ui: &mut Ui, pal: &Palette, title: &str, active: bool, closable: bool) -> TabClick {
     let font = FontId::proportional(13.0);
     let text_w = ui
@@ -108,23 +109,20 @@ pub fn tab(ui: &mut Ui, pal: &Palette, title: &str, active: bool, closable: bool
         .x;
     let close_w = if closable { 20.0 } else { 8.0 };
     let w = text_w + 16.0 + close_w;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
-    let fill = if active {
-        pal.faint
-    } else if resp.hovered() {
-        pal.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, 6.0, fill);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), Sense::click());
+    if !active && resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 3.0)), 6.0, pal.hover);
     }
     if active {
-        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, pal.border));
+        let bar = Rect::from_min_size(
+            egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
+            egui::vec2(rect.width() - 4.0, 2.0),
+        );
+        ui.painter().rect_filled(bar, 1.0, pal.accent);
     }
     let p = ui.painter();
     p.text(
-        rect.min + egui::vec2(10.0, 15.0),
+        rect.min + egui::vec2(10.0, 16.0),
         Align2::LEFT_CENTER,
         title,
         font,
@@ -136,7 +134,7 @@ pub fn tab(ui: &mut Ui, pal: &Palette, title: &str, active: bool, closable: bool
     }
     if closable && (active || resp.hovered()) {
         let x_rect = Rect::from_min_size(
-            rect.right_top() + egui::vec2(-19.0, 7.0),
+            rect.right_top() + egui::vec2(-19.0, 8.0),
             egui::vec2(16.0, 16.0),
         );
         icons::paint(p, Icon::X, x_rect, pal.muted);
@@ -206,40 +204,79 @@ pub fn task_row(
     }
 }
 
-/// Collapsible section in a bordered surface card (right sidebar sections).
-pub fn section_card(
+/// Collapsible section on the panel background itself — no box. A heading
+/// row, the body, and one hairline divider underneath, so the right sidebar
+/// reads as one unified companion panel instead of stacked cards.
+pub fn section(
     ui: &mut Ui,
     pal: &Palette,
     title: &str,
     open: &mut bool,
     body: impl FnOnce(&mut Ui),
 ) {
-    egui::Frame::none()
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.border))
-        .rounding(8.0)
-        .inner_margin(egui::Margin::same(10.0))
-        .show(ui, |ui| {
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::click());
-            let chev = Rect::from_min_size(rect.min, egui::vec2(14.0, 14.0));
-            icons::chevron(ui.painter(), chev.translate(egui::vec2(0.0, 4.0)), pal.muted, *open);
-            ui.painter().text(
-                rect.min + egui::vec2(18.0, 11.0),
-                Align2::LEFT_CENTER,
-                title,
-                FontId::proportional(13.0),
-                pal.text,
-            );
-            if resp.clicked() {
-                *open = !*open;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, pal.hover);
+    }
+    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(14.0, 14.0));
+    icons::chevron(ui.painter(), chev, pal.muted, *open);
+    ui.painter().text(
+        rect.min + egui::vec2(18.0, 12.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.0),
+        pal.text,
+    );
+    if resp.clicked() {
+        *open = !*open;
+    }
+    if *open {
+        ui.add_space(4.0);
+        body(ui);
+    }
+    ui.add_space(10.0);
+    let y = ui.cursor().top();
+    let r = ui.max_rect();
+    ui.painter().hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
+    ui.add_space(10.0);
+}
+
+/// Segmented control: equal segments on a faint track; the selected segment
+/// is an elevated pill. Returns the clicked index.
+pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 28.0),
+        Sense::click(),
+    );
+    ui.painter().rect_filled(rect, 6.0, pal.faint);
+    let seg_w = rect.width() / labels.len() as f32;
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
+            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
+        );
+        if i == selected {
+            ui.painter().rect_filled(seg, 5.0, pal.elevated);
+            ui.painter().rect_stroke(seg, 5.0, Stroke::new(1.0, pal.border));
+        }
+        ui.painter().text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.0),
+            if i == selected { pal.text } else { pal.muted },
+        );
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if seg.contains(pos) {
+                    clicked = Some(i);
+                }
             }
-            if *open {
-                ui.add_space(6.0);
-                body(ui);
-            }
-        });
-    ui.add_space(8.0);
+        }
+    }
+    clicked
 }
 
 /// Thin progress bar (timer): track + accent fill.

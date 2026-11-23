@@ -12,6 +12,10 @@ pub const BS_MONTHS: [&str; 12] = [
 const AD_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+const AD_MONTHS_FULL: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
 
 /// Today's Gregorian date from the system clock (civil-from-days algorithm).
 pub fn today_ad() -> AdDate {
@@ -65,86 +69,231 @@ impl CalState {
     }
 }
 
-/// Render the month grid. `event_days` holds BS dates (year, month, day) that have events.
-pub fn show(ui: &mut egui::Ui, state: &mut CalState, event_days: &HashSet<(i32, u32, u32)>) {
+/// Full-width month calendar for the central workspace: seven equal columns
+/// spanning the whole available width, hairline grid, BS day large with the
+/// AD date small beneath it, event/task annotations as quiet pills, and
+/// click-to-select (returns the clicked BS date).
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut CalState,
+    selected: BsDate,
+    annotations: &std::collections::HashMap<(i32, u32, u32), Vec<String>>,
+) -> Option<BsDate> {
+    let pal = crate::theme::palette(ui.ctx().style().visuals.dark_mode);
     let today_bs = ad_to_bs(today_ad()).ok();
+    let mut clicked = None;
+    let mut go_today = false;
+
+    // ---- toolbar ----
+    let days_in_month = days_in_bs_month(state.year, state.month).unwrap_or(30);
+    let first_ad = bs_to_ad(BsDate { year: state.year, month: state.month, day: 1 }).ok();
+    let last_ad = bs_to_ad(BsDate { year: state.year, month: state.month, day: days_in_month }).ok();
+    let ad_range = match (first_ad, last_ad) {
+        (Some(a), Some(b)) if a.month == b.month => {
+            format!("{} {}", AD_MONTHS_FULL[(a.month - 1) as usize], a.year)
+        }
+        (Some(a), Some(b)) => format!(
+            "{} {} – {} {}",
+            AD_MONTHS_FULL[(a.month - 1) as usize],
+            a.year,
+            AD_MONTHS_FULL[(b.month - 1) as usize],
+            b.year
+        ),
+        _ => String::new(),
+    };
     ui.horizontal(|ui| {
-        if ui.button("◀ Prev").clicked() {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 6.0, pal.hover);
+        }
+        crate::icons::chevron_left(ui.painter(), r, pal.secondary);
+        if resp.clicked() {
             state.step(-1);
         }
-        let first_ad = bs_to_ad(BsDate { year: state.year, month: state.month, day: 1 }).ok();
-        let range = match first_ad {
-            Some(ad) => format!(
-                "{}–{} {}",
-                AD_MONTHS[(ad.month - 1) as usize],
-                AD_MONTHS[(ad.month - 1) as usize],
-                ad.year
-            ),
-            None => String::new(),
-        };
-        ui.heading(format!(
-            "{} {}  ·  AD {}",
-            BS_MONTHS[(state.month - 1) as usize],
-            state.year,
-            range
-        ));
-        if ui.button("Next ▶").clicked() {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 6.0, pal.hover);
+        }
+        crate::icons::chevron(ui.painter(), r, pal.secondary, false);
+        if resp.clicked() {
             state.step(1);
         }
-        if ui.button("Today").clicked() {
-            *state = CalState::current();
-        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {}",
+                BS_MONTHS[(state.month - 1) as usize],
+                state.year
+            ))
+            .size(19.0)
+            .strong()
+            .color(pal.text),
+        );
+        ui.label(egui::RichText::new(ad_range).size(13.0).color(pal.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::components::secondary_button(ui, &pal, "Today").clicked() {
+                go_today = true;
+            }
+        });
     });
-    ui.separator();
+    if go_today {
+        *state = CalState::current();
+        if let Some(t) = today_bs {
+            clicked = Some(t);
+        }
+    }
+    ui.add_space(10.0);
 
     let days = match days_in_bs_month(state.year, state.month) {
         Ok(d) => d,
         Err(_) => {
             ui.label("Calendar data unavailable for this year.");
-            return;
+            return clicked;
         }
     };
-    let first_weekday = bs_weekday(BsDate { year: state.year, month: state.month, day: 1 })
-        .unwrap_or(0);
+    let first_weekday =
+        bs_weekday(BsDate { year: state.year, month: state.month, day: 1 }).unwrap_or(0) as usize;
 
-    egui::Grid::new("bs_month_grid")
-        .spacing([6.0, 6.0])
-        .min_col_width(64.0)
-        .show(ui, |ui| {
-            for wd in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
-                ui.strong(wd);
-            }
-            ui.end_row();
-            let mut col = 0;
-            for _ in 0..first_weekday {
-                ui.label("");
-                col += 1;
-            }
-            for day in 1..=days {
+    // ---- grid geometry: exactly 7 equal columns across the full width ----
+    let total_w = ui.available_width();
+    let col_w = total_w / 7.0;
+    let total_cells = first_weekday + days as usize;
+    let weeks = total_cells.div_ceil(7);
+    // Reserve the weekday header's height so the grid fits the panel exactly.
+    let cell_h = ((ui.available_height() - 24.0) / weeks as f32).clamp(64.0, 160.0);
+
+    // Weekday header
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for wd in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(col_w, 22.0), egui::Sense::hover());
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                wd,
+                egui::FontId::proportional(11.5),
+                pal.muted,
+            );
+        }
+    });
+
+    let grid_min = ui.cursor().min;
+    for week in 0..weeks {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            for col in 0..7 {
+                let idx = week * 7 + col;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(col_w, cell_h), egui::Sense::click());
+                if idx < first_weekday || idx >= total_cells {
+                    continue;
+                }
+                let day = (idx - first_weekday + 1) as u32;
                 let bs = BsDate { year: state.year, month: state.month, day };
-                let ad = bs_to_ad(bs).ok();
                 let is_today = today_bs == Some(bs);
-                let has_event = event_days.contains(&(state.year, state.month, day));
-                let ad_txt = ad.map(|a| a.day.to_string()).unwrap_or_default();
-                let mut txt = egui::RichText::new(format!("{}\n{}", day, ad_txt));
+                let is_selected = bs == selected;
+                let p = ui.painter();
+                if is_selected {
+                    p.rect_filled(rect, 0.0, pal.accent_bg);
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 0.0, pal.hover);
+                }
+                // BS day number (large); today gets an accent disc.
+                let num_pos = rect.min + egui::vec2(9.0, 8.0);
                 if is_today {
-                    txt = txt.strong().color(egui::Color32::from_rgb(0, 114, 206));
+                    let disc = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(4.0, 3.0),
+                        egui::vec2(27.0, 27.0),
+                    );
+                    p.circle_filled(disc.center(), 13.5, pal.accent);
+                    p.text(
+                        disc.center(),
+                        egui::Align2::CENTER_CENTER,
+                        day.to_string(),
+                        egui::FontId::proportional(14.5),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    p.text(
+                        num_pos,
+                        egui::Align2::LEFT_TOP,
+                        day.to_string(),
+                        egui::FontId::proportional(15.0),
+                        if is_selected { pal.accent } else { pal.text },
+                    );
                 }
-                if has_event {
-                    txt = txt.underline();
+                // AD date (small, muted) under the BS number.
+                if let Some(ad) = bs_to_ad(bs).ok() {
+                    p.text(
+                        rect.min + egui::vec2(9.0, 30.0),
+                        egui::Align2::LEFT_TOP,
+                        format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
+                        egui::FontId::proportional(10.5),
+                        pal.muted,
+                    );
                 }
-                ui.label(txt);
-                col += 1;
-                if col == 7 {
-                    ui.end_row();
-                    col = 0;
+                // Annotations: up to two quiet pills, then "+n more".
+                if let Some(notes) = annotations.get(&(state.year, state.month, day)) {
+                    let mut y = rect.top() + 50.0;
+                    for (i, note) in notes.iter().enumerate() {
+                        if i == 2 {
+                            p.text(
+                                egui::pos2(rect.left() + 9.0, y),
+                                egui::Align2::LEFT_TOP,
+                                format!("+{} more", notes.len() - 2),
+                                egui::FontId::proportional(10.5),
+                                pal.muted,
+                            );
+                            break;
+                        }
+                        if y + 17.0 > rect.bottom() - 2.0 {
+                            break;
+                        }
+                        let pill = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 5.0, y),
+                            egui::vec2(rect.width() - 10.0, 16.0),
+                        );
+                        p.rect_filled(pill, 3.0, pal.faint);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            note,
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(10.5),
+                                color: pal.secondary,
+                                ..Default::default()
+                            },
+                        );
+                        job.wrap.max_width = pill.width() - 10.0;
+                        job.wrap.max_rows = 1;
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        p.galley(pill.min + egui::vec2(5.0, 2.5), galley, pal.secondary);
+                        y += 19.0;
+                    }
                 }
-            }
-            if col != 0 {
-                ui.end_row();
+                if resp.clicked() {
+                    clicked = Some(bs);
+                }
             }
         });
-    ui.label("Big number: Bikram Sambat day · small number: Gregorian day · underlined: has an event");
+    }
+    // Hairline grid over the whole month block.
+    let grid_rect = egui::Rect::from_min_size(
+        grid_min,
+        egui::vec2(total_w, cell_h * weeks as f32),
+    );
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.0, pal.border);
+    for w in 0..=weeks {
+        let y = grid_rect.top() + cell_h * w as f32;
+        p.hline(grid_rect.left()..=grid_rect.right(), y, stroke);
+    }
+    for c in 0..=7 {
+        let x = grid_rect.left() + col_w * c as f32;
+        p.vline(x, grid_rect.top()..=grid_rect.bottom(), stroke);
+    }
+    clicked
 }
 
 /// Compact month widget for the right sidebar. Returns the BS date the user

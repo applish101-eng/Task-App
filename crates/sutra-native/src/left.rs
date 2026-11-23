@@ -88,7 +88,17 @@ impl SutraApp {
                         }
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
+                {
+                    let y = ui.cursor().top();
+                    let r = ui.max_rect();
+                    ui.painter().hline(
+                        r.left()..=r.right(),
+                        y,
+                        egui::Stroke::new(1.0, pal.border),
+                    );
+                }
+                ui.add_space(8.0);
 
                 let active = self.active_view();
                 components::section_label(ui, &pal, "General");
@@ -154,7 +164,27 @@ impl SutraApp {
                             if fill != egui::Color32::TRANSPARENT {
                                 ui.painter().rect_filled(rect, 6.0, fill);
                             }
-                            let x0 = rect.left() + *depth as f32 * 14.0;
+                            let x0 = rect.left() + *depth as f32 * 12.0;
+                            // Hover action: quick "add subpage" plus at the
+                            // row's right edge (Notion-style), left of the
+                            // favorite star when present.
+                            let fav = self.is_favorite(id);
+                            let plus_x = if fav { rect.right() - 42.0 } else { rect.right() - 22.0 };
+                            let plus_rect = Rect::from_min_size(
+                                egui::pos2(plus_x, rect.top() + 8.0),
+                                egui::vec2(12.0, 12.0),
+                            );
+                            let mut plus_clicked = false;
+                            if resp.clicked() {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    if plus_rect.expand(4.0).contains(pos) {
+                                        plus_clicked = true;
+                                    }
+                                }
+                            }
+                            if resp.hovered() {
+                                icons::paint(ui.painter(), Icon::Plus, plus_rect, pal.muted);
+                            }
                             // Chevron (own click zone) for parents.
                             if *has_children {
                                 let chev_rect = Rect::from_min_size(
@@ -210,7 +240,11 @@ impl SutraApp {
                                     );
                                     icons::paint(ui.painter(), Icon::Star, star_rect, pal.accent);
                                 }
-                                if resp.clicked() && it.toggle_collapse.as_deref() != Some(id.as_str()) {
+                                if plus_clicked {
+                                    it.create_sub = Some(id.clone());
+                                } else if resp.clicked()
+                                    && it.toggle_collapse.as_deref() != Some(id.as_str())
+                                {
                                     it.go = Some(TabView::Page(id.clone()));
                                 }
                                 let idc = id.clone();
