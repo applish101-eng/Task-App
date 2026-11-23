@@ -1,14 +1,13 @@
 //! Left sidebar: workspace header, navigation, favorites, the nested page
-//! tree (expand/collapse, context menus, inline rename), and archived pages.
-//! Collapsed state renders a 48 px icon rail instead.
+//! tree (expand/collapse, context menus, inline rename), archived pages.
+//! Styled entirely through the design system (theme/components/icons).
 
-use eframe::egui;
+use eframe::egui::{self, Align2, FontId, Rect, RichText};
 
 use crate::app::{SutraApp, TabView};
-
-fn nav(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
-    ui.selectable_label(active, label).clicked()
-}
+use crate::components;
+use crate::icons::{self, Icon};
+use crate::theme;
 
 #[derive(Default)]
 struct Intents {
@@ -27,8 +26,21 @@ struct Intents {
     commit_rename: bool,
 }
 
+fn logo_mark(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, theme::ACCENT);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "S",
+        FontId::proportional(size * 0.62),
+        egui::Color32::WHITE,
+    );
+}
+
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
+        let pal = theme::palette(self.dark);
         let rows = self.tree_rows();
         let favorites: Vec<String> = self
             .favorites
@@ -52,214 +64,254 @@ impl SutraApp {
             .resizable(true)
             .default_width(self.left_width)
             .width_range(200.0..=380.0)
+            .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {
                 new_w = Some(ui.max_rect().width());
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.heading("SUTRA");
+                    logo_mark(ui, 26.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("SUTRA").size(14.5).strong().color(pal.text));
+                        ui.label(
+                            RichText::new(&self.workspace_name)
+                                .size(11.5)
+                                .color(pal.secondary),
+                        );
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("«").on_hover_text("Collapse sidebar (Ctrl+B)").clicked() {
+                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
                             toggle_left = true;
                         }
-                        if ui
-                            .button(if self.dark { "☀" } else { "🌙" })
-                            .on_hover_text("Toggle light/dark")
-                            .clicked()
-                        {
+                        let theme_icon = if self.dark { Icon::Sun } else { Icon::Moon };
+                        if components::icon_button(ui, &pal, theme_icon, "Toggle light/dark").clicked() {
                             toggle_theme = true;
                         }
                     });
                 });
-                ui.weak(format!("Workspace: {}", self.workspace_name));
-                ui.separator();
+                ui.add_space(10.0);
 
-                ui.weak("GENERAL");
                 let active = self.active_view();
-                if nav(ui, "⌂  Home", active == TabView::Home) {
+                components::section_label(ui, &pal, "General");
+                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
                     it.go = Some(TabView::Home);
                 }
-                if nav(ui, "🔍  Search", active == TabView::Search) {
+                if components::nav_row(ui, &pal, Icon::Search, "Search", active == TabView::Search).clicked() {
                     it.go = Some(TabView::Search);
                 }
-                if nav(ui, "📅  Calendar", active == TabView::Calendar) {
+                if components::nav_row(ui, &pal, Icon::Calendar, "Calendar", active == TabView::Calendar).clicked() {
                     it.go = Some(TabView::Calendar);
                 }
-                ui.add_space(6.0);
-                ui.weak("PRODUCTIVITY");
-                if nav(ui, "✓  Tasks", active == TabView::Tasks) {
+                ui.add_space(8.0);
+                components::section_label(ui, &pal, "Productivity");
+                if components::nav_row(ui, &pal, Icon::Tasks, "Tasks", active == TabView::Tasks).clicked() {
                     it.go = Some(TabView::Tasks);
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 if !favorites.is_empty() {
-                    ui.weak("FAVORITES");
+                    components::section_label(ui, &pal, "Favorites");
                     for fid in &favorites {
-                        if ui
-                            .selectable_label(
-                                matches!(&active, TabView::Page(p) if p == fid),
-                                format!("★ {}", self.page_title(fid)),
-                            )
-                            .clicked()
-                        {
+                        let is_active = matches!(&active, TabView::Page(p) if p == fid);
+                        if components::nav_row(ui, &pal, Icon::Star, &self.page_title(fid), is_active).clicked() {
                             it.go = Some(TabView::Page(fid.clone()));
                         }
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                 }
 
-                ui.weak("PRIVATE");
-                ui.horizontal(|ui| {
-                    if ui.button("＋ New page").clicked() {
-                        it.create = Some("Untitled");
-                    }
-                    if ui.button("＋ New note").clicked() {
-                        it.create = Some("Untitled note");
-                    }
-                });
-                ui.separator();
+                components::section_label(ui, &pal, "Private");
+                if components::action_row(ui, &pal, "New page").clicked() {
+                    it.create = Some("Untitled");
+                }
+                if components::action_row(ui, &pal, "New note").clicked() {
+                    it.create = Some("Untitled note");
+                }
+                ui.add_space(4.0);
 
                 let list_height = if archived_pages.is_empty() {
-                    ui.available_height() - 28.0
+                    ui.available_height() - 30.0
                 } else {
-                    (ui.available_height() - 90.0).max(80.0)
+                    (ui.available_height() - 92.0).max(80.0)
                 };
                 egui::ScrollArea::vertical()
                     .max_height(list_height)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (id, depth, has_children, is_collapsed) in &rows {
                             let title = self.page_title(id);
                             let is_open = matches!(&active, TabView::Page(p) if p == id);
-                            ui.horizontal(|ui| {
-                                ui.add_space(*depth as f32 * 14.0);
-                                if *has_children {
-                                    let arrow = if *is_collapsed { "▶" } else { "▼" };
-                                    if ui.small_button(arrow).clicked() {
-                                        it.toggle_collapse = Some(id.clone());
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 28.0),
+                                egui::Sense::click(),
+                            );
+                            let fill = if is_open {
+                                pal.accent_bg
+                            } else if resp.hovered() {
+                                pal.hover
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            if fill != egui::Color32::TRANSPARENT {
+                                ui.painter().rect_filled(rect, 6.0, fill);
+                            }
+                            let x0 = rect.left() + *depth as f32 * 14.0;
+                            // Chevron (own click zone) for parents.
+                            if *has_children {
+                                let chev_rect = Rect::from_min_size(
+                                    egui::pos2(x0, rect.top() + 6.0),
+                                    egui::vec2(16.0, 16.0),
+                                );
+                                icons::chevron(ui.painter(), chev_rect, pal.muted, !is_collapsed);
+                                if resp.clicked() {
+                                    if let Some(pos) = resp.interact_pointer_pos() {
+                                        if chev_rect.contains(pos) {
+                                            it.toggle_collapse = Some(id.clone());
+                                        }
                                     }
-                                } else {
-                                    ui.add_space(20.0);
                                 }
-                                // Inline rename replaces the label for this row.
-                                let is_renaming =
-                                    matches!(&rename_buf, Some((rid, _)) if rid == id);
-                                if is_renaming {
-                                    let buf = &mut rename_buf.as_mut().unwrap().1;
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(buf)
-                                            .desired_width(140.0),
+                            }
+                            let icon_rect = Rect::from_min_size(
+                                egui::pos2(x0 + 18.0, rect.top() + 6.0),
+                                egui::vec2(16.0, 16.0),
+                            );
+                            icons::paint(
+                                ui.painter(),
+                                Icon::Page,
+                                icon_rect,
+                                if is_open { pal.accent } else { pal.secondary },
+                            );
+                            let is_renaming =
+                                matches!(&rename_buf, Some((rid, _)) if rid == id);
+                            if is_renaming {
+                                let buf = &mut rename_buf.as_mut().unwrap().1;
+                                let edit_rect = Rect::from_min_size(
+                                    egui::pos2(x0 + 38.0, rect.top() + 2.0),
+                                    egui::vec2(rect.right() - (x0 + 40.0), 24.0),
+                                );
+                                let resp2 = ui.put(
+                                    edit_rect,
+                                    egui::TextEdit::singleline(buf).desired_width(edit_rect.width()),
+                                );
+                                if resp2.lost_focus() {
+                                    it.commit_rename = true;
+                                }
+                            } else {
+                                ui.painter().text(
+                                    egui::pos2(x0 + 38.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &title,
+                                    FontId::proportional(13.5),
+                                    if is_open { pal.text } else { pal.secondary },
+                                );
+                                if self.is_favorite(id) {
+                                    let star_rect = Rect::from_min_size(
+                                        egui::pos2(rect.right() - 20.0, rect.top() + 8.0),
+                                        egui::vec2(12.0, 12.0),
                                     );
-                                    if resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                    {
-                                        it.commit_rename = true;
-                                    } else if resp.lost_focus() {
-                                        it.commit_rename = true;
+                                    icons::paint(ui.painter(), Icon::Star, star_rect, pal.accent);
+                                }
+                                if resp.clicked() && it.toggle_collapse.as_deref() != Some(id.as_str()) {
+                                    it.go = Some(TabView::Page(id.clone()));
+                                }
+                                let idc = id.clone();
+                                resp.context_menu(|ui| {
+                                    if ui.button("Open").clicked() {
+                                        it.go = Some(TabView::Page(idc.clone()));
+                                        ui.close_menu();
                                     }
-                                } else {
-                                    let star = if self.is_favorite(id) { "★ " } else { "" };
-                                    let resp = ui.selectable_label(
-                                        is_open,
-                                        format!("{star}{title}"),
-                                    );
-                                    if resp.clicked() {
-                                        it.go = Some(TabView::Page(id.clone()));
+                                    if ui.button("Rename").clicked() {
+                                        it.start_rename = Some(idc.clone());
+                                        ui.close_menu();
                                     }
-                                    let idc = id.clone();
-                                    resp.context_menu(|ui| {
-                                        if ui.button("Open").clicked() {
-                                            it.go = Some(TabView::Page(idc.clone()));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Rename").clicked() {
-                                            it.start_rename = Some(idc.clone());
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Add subpage").clicked() {
-                                            it.create_sub = Some(idc.clone());
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Duplicate").clicked() {
-                                            it.duplicate = Some(idc.clone());
+                                    if ui.button("Add subpage").clicked() {
+                                        it.create_sub = Some(idc.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Duplicate").clicked() {
+                                        it.duplicate = Some(idc.clone());
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Move up").clicked() {
+                                        it.nudge = Some((idc.clone(), -1));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Move down").clicked() {
+                                        it.nudge = Some((idc.clone(), 1));
+                                        ui.close_menu();
+                                    }
+                                    ui.menu_button("Move to", |ui| {
+                                        if ui.button("Top level").clicked() {
+                                            it.move_to = Some((idc.clone(), None));
                                             ui.close_menu();
                                         }
                                         ui.separator();
-                                        if ui.button("Move up").clicked() {
-                                            it.nudge = Some((idc.clone(), -1));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Move down").clicked() {
-                                            it.nudge = Some((idc.clone(), 1));
-                                            ui.close_menu();
-                                        }
-                                        ui.menu_button("Move to", |ui| {
-                                            if ui.button("Top level").clicked() {
-                                                it.move_to = Some((idc.clone(), None));
+                                        let desc = self.descendants(&idc);
+                                        for p in &self.pages {
+                                            if p.id == idc
+                                                || desc.contains(&p.id)
+                                                || self.is_archived(&p.id)
+                                            {
+                                                continue;
+                                            }
+                                            let label = if p.title.is_empty() {
+                                                "Untitled".to_string()
+                                            } else {
+                                                p.title.clone()
+                                            };
+                                            if ui.button(label).clicked() {
+                                                it.move_to =
+                                                    Some((idc.clone(), Some(p.id.clone())));
                                                 ui.close_menu();
                                             }
-                                            ui.separator();
-                                            let desc = self.descendants(&idc);
-                                            for p in &self.pages {
-                                                if p.id == idc
-                                                    || desc.contains(&p.id)
-                                                    || self.is_archived(&p.id)
-                                                {
-                                                    continue;
-                                                }
-                                                let label = if p.title.is_empty() {
-                                                    "Untitled".to_string()
-                                                } else {
-                                                    p.title.clone()
-                                                };
-                                                if ui.button(label).clicked() {
-                                                    it.move_to =
-                                                        Some((idc.clone(), Some(p.id.clone())));
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
-                                        ui.separator();
-                                        let fav_label = if self.is_favorite(&idc) {
-                                            "Remove from favorites"
-                                        } else {
-                                            "Add to favorites"
-                                        };
-                                        if ui.button(fav_label).clicked() {
-                                            it.fav_toggle = Some(idc.clone());
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Archive").clicked() {
-                                            it.archive = Some(idc.clone());
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Delete").clicked() {
-                                            it.ask_delete = Some(idc.clone());
-                                            ui.close_menu();
                                         }
                                     });
-                                }
-                            });
+                                    ui.separator();
+                                    let fav_label = if self.is_favorite(&idc) {
+                                        "Remove from favorites"
+                                    } else {
+                                        "Add to favorites"
+                                    };
+                                    if ui.button(fav_label).clicked() {
+                                        it.fav_toggle = Some(idc.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Archive").clicked() {
+                                        it.archive = Some(idc.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Delete").clicked() {
+                                        it.ask_delete = Some(idc.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
                         }
                         if rows.is_empty() {
-                            ui.weak("No pages yet — create one above.");
+                            ui.label(RichText::new("No pages yet — create one above.").size(12.5).color(pal.muted));
                         }
                     });
 
                 if !archived_pages.is_empty() {
-                    egui::CollapsingHeader::new("Archived")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            for (id, title) in &archived_pages {
-                                ui.horizontal(|ui| {
-                                    ui.weak(title);
-                                    if ui.small_button("Restore").clicked() {
-                                        it.restore = Some(id.clone());
-                                    }
-                                });
-                            }
-                        });
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new("Archived").size(12.5).color(pal.muted),
+                    )
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for (id, title) in &archived_pages {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(title).size(13.0).color(pal.secondary));
+                                if ui.small_button("Restore").clicked() {
+                                    it.restore = Some(id.clone());
+                                }
+                            });
+                        }
+                    });
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.weak(&self.status);
+                    ui.label(RichText::new(&self.status).size(11.5).color(pal.muted));
                 });
             });
 
@@ -351,7 +403,7 @@ impl SutraApp {
                         cancel = true;
                     }
                     if ui
-                        .button(egui::RichText::new("Delete").color(egui::Color32::from_rgb(0xC6, 0x28, 0x28)))
+                        .button(RichText::new("Delete").color(theme::DANGER))
                         .clicked()
                     {
                         confirm = true;
@@ -367,31 +419,36 @@ impl SutraApp {
     }
 
     pub fn show_left_rail(&mut self, ctx: &egui::Context) {
+        let pal = theme::palette(self.dark);
         let mut go: Option<TabView> = None;
         let mut create = false;
         egui::SidePanel::left("left_rail")
             .exact_width(48.0)
             .resizable(false)
+            .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    if ui.button("»").on_hover_text("Open sidebar (Ctrl+B)").clicked() {
+                    ui.add_space(8.0);
+                    logo_mark(ui, 26.0);
+                    ui.add_space(6.0);
+                    if components::icon_button(ui, &pal, Icon::PanelLeft, "Open sidebar (Ctrl+B)").clicked() {
                         self.left_open = true;
                         self.layout_dirty = true;
                     }
                     ui.separator();
-                    if ui.button("⌂").on_hover_text("Home").clicked() {
+                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
                         go = Some(TabView::Home);
                     }
-                    if ui.button("🔍").on_hover_text("Search").clicked() {
+                    if components::icon_button(ui, &pal, Icon::Search, "Search").clicked() {
                         go = Some(TabView::Search);
                     }
-                    if ui.button("📅").on_hover_text("Calendar").clicked() {
+                    if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
                         go = Some(TabView::Calendar);
                     }
-                    if ui.button("✓").on_hover_text("Tasks").clicked() {
+                    if components::icon_button(ui, &pal, Icon::Tasks, "Tasks").clicked() {
                         go = Some(TabView::Tasks);
                     }
-                    if ui.button("＋").on_hover_text("New page").clicked() {
+                    if components::icon_button(ui, &pal, Icon::Plus, "New page").clicked() {
                         create = true;
                     }
                 });

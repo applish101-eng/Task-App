@@ -1,0 +1,148 @@
+//! Cohesive line icons, painted with egui's Painter — no emoji, no icon font,
+//! no extra dependencies. One stroke weight, one visual size (16 px box).
+
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Home,
+    Search,
+    Calendar,
+    Tasks,
+    Page,
+    Plus,
+    Clock,
+    Star,
+    Sun,
+    Moon,
+    PanelLeft,
+    X,
+}
+
+fn stroke(color: Color32) -> Stroke {
+    Stroke::new(1.4, color)
+}
+
+fn line(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
+    p.line_segment([a, b], stroke(color));
+}
+
+/// Paint `icon` centered in `rect` (drawn in a 16×16 design box).
+pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) / 16.0;
+    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
+    match icon {
+        Icon::Home => {
+            line(p, pt(-6.0, 1.0), pt(0.0, -6.0), color);
+            line(p, pt(0.0, -6.0), pt(6.0, 1.0), color);
+            line(p, pt(-4.5, -0.5), pt(-4.5, 6.0), color);
+            line(p, pt(4.5, -0.5), pt(4.5, 6.0), color);
+            line(p, pt(-4.5, 6.0), pt(4.5, 6.0), color);
+            line(p, pt(-1.5, 6.0), pt(-1.5, 2.0), color);
+            line(p, pt(1.5, 6.0), pt(1.5, 2.0), color);
+            line(p, pt(-1.5, 2.0), pt(1.5, 2.0), color);
+        }
+        Icon::Search => {
+            p.circle_stroke(pt(-1.0, -1.0), 4.6 * s, stroke(color));
+            line(p, pt(2.4, 2.4), pt(6.0, 6.0), color);
+        }
+        Icon::Calendar => {
+            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
+            p.rect_stroke(r, 2.0, stroke(color));
+            line(p, Pos2::new(r.left(), r.top() + 3.6 * s), Pos2::new(r.right(), r.top() + 3.6 * s), color);
+            line(p, pt(-3.5, -7.0), pt(-3.5, -4.0), color);
+            line(p, pt(3.5, -7.0), pt(3.5, -4.0), color);
+        }
+        Icon::Tasks => {
+            let r = Rect::from_center_size(c, egui::vec2(12.5 * s, 12.5 * s));
+            p.rect_stroke(r, 2.5, stroke(color));
+            line(p, pt(-3.4, 0.0), pt(-0.8, 2.8), color);
+            line(p, pt(-0.8, 2.8), pt(3.8, -3.0), color);
+        }
+        Icon::Page => {
+            let r = Rect::from_center_size(c, egui::vec2(10.5 * s, 13.0 * s));
+            p.rect_stroke(r, 1.5, stroke(color));
+            line(p, pt(-2.8, -2.2), pt(2.8, -2.2), color);
+            line(p, pt(-2.8, 0.6), pt(2.8, 0.6), color);
+            line(p, pt(-2.8, 3.4), pt(1.2, 3.4), color);
+        }
+        Icon::Plus => {
+            line(p, pt(-5.0, 0.0), pt(5.0, 0.0), color);
+            line(p, pt(0.0, -5.0), pt(0.0, 5.0), color);
+        }
+        Icon::Clock => {
+            p.circle_stroke(c, 6.4 * s, stroke(color));
+            line(p, c, pt(0.0, -4.0), color);
+            line(p, c, pt(3.0, 1.2), color);
+        }
+        Icon::Star => {
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                let rad = if i % 2 == 0 { 6.4 } else { 2.6 };
+                pts.push(pt(rad * ang.cos(), rad * ang.sin()));
+            }
+            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        Icon::Sun => {
+            p.circle_stroke(c, 3.2 * s, stroke(color));
+            for i in 0..8 {
+                let ang = i as f32 * std::f32::consts::PI / 4.0;
+                line(
+                    p,
+                    pt(4.8 * ang.cos(), 4.8 * ang.sin()),
+                    pt(6.4 * ang.cos(), 6.4 * ang.sin()),
+                    color,
+                );
+            }
+        }
+        Icon::Moon => {
+            // Filled crescent: outer arc + inner arc as one closed path.
+            let mut pts: Vec<Pos2> = Vec::new();
+            let n = 16;
+            for i in 0..=n {
+                let a = 1.85 + (i as f32 / n as f32) * 4.35; // outer bulge (left side)
+                pts.push(pt(6.2 * a.cos(), 6.2 * a.sin()));
+            }
+            for i in (0..=n).rev() {
+                let a = 1.85 + (i as f32 / n as f32) * 4.35;
+                pts.push(Pos2::new(
+                    c.x + (2.9 + 4.7 * a.cos()) * s,
+                    c.y + (4.7 * a.sin()) * s,
+                ));
+            }
+            p.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
+        }
+        Icon::PanelLeft => {
+            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
+            p.rect_stroke(r, 2.0, stroke(color));
+            line(p, Pos2::new(r.left() + 4.4 * s, r.top()), Pos2::new(r.left() + 4.4 * s, r.bottom()), color);
+        }
+        Icon::X => {
+            line(p, pt(-4.0, -4.0), pt(4.0, 4.0), color);
+            line(p, pt(4.0, -4.0), pt(-4.0, 4.0), color);
+        }
+    }
+}
+
+pub fn chevron(p: &Painter, rect: Rect, color: Color32, down: bool) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) / 16.0;
+    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
+    if down {
+        line(p, pt(-4.0, -2.4), pt(0.0, 2.4), color);
+        line(p, pt(0.0, 2.4), pt(4.0, -2.4), color);
+    } else {
+        line(p, pt(-2.4, -4.0), pt(2.4, 0.0), color);
+        line(p, pt(2.4, 0.0), pt(-2.4, 4.0), color);
+    }
+}
+
+pub fn chevron_left(p: &Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) / 16.0;
+    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
+    line(p, pt(2.4, -4.0), pt(-2.4, 0.0), color);
+    line(p, pt(-2.4, 0.0), pt(2.4, 4.0), color);
+}

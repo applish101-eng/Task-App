@@ -1,20 +1,62 @@
 //! Right sidebar: the global daily companion — compact BS/AD calendar,
-//! to-do for the selected date, and the Pomodoro focus timer. It renders the
-//! same task data as the centre; nothing here owns separate records.
+//! to-do for the selected date, and the Pomodoro focus timer, each in its
+//! own collapsible section card. It renders the same task data as the
+//! centre; nothing here owns separate records. The timer keeps running
+//! while the panel is collapsed (state lives in the app, not the widget).
 
-use eframe::egui;
+use eframe::egui::{self, RichText, Stroke};
 use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
 use crate::app::SutraApp;
 use crate::calendar;
-use crate::pomodoro::Mode;
+use crate::components;
+use crate::icons::Icon;
+use crate::pomodoro::{Mode, Pomodoro};
+use crate::theme;
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
+/// Three-way segmented control (timer modes). Returns the clicked index.
+fn segmented(ui: &mut egui::Ui, pal: &theme::Palette, labels: [&str; 3], selected: usize) -> Option<usize> {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 28.0),
+        egui::Sense::click(),
+    );
+    ui.painter().rect_filled(rect, 6.0, pal.faint);
+    let seg_w = rect.width() / 3.0;
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let seg = egui::Rect::from_min_size(
+            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
+            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
+        );
+        if i == selected {
+            ui.painter().rect_filled(seg, 5.0, pal.surface);
+            ui.painter().rect_stroke(seg, 5.0, Stroke::new(1.0, pal.border));
+        }
+        ui.painter().text(
+            seg.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            if i == selected { pal.text } else { pal.muted },
+        );
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if seg.contains(pos) {
+                    clicked = Some(i);
+                }
+            }
+        }
+    }
+    clicked
+}
+
 impl SutraApp {
     pub fn show_right(&mut self, ctx: &egui::Context) {
+        let pal = theme::palette(self.dark);
         // Precompute display data so the panel closure never fights borrows.
         let marked = self.marked_days();
         let selected_iso = self.selected_ad_iso();
@@ -35,6 +77,14 @@ impl SutraApp {
         let weekday = sutra_core::calendar::bs_weekday(self.selected_bs)
             .map(|w| WEEKDAYS[w as usize])
             .unwrap_or("");
+        let timer_frac = {
+            let total = Pomodoro::len_for(self.pomodoro.mode).as_secs_f32();
+            let remaining = self.pomodoro.remaining_now().as_secs_f32();
+            if total > 0.0 { 1.0 - remaining / total } else { 0.0 }
+        };
+        let mut sec_cal = self.sec_cal;
+        let mut sec_todo = self.sec_todo;
+        let mut sec_timer = self.sec_timer;
 
         let mut new_w: Option<f32> = None;
         let mut collapse = false;
@@ -46,132 +96,174 @@ impl SutraApp {
             .resizable(true)
             .default_width(self.right_width)
             .width_range(240.0..=420.0)
+            .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {
                 new_w = Some(ui.max_rect().width());
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.heading("Today");
+                    ui.label(RichText::new("Today").size(16.0).strong().color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("»").on_hover_text("Collapse panel (Ctrl+Shift+B)").clicked() {
+                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse panel (Ctrl+Shift+B)").clicked() {
                             collapse = true;
                         }
                     });
                 });
-                ui.strong(format!(
-                    "{} · {}",
-                    format_bs_en(self.selected_bs),
-                    weekday
-                ));
+                ui.label(
+                    RichText::new(format!("{} · {}", format_bs_en(self.selected_bs), weekday))
+                        .size(14.0)
+                        .color(pal.text),
+                );
                 if let Some(ad) = selected_ad {
-                    ui.weak(format!("AD {}-{:02}-{:02}", ad.year, ad.month, ad.day));
+                    ui.label(
+                        RichText::new(format!("AD {}-{:02}-{:02}", ad.year, ad.month, ad.day))
+                            .size(12.0)
+                            .color(pal.secondary),
+                    );
                 }
-                ui.separator();
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::CollapsingHeader::new("Calendar")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            if let Some(d) =
-                                calendar::compact(ui, &mut self.right_cal, self.selected_bs, &marked)
+                    components::section_card(ui, &pal, "Calendar", &mut sec_cal, |ui| {
+                        if let Some(d) =
+                            calendar::compact(ui, &mut self.right_cal, self.selected_bs, &marked)
+                        {
+                            date_clicked = Some(d);
+                        }
+                    });
+
+                    components::section_card(ui, &pal, "To Do", &mut sec_todo, |ui| {
+                        ui.label(
+                            RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
+                                .size(12.0)
+                                .color(pal.secondary),
+                        );
+                        ui.add_space(2.0);
+                        for (id, title, done) in &due_tasks {
+                            if let Some(new_done) =
+                                components::task_row(ui, &pal, title, *done, None)
                             {
-                                date_clicked = Some(d);
+                                toggles.push((id.clone(), new_done));
                             }
-                        });
-
-                    egui::CollapsingHeader::new("To Do")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            ui.weak(format!("For {}", format_bs_en(self.selected_bs)));
-                            for (id, title, done) in &due_tasks {
-                                let mut checked = *done;
-                                ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut checked, "").changed() {
-                                        toggles.push((id.clone(), checked));
-                                    }
-                                    let mut txt = egui::RichText::new(title);
-                                    if *done {
-                                        txt = txt.strikethrough().weak();
-                                    }
-                                    ui.label(txt);
-                                });
-                            }
-                            if due_tasks.is_empty() {
-                                ui.weak("Nothing due on this date.");
-                            }
-                            ui.horizontal(|ui| {
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.quick_task)
-                                        .hint_text("Add a task for this date…")
-                                        .desired_width(170.0),
-                                );
-                                if ui.button("Add").clicked()
-                                    || (resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                {
-                                    add_quick = true;
-                                }
-                            });
-                            if !anytime.is_empty() {
-                                ui.add_space(4.0);
-                                ui.weak("Anytime");
-                                for (id, title, done) in &anytime {
-                                    let mut checked = *done;
-                                    ui.horizontal(|ui| {
-                                        if ui.checkbox(&mut checked, "").changed() {
-                                            toggles.push((id.clone(), checked));
-                                        }
-                                        ui.label(title);
-                                    });
-                                }
-                            }
-                        });
-
-                    egui::CollapsingHeader::new("Focus Timer")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for (mode, label) in [
-                                    (Mode::Focus, "Focus"),
-                                    (Mode::Break, "Short"),
-                                    (Mode::LongBreak, "Long"),
-                                ] {
-                                    if ui
-                                        .selectable_label(self.pomodoro.mode == mode, label)
-                                        .clicked()
-                                    {
-                                        self.pomodoro.set_mode(mode);
-                                    }
-                                }
-                            });
+                        }
+                        if due_tasks.is_empty() {
                             ui.label(
-                                egui::RichText::new(self.pomodoro.display())
-                                    .size(34.0)
-                                    .strong(),
+                                RichText::new("Nothing due on this date.")
+                                    .size(12.5)
+                                    .color(pal.muted),
                             );
-                            ui.weak(self.pomodoro.label());
-                            ui.horizontal(|ui| {
-                                if self.pomodoro.running {
-                                    if ui.button("⏸ Pause").clicked() {
-                                        self.pomodoro.pause();
-                                    }
-                                } else if ui.button("▶ Start").clicked() {
-                                    self.pomodoro.start();
-                                }
-                                if ui.button("Reset").clicked() {
-                                    self.pomodoro.reset();
-                                }
-                            });
-                            if let Some(note) = &self.pomodoro.note {
-                                ui.label(note);
-                            }
-                            if self.pomodoro.focus_count > 0 {
-                                ui.weak(format!(
-                                    "Focus sessions completed: {}",
-                                    self.pomodoro.focus_count
-                                ));
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 62.0).max(80.0);
+                            let resp = ui.add_sized(
+                                [w, 30.0],
+                                egui::TextEdit::singleline(&mut self.quick_task)
+                                    .hint_text("Add a task for this date…"),
+                            );
+                            if components::primary_button(ui, "Add").clicked()
+                                || (resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                add_quick = true;
                             }
                         });
+                        if !anytime.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("ANYTIME").size(11.0).strong().color(pal.muted),
+                            );
+                            for (id, title, done) in &anytime {
+                                if let Some(new_done) =
+                                    components::task_row(ui, &pal, title, *done, None)
+                                {
+                                    toggles.push((id.clone(), new_done));
+                                }
+                            }
+                        }
+                    });
+
+                    components::section_card(ui, &pal, "Focus Timer", &mut sec_timer, |ui| {
+                        let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
+                        let current = modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
+                        if let Some(idx) = segmented(ui, &pal, ["Focus", "Short", "Long"], current) {
+                            self.pomodoro.set_mode(modes[idx]);
+                        }
+                        ui.add_space(8.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(self.pomodoro.display())
+                                    .size(36.0)
+                                    .strong()
+                                    .monospace()
+                                    .color(pal.text),
+                            );
+                            ui.label(
+                                RichText::new(self.pomodoro.label())
+                                    .size(12.0)
+                                    .color(pal.secondary),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        components::progress_bar(ui, &pal, timer_frac);
+                        ui.add_space(10.0);
+                        let w = ui.available_width();
+                        if self.pomodoro.running {
+                            if ui
+                                .add_sized(
+                                    [w, 32.0],
+                                    egui::Button::new(
+                                        RichText::new("Pause").color(egui::Color32::WHITE),
+                                    )
+                                    .fill(theme::ACCENT)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(6.0),
+                                )
+                                .clicked()
+                            {
+                                self.pomodoro.pause();
+                            }
+                        } else if ui
+                            .add_sized(
+                                [w, 32.0],
+                                egui::Button::new(
+                                    RichText::new("Start focus").color(egui::Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT)
+                                .stroke(Stroke::NONE)
+                                .rounding(6.0),
+                            )
+                            .clicked()
+                        {
+                            self.pomodoro.start();
+                        }
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            if components::secondary_button(ui, &pal, "Reset").clicked() {
+                                self.pomodoro.reset();
+                            }
+                        });
+                        if let Some(note) = &self.pomodoro.note {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(note).size(12.0).color(pal.secondary));
+                        }
+                        if self.pomodoro.focus_count > 0 {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} focus session(s) completed",
+                                    self.pomodoro.focus_count
+                                ))
+                                .size(11.5)
+                                .color(pal.muted),
+                            );
+                        }
+                    });
                 });
             });
+
+        self.sec_cal = sec_cal;
+        self.sec_todo = sec_todo;
+        self.sec_timer = sec_timer;
 
         if let Some(w) = new_w {
             if (w - self.right_width).abs() > 2.0 {
@@ -208,22 +300,39 @@ impl SutraApp {
     }
 
     pub fn show_right_rail(&mut self, ctx: &egui::Context) {
+        let pal = theme::palette(self.dark);
+        let mut open = false;
         egui::SidePanel::right("right_rail")
             .exact_width(44.0)
             .resizable(false)
+            .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    if ui.button("«").on_hover_text("Open Today panel (Ctrl+Shift+B)").clicked() {
-                        self.right_open = true;
-                        self.layout_dirty = true;
+                    ui.add_space(8.0);
+                    if components::icon_button(ui, &pal, Icon::PanelLeft, "Open Today panel (Ctrl+Shift+B)").clicked() {
+                        open = true;
                     }
                     ui.separator();
-                    ui.label("📅").on_hover_text("Calendar");
-                    ui.small(format_bs_en(self.selected_bs));
+                    if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
+                        open = true;
+                    }
+                    ui.label(
+                        RichText::new(format_bs_en(self.selected_bs))
+                            .size(10.5)
+                            .color(pal.muted),
+                    );
                     ui.separator();
-                    ui.label("⏱").on_hover_text("Focus timer");
-                    ui.small(self.pomodoro.display());
+                    if components::icon_button(ui, &pal, Icon::Clock, "Focus timer").clicked() {
+                        open = true;
+                    }
+                    ui.label(
+                        RichText::new(self.pomodoro.display()).size(11.0).color(pal.secondary),
+                    );
                 });
             });
+        if open {
+            self.right_open = true;
+            self.layout_dirty = true;
+        }
     }
 }

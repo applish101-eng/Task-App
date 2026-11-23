@@ -10,6 +10,8 @@
 mod app;
 mod calendar;
 mod centre;
+mod components;
+mod icons;
 mod left;
 mod pomodoro;
 mod right;
