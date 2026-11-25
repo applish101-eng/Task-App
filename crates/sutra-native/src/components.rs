@@ -235,11 +235,11 @@ pub fn section(
         ui.add_space(4.0);
         body(ui);
     }
-    ui.add_space(10.0);
+    ui.add_space(7.0);
     let y = ui.cursor().top();
     let r = ui.max_rect();
     ui.painter().hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
-    ui.add_space(10.0);
+    ui.add_space(7.0);
 }
 
 /// Segmented control: equal segments on a faint track; the selected segment

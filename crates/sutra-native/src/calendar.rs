@@ -159,8 +159,12 @@ pub fn show(
     let col_w = total_w / 7.0;
     let total_cells = first_weekday + days as usize;
     let weeks = total_cells.div_ceil(7);
-    // Reserve the weekday header's height so the grid fits the panel exactly.
-    let cell_h = ((ui.available_height() - 24.0) / weeks as f32).clamp(64.0, 160.0);
+    // Fit exactly: kill the parent layout's vertical item spacing first —
+    // the default 6 px gap between week rows (~30 px over a month) is what
+    // pushed the last row past the panel bottom at short window heights.
+    // Then reserve only the weekday header (22 px) in the height budget.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let cell_h = ((ui.available_height() - 22.0) / weeks as f32).clamp(52.0, 160.0);
 
     // Weekday header
     ui.horizontal(|ui| {
@@ -358,7 +362,7 @@ pub fn compact(
     // Custom-painted cells: exact widths, centered text, no button padding
     // surprises (global button padding made two-digit days wrap).
     let cell_w = ((ui.available_width() - 12.0) / 7.0).clamp(24.0, 36.0);
-    let cell = egui::vec2(cell_w, 26.0);
+    let cell = egui::vec2(cell_w, 24.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
         for wd in ["S", "M", "T", "W", "T", "F", "S"] {
