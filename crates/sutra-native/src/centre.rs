@@ -52,7 +52,7 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.surface)
-                    .inner_margin(egui::Margin::symmetric(14.0, 0.0)),
+                    .inner_margin(egui::Margin::symmetric(24.0, 0.0)),
             )
             .show(ctx, |ui| {
                 if let Some(err) = &self.db_error {

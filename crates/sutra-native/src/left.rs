@@ -64,9 +64,15 @@ impl SutraApp {
             .resizable(true)
             .default_width(self.left_width)
             .width_range(200.0..=380.0)
-            .frame(egui::Frame::none().fill(pal.sidebar))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.sidebar)
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+            )
             .show(ctx, |ui| {
-                new_w = Some(ui.max_rect().width());
+                // max_rect is inside the frame margin; add it back so the
+                // persisted width is the panel's full width.
+                new_w = Some(ui.max_rect().width() + 24.0);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     logo_mark(ui, 26.0);
