@@ -13,7 +13,9 @@ use rusqlite::{params, Connection};
 use std::path::Path;
 use std::sync::Mutex;
 
+pub mod boards;
 pub mod sync;
+pub use boards::{BoardCard, BoardColumn};
 pub use sync::{ApplyReport, ConflictOut, OpRecord, PeerOut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,6 +91,7 @@ pub struct PageRow {
 pub struct TaskOut {
     pub id: String,
     pub title: String,
+    pub description: String,
     pub status: String,
     pub priority: String,
     pub due_date: Option<String>,
@@ -587,12 +590,13 @@ impl Db {
     pub fn list_tasks(&self, workspace_id: &str) -> Result<Vec<TaskOut>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, title, status, priority, due_date, created_at, updated_at FROM tasks
+            "SELECT id, title, description, status, priority, due_date, created_at, updated_at FROM tasks
              WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY created_at")?;
         let rows = stmt.query_map(params![workspace_id], |r| {
             Ok(TaskOut {
-                id: r.get(0)?, title: r.get(1)?, status: r.get(2)?, priority: r.get(3)?,
-                due_date: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?,
+                id: r.get(0)?, title: r.get(1)?, description: r.get(2)?, status: r.get(3)?,
+                priority: r.get(4)?, due_date: r.get(5)?, created_at: r.get(6)?,
+                updated_at: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();

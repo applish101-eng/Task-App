@@ -9,6 +9,7 @@ pub enum Icon {
     Search,
     Calendar,
     Tasks,
+    Board,
     Page,
     Plus,
     Clock,
@@ -59,6 +60,16 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             p.rect_stroke(r, 2.5, stroke(color));
             line(p, pt(-3.4, 0.0), pt(-0.8, 2.8), color);
             line(p, pt(-0.8, 2.8), pt(3.8, -3.0), color);
+        }
+        Icon::Board => {
+            // Three columns of different heights — a Kanban board.
+            let cols = [(-6.2, -6.0, 5.5), (-2.1, -6.0, 8.5), (2.0, -6.0, 3.8)];
+            for (dx, top, h) in cols {
+                let r = Rect::from_min_size(pt(dx, top), egui::vec2(3.4 * s, h * s));
+                p.rect_stroke(r, 1.0, stroke(color));
+            }
+            let r = Rect::from_min_size(pt(2.0, 3.2), egui::vec2(3.4 * s, 2.8 * s));
+            p.rect_stroke(r, 1.0, stroke(color));
         }
         Icon::Page => {
             let r = Rect::from_center_size(c, egui::vec2(10.5 * s, 13.0 * s));

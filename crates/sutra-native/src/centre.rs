@@ -41,6 +41,7 @@ impl SutraApp {
             TabView::Home => "Home".to_string(),
             TabView::Page(id) => self.page_title(id),
             TabView::Tasks => "Tasks".to_string(),
+            TabView::Board => "Board".to_string(),
             TabView::Calendar => "Calendar".to_string(),
             TabView::Search => "Search".to_string(),
         }
@@ -114,6 +115,7 @@ impl SutraApp {
                     TabView::Home => self.home_view(ui),
                     TabView::Page(_) => self.page_view(ui),
                     TabView::Tasks => self.tasks_view(ui),
+                    TabView::Board => self.board_view(ui),
                     TabView::Calendar => {
                         let annotations = self.day_annotations();
                         ui.add_space(8.0);

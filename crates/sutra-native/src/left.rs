@@ -122,6 +122,9 @@ impl SutraApp {
                 if components::nav_row(ui, &pal, Icon::Tasks, "Tasks", active == TabView::Tasks).clicked() {
                     it.go = Some(TabView::Tasks);
                 }
+                if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
+                    it.go = Some(TabView::Board);
+                }
                 ui.add_space(8.0);
 
                 if !favorites.is_empty() {
@@ -487,6 +490,9 @@ impl SutraApp {
                     }
                     if components::icon_button(ui, &pal, Icon::Tasks, "Tasks").clicked() {
                         go = Some(TabView::Tasks);
+                    }
+                    if components::icon_button(ui, &pal, Icon::Board, "Board").clicked() {
+                        go = Some(TabView::Board);
                     }
                     if components::icon_button(ui, &pal, Icon::Plus, "New page").clicked() {
                         create = true;

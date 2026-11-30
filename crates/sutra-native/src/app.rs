@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, AdDate, BsDate};
-use sutra_db::{now_ms, BlockIn, Db, EventOut, PageRow, TaskOut};
+use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, Db, EventOut, PageRow, TaskOut};
 
 use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
@@ -15,6 +15,7 @@ pub enum TabView {
     Home,
     Page(String),
     Tasks,
+    Board,
     Calendar,
     Search,
 }
@@ -73,6 +74,24 @@ pub struct SutraApp {
     pub search_query: String,
     pub search_results: Vec<(String, String, String)>,
 
+    // Kanban board (cards are placements of tasks — see sutra-db boards)
+    pub board_id: Option<String>,
+    pub board_columns: Vec<BoardColumn>,
+    pub board_cards: Vec<BoardCard>,
+    pub new_card_text: std::collections::HashMap<String, String>,
+    pub new_column_text: String,
+    pub renaming_column: Option<(String, String)>,
+    // Card detail editor (open card = task id)
+    pub open_card: Option<String>,
+    pub card_title_buf: String,
+    pub card_notes_buf: String,
+    pub card_priority: String,
+    pub card_due_buf: String,
+    pub card_column_id: String,
+    pub card_err: Option<String>,
+    pub card_delete_armed: bool,
+    pub card_env_done: bool,
+
     pub pomodoro: Pomodoro,
     pub id_counter: u64,
 }
@@ -88,6 +107,7 @@ fn tab_to_string(t: &TabView) -> String {
     match t {
         TabView::Home => "home".into(),
         TabView::Tasks => "tasks".into(),
+        TabView::Board => "board".into(),
         TabView::Calendar => "calendar".into(),
         TabView::Search => "search".into(),
         TabView::Page(id) => format!("page:{id}"),
@@ -98,6 +118,7 @@ fn tab_from_str(s: &str) -> Option<TabView> {
     match s {
         "home" => Some(TabView::Home),
         "tasks" => Some(TabView::Tasks),
+        "board" => Some(TabView::Board),
         "calendar" => Some(TabView::Calendar),
         "search" => Some(TabView::Search),
         _ => s.strip_prefix("page:").map(|id| TabView::Page(id.to_string())),
@@ -149,6 +170,21 @@ impl SutraApp {
             new_task: String::new(),
             search_query: String::new(),
             search_results: Vec::new(),
+            board_id: None,
+            board_columns: Vec::new(),
+            board_cards: Vec::new(),
+            new_card_text: std::collections::HashMap::new(),
+            new_column_text: String::new(),
+            renaming_column: None,
+            open_card: None,
+            card_title_buf: String::new(),
+            card_notes_buf: String::new(),
+            card_priority: "none".to_string(),
+            card_due_buf: String::new(),
+            card_column_id: String::new(),
+            card_err: None,
+            card_delete_armed: false,
+            card_env_done: false,
             pomodoro: Pomodoro::new(),
             id_counter: 0,
         };
@@ -184,6 +220,7 @@ impl SutraApp {
                         self.reload_pages();
                         self.reload_tasks();
                         self.reload_events();
+                        self.reload_board();
                         self.restore_tabs();
                     }
                     Err(e) => self.db_error = Some(format!("Workspace setup failed: {e}")),
@@ -344,6 +381,37 @@ impl SutraApp {
                 self.events = events;
             }
         }
+    }
+
+    pub fn reload_board(&mut self) {
+        if let Some(db) = &self.db {
+            if let Ok(board_id) = db.get_or_create_board(&self.workspace_id) {
+                self.board_id = Some(board_id.clone());
+                if let Ok(cols) = db.list_board_columns(&board_id) {
+                    self.board_columns = cols;
+                }
+                if let Ok(cards) = db.list_board_cards(&board_id) {
+                    self.board_cards = cards;
+                }
+            }
+        }
+    }
+
+    /// Open the card detail editor for a task placed on the board.
+    pub fn open_card_detail(&mut self, task_id: &str) {
+        if let Some(card) = self.board_cards.iter().find(|c| c.task_id == task_id) {
+            self.card_title_buf = card.title.clone();
+            self.card_notes_buf = card.description.clone();
+            self.card_priority = card.priority.clone();
+            self.card_due_buf = card.due_date.clone().unwrap_or_default();
+            self.card_column_id = card.column_id.clone();
+            self.card_delete_armed = false;
+            self.open_card = Some(task_id.to_string());
+        }
+    }
+
+    pub fn card_of(&self, task_id: &str) -> Option<&BoardCard> {
+        self.board_cards.iter().find(|c| c.task_id == task_id)
     }
 
     pub fn page_title(&self, id: &str) -> String {
