@@ -1,7 +1,7 @@
-//! Central workspace: custom tab bar + one view per tab kind, laid out on a
-//! comfortable document canvas (max ~860 px, centered) except the calendar,
-//! which uses the full width. Tabs are open views, not data — closing one
-//! never deletes anything.
+//! Central workspace: one active view at a time, switched from the
+//! sidebar (there is no tab bar), laid out on a comfortable document
+//! canvas (max ~860 px, centered) except the calendar and board, which
+//! use the full width.
 
 use eframe::egui::{self, RichText};
 use std::time::Instant;
@@ -9,9 +9,9 @@ use sutra_core::calendar::{ad_to_bs, format_bs_en, AdDate};
 
 use crate::app::{SutraApp, TabView};
 use crate::calendar::{self, today_ad};
-use crate::components::{self, TabClick};
+use crate::components;
 use crate::icons::Icon;
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 
 fn due_label(iso: &str) -> Option<String> {
     let mut parts = iso.split('-');
@@ -36,17 +36,6 @@ fn stat(ui: &mut egui::Ui, pal: &Palette, value: &str, label: &str) {
 }
 
 impl SutraApp {
-    fn tab_title(&self, tab: &TabView) -> String {
-        match tab {
-            TabView::Home => "Home".to_string(),
-            TabView::Page(id) => self.page_title(id),
-            TabView::Tasks => "Tasks".to_string(),
-            TabView::Board => "Board".to_string(),
-            TabView::Calendar => "Calendar".to_string(),
-            TabView::Search => "Search".to_string(),
-        }
-    }
-
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
         egui::CentralPanel::default()
@@ -64,51 +53,10 @@ impl SutraApp {
                     return;
                 }
 
-                // ---- tab bar ----
-                let mut activate: Option<usize> = None;
-                let mut close: Option<usize> = None;
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("tabbar_scroll")
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for (i, tab) in self.tabs.clone().iter().enumerate() {
-                                let title = self.tab_title(tab);
-                                match components::tab(
-                                    ui,
-                                    &pal,
-                                    &title,
-                                    self.active_tab == i,
-                                    *tab != TabView::Home,
-                                ) {
-                                    TabClick::Activate => activate = Some(i),
-                                    TabClick::Close => close = Some(i),
-                                    TabClick::None => {}
-                                }
-                                ui.add_space(2.0);
-                            }
-                        });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.dirty {
-                            ui.label(RichText::new("Unsaved changes…").size(12.0).color(pal.muted));
-                        } else {
-                            ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
-                        }
-                    });
-                });
-                let rect = ui.max_rect();
-                ui.painter().hline(
-                    rect.left()..=rect.right(),
-                    ui.cursor().top(),
-                    egui::Stroke::new(1.0, pal.border),
-                );
-                ui.add_space(4.0);
-                if let Some(i) = close {
-                    self.close_tab(i);
-                } else if let Some(i) = activate {
-                    self.activate_tab(i);
-                }
+                // No tab bar (removed at the user's request, 2026-12-01):
+                // the sidebar is the only navigation. The tab state in
+                // app.rs still tracks the active view internally.
+                ui.add_space(2.0);
 
                 // ---- active view ----
                 match self.active_view() {
@@ -250,7 +198,21 @@ impl SutraApp {
         }
         let mut open_parent: Option<String> = None;
         components::canvas(ui, 860.0, |ui| {
-            ui.add_space(18.0);
+            ui.add_space(10.0);
+            // Save state lived on the old tab bar; it sits at the top of
+            // the page now (only shown for the page being edited).
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if self.dirty {
+                        ui.label(
+                            RichText::new("Unsaved changes…").size(12.0).color(pal.muted),
+                        );
+                    } else {
+                        ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
+                    }
+                });
+            });
+            ui.add_space(4.0);
             // Breadcrumb when this page lives under another page.
             let parent = self
                 .pages

@@ -93,62 +93,6 @@ pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     )
 }
 
-pub enum TabClick {
-    None,
-    Activate,
-    Close,
-}
-
-/// Centre tab (Linear-style): quiet text tab; the active tab gets
-/// full-strength text and a 2 px accent underline on the tab bar's edge.
-pub fn tab(ui: &mut Ui, pal: &Palette, title: &str, active: bool, closable: bool) -> TabClick {
-    let font = FontId::proportional(13.0);
-    let text_w = ui
-        .fonts(|f| f.layout_no_wrap(title.to_string(), font.clone(), pal.text))
-        .size()
-        .x;
-    let close_w = if closable { 20.0 } else { 8.0 };
-    let w = text_w + 16.0 + close_w;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), Sense::click());
-    if !active && resp.hovered() {
-        ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 3.0)), 6.0, pal.hover);
-    }
-    if active {
-        let bar = Rect::from_min_size(
-            egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
-            egui::vec2(rect.width() - 4.0, 2.0),
-        );
-        ui.painter().rect_filled(bar, 1.0, pal.accent);
-    }
-    let p = ui.painter();
-    p.text(
-        rect.min + egui::vec2(10.0, 16.0),
-        Align2::LEFT_CENTER,
-        title,
-        font,
-        if active { pal.text } else { pal.secondary },
-    );
-    let mut out = TabClick::None;
-    if resp.clicked() {
-        out = TabClick::Activate;
-    }
-    if closable && (active || resp.hovered()) {
-        let x_rect = Rect::from_min_size(
-            rect.right_top() + egui::vec2(-19.0, 8.0),
-            egui::vec2(16.0, 16.0),
-        );
-        icons::paint(p, Icon::X, x_rect, pal.muted);
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if x_rect.contains(pos) {
-                    out = TabClick::Close;
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Task row: native checkbox + painted title/meta, hover background, 34 px.
 pub fn task_row(
     ui: &mut Ui,
