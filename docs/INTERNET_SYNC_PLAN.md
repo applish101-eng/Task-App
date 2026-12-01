@@ -5,10 +5,14 @@ Windows app, and the two should sync **anywhere over the internet**, not
 only on the same Wi-Fi. A visible **Sync** button must exchange all
 changes in both directions.
 
-## Recommended route (v1): private overlay network + direct peer sync
+## Chosen route (v1): private overlay network + direct peer sync
+
+Confirmed by the user 2026-12-01: **no self-hosting** — the route must
+be free and secure without running any server. That settles it:
 
 Put both devices on a **Tailscale** tailnet (WireGuard-based private
-network; free Personal tier covers personal use). Tailscale handles the
+network; the hosted free Personal tier covers personal use — up to
+6 users, unlimited user devices, $0). Tailscale handles the
 hard internet problems — NAT traversal, changing IPs, relay fallback
 (DERP) when a direct path is impossible, stable device names via
 MagicDNS — while Sutra devices talk **directly to each other** over that
@@ -22,16 +26,13 @@ private network using Sutra's own sync protocol.
 - The same transport also works on a LAN address, so local sync keeps
   working with no Tailscale involved.
 
-Alternatives, deliberately not v1:
+Alternatives, rejected:
 
-- **Headscale** (self-hosted Tailscale control server): same clients,
-  no third-party account, but needs an always-on server/VPS + domain +
-  TLS to run and maintain. Switch to this if a Tailscale account is
-  unacceptable.
-- **Custom Sutra relay**: a server we build that forwards end-to-end
-  encrypted op bundles between paired devices. Most work and most
-  security surface (hosting, uptime, abuse, key handling). Only if the
-  overlay route proves insufficient.
+- **Headscale** (self-hosted Tailscale control server) and a **custom
+  Sutra relay** both require running an always-on server. The user
+  cannot self-host, so both are out. (A custom relay would also be the
+  most work and the most security surface: hosting, uptime, abuse,
+  key handling.)
 
 Non-goals for v1: no cloud storage of the database, no silent cloud
 fallback, no unattended background sync promises (sync runs while the
@@ -75,5 +76,3 @@ while a peer is reachable).
 - Is there a Mac available for testing, or should the macOS build run
   through GitHub Actions (repo push is currently blocked on GitHub
   2FA)?
-- Is a Tailscale account acceptable, or should Phase 5 use Headscale
-  (own small server) instead?
