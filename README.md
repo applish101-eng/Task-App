@@ -37,10 +37,10 @@ npm run build                          # production frontend build
 Prebuilt files are produced by GitHub Actions on every push:
 
 1. Open the **Actions** tab of this repository.
-2. Click the latest **"Build Sutra (Windows + Android)"** run.
+2. Click the latest **"Build Sutra Native (Windows + macOS)"** run.
 3. Scroll to **Artifacts** at the bottom:
-   - **Sutra-Windows** — the Windows installer (.exe) plus a portable `sutra-app.exe`. Windows 11 already includes the WebView2 runtime Sutra needs.
-   - **Sutra-Android** — an `.apk` you can open on your Android phone (allow "Install from this source" when asked).
+   - **Sutra-Windows-Native** — `Sutra-Windows-Native.exe`, the pure-Rust native Windows app (no WebView2 needed).
+   - **Sutra-macOS** — `Sutra-macOS.dmg` plus `Sutra.app`, the same native app for Apple Silicon Macs (unsigned build).
 
 Artifacts are kept for 90 days. To build from source instead, see
 `docs/ARCHITECTURE.md` and the fallback guide in the project files.
