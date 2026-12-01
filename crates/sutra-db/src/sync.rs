@@ -305,43 +305,59 @@ impl Db {
                     params![op.entity_id, payload_str(&payload, "title").unwrap_or_default()])?;
                 Ok(false)
             }
-            ("task", "update") => {
-                let remote_status = payload_str(&payload, "status").unwrap_or_default();
-                match Self::relation(tx, "tasks", op)? {
-                    Relation::FastForward | Relation::UnknownEntity => {
-                        tx.execute(
-                            "UPDATE tasks SET status = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-                            params![remote_status, op.created_at, op.entity_id])?;
-                        if !matches!(Self::relation(tx, "tasks", op)?, Relation::UnknownEntity) {
-                            Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
-                        }
-                        Ok(false)
-                    }
-                    Relation::WeAreAhead => Ok(false),
-                    Relation::Concurrent => {
-                        let (local_status, local_op) = Self::task_state(tx, &op.entity_id)?;
-                        let base = Self::field_base_value(tx, op, "status")?
-                            .as_str().unwrap_or("").to_string();
-                        if local_status == remote_status {
-                            Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
-                            Ok(false)
-                        } else if local_status == base {
-                            // Only the remote side changed this field: merge.
-                            tx.execute(
-                                "UPDATE tasks SET status = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-                                params![remote_status, op.created_at, op.entity_id])?;
-                            Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
-                            Ok(false)
-                        } else if remote_status == base {
-                            Ok(false) // Only we changed it: keep ours.
-                        } else {
-                            Self::record_conflict(tx, op, Some("status"),
-                                &serde_json::json!({ "field": "status", "status": local_status }),
-                                &local_op)?;
-                            Ok(true)
-                        }
-                    }
+            ("task", "update") => Self::apply_task_update(tx, op, &payload),
+            ("task", "delete") => {
+                let conflicted = Self::apply_delete(tx, op, "tasks", "task")?;
+                if !conflicted {
+                    // Mirror local delete_task: placements go with it.
+                    tx.execute(
+                        "UPDATE board_cards SET deleted_at = ?1, updated_at = ?1
+                         WHERE task_id = ?2 AND deleted_at IS NULL",
+                        params![op.created_at, op.entity_id])?;
                 }
+                Ok(conflicted)
+            }
+            ("board", "create") => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO boards (id, workspace_id, name, created_at, updated_at, last_op_id)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                    params![op.entity_id, payload_str(&payload, "workspace_id").unwrap_or_default(),
+                            payload_str(&payload, "name").unwrap_or_else(|| "Board".into()),
+                            op.created_at, op.op_id])?;
+                Ok(false)
+            }
+            ("board_column", "create") => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO board_columns (id, board_id, name, sort_key, created_at, updated_at, last_op_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+                    params![op.entity_id, payload_str(&payload, "board_id").unwrap_or_default(),
+                            payload_str(&payload, "name").unwrap_or_default(),
+                            payload_str(&payload, "sort_key").unwrap_or_default(),
+                            op.created_at, op.op_id])?;
+                Ok(false)
+            }
+            ("board_column", "update") => {
+                Self::apply_board_column_update(tx, op, &payload)
+            }
+            ("board_column", "delete") => {
+                Self::apply_delete(tx, op, "board_columns", "board_column")
+            }
+            ("board_card", "create") => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO board_cards (id, board_id, column_id, task_id, sort_key, created_at, updated_at, last_op_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                    params![op.entity_id, payload_str(&payload, "board_id").unwrap_or_default(),
+                            payload_str(&payload, "column_id").unwrap_or_default(),
+                            payload_str(&payload, "task_id"),
+                            payload_str(&payload, "sort_key").unwrap_or_default(),
+                            op.created_at, op.op_id])?;
+                Ok(false)
+            }
+            ("board_card", "update") => {
+                Self::apply_board_card_update(tx, op, &payload)
+            }
+            ("board_card", "delete") => {
+                Self::apply_delete(tx, op, "board_cards", "board_card")
             }
             ("event", "create") => {
                 let ws = payload_str(&payload, "workspace_id").unwrap_or_default();
@@ -382,20 +398,18 @@ impl Db {
                 let payload: serde_json::Value =
                     serde_json::from_str(&payload_json).unwrap_or(serde_json::json!({}));
                 if kind == "create" {
+                    // Creates carry their initial field values directly;
+                    // every syncable field name is also its payload key.
                     return Ok(match field {
-                        "title" => serde_json::json!(payload_str(&payload, "title").unwrap_or_default()),
-                        "status" => serde_json::json!(payload_str(&payload, "status").unwrap_or_else(|| "todo".into())),
                         "blocks" => serde_json::json!([]),
-                        _ => serde_json::Value::Null,
+                        _ => payload
+                            .get(field)
+                            .cloned()
+                            .unwrap_or_else(|| Self::field_default(field)),
                     });
                 }
                 if payload_str(&payload, "field").as_deref() == Some(field) {
-                    return Ok(match field {
-                        "title" => serde_json::json!(payload_str(&payload, "title").unwrap_or_default()),
-                        "status" => serde_json::json!(payload_str(&payload, "status").unwrap_or_default()),
-                        "blocks" => payload.get("blocks").cloned().unwrap_or(serde_json::json!([])),
-                        _ => serde_json::Value::Null,
-                    });
+                    return Ok(payload.get(field).cloned().unwrap_or(serde_json::Value::Null));
                 }
                 let parents: Vec<String> = serde_json::from_str(&parents_json).unwrap_or_default();
                 next.extend(parents);
@@ -403,10 +417,19 @@ impl Db {
             if next.is_empty() { break; }
             frontier = next;
         }
-        Ok(match field {
+        Ok(Self::field_default(field))
+    }
+
+    /// The value a syncable field holds when no op ever set it (the
+    /// column default), used as the merge base for unset fields.
+    fn field_default(field: &str) -> serde_json::Value {
+        match field {
             "blocks" => serde_json::json!([]),
+            "start_date" | "due_date" => serde_json::Value::Null,
+            "priority" => serde_json::json!("none"),
+            "status" => serde_json::json!("todo"),
             _ => serde_json::json!(""),
-        })
+        }
     }
 
     fn task_state(tx: &Connection, task_id: &str) -> Result<(String, String)> {
@@ -477,6 +500,260 @@ impl Db {
                         }
                     }
                     _ => Ok(false),
+                }
+            }
+        }
+    }
+
+    /// Current value of one syncable task field, as JSON (dates may be
+    /// null). `field` is only ever a literal from this module.
+    fn task_field_value(tx: &Connection, task_id: &str, field: &str) -> Result<serde_json::Value> {
+        let v = match field {
+            "title" | "description" | "priority" | "status" => {
+                let s: String = tx.query_row(
+                    &format!("SELECT {field} FROM tasks WHERE id = ?1"),
+                    params![task_id], |r| r.get(0)).unwrap_or_default();
+                serde_json::json!(s)
+            }
+            "start_date" | "due_date" => {
+                let s: Option<String> = tx.query_row(
+                    &format!("SELECT {field} FROM tasks WHERE id = ?1"),
+                    params![task_id], |r| r.get(0)).ok().flatten();
+                match s {
+                    Some(s) => serde_json::json!(s),
+                    None => serde_json::Value::Null,
+                }
+            }
+            _ => serde_json::Value::Null,
+        };
+        Ok(v)
+    }
+
+    /// Write one task field unconditionally + refresh FTS where relevant.
+    /// Used by fast-forward applies and by conflict resolution.
+    fn apply_task_field(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<()> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        let value = payload.get(&field);
+        match field.as_str() {
+            "title" => {
+                let title = payload_str(payload, "title").unwrap_or_default();
+                tx.execute(
+                    "UPDATE tasks SET title = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![title, op.created_at, op.entity_id])?;
+                tx.execute(
+                    "UPDATE search_index SET title = ?1 WHERE entity_type = 'task' AND entity_id = ?2",
+                    params![title, op.entity_id])?;
+            }
+            "description" => {
+                let desc = payload_str(payload, "description").unwrap_or_default();
+                tx.execute(
+                    "UPDATE tasks SET description = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![desc, op.created_at, op.entity_id])?;
+                tx.execute(
+                    "UPDATE search_index SET body = ?1 WHERE entity_type = 'task' AND entity_id = ?2",
+                    params![desc, op.entity_id])?;
+            }
+            "priority" => {
+                tx.execute(
+                    "UPDATE tasks SET priority = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![payload_str(payload, "priority").unwrap_or_else(|| "none".into()),
+                            op.created_at, op.entity_id])?;
+            }
+            "status" => {
+                let status = payload_str(payload, "status").unwrap_or_else(|| "todo".into());
+                let completed = if status == "done" { Some(op.created_at) } else { None };
+                tx.execute(
+                    "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?3
+                     WHERE id = ?4 AND deleted_at IS NULL",
+                    params![status, completed, op.created_at, op.entity_id])?;
+            }
+            "start_date" | "due_date" => {
+                let date = value.and_then(|v| v.as_str());
+                tx.execute(
+                    &format!("UPDATE tasks SET {field} = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL"),
+                    params![date, op.created_at, op.entity_id])?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Task field updates: same fast-forward / base-value merge /
+    /// conflict pattern as page updates, for every syncable field
+    /// (title, description, priority, start_date, due_date, status).
+    fn apply_task_update(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<bool> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        match Self::relation(tx, "tasks", op)? {
+            Relation::FastForward => {
+                Self::apply_task_field(tx, op, payload)?;
+                Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
+                Ok(false)
+            }
+            Relation::WeAreAhead | Relation::UnknownEntity => Ok(false),
+            Relation::Concurrent => {
+                let remote = payload.get(&field).cloned().unwrap_or(serde_json::Value::Null);
+                let local = Self::task_field_value(tx, &op.entity_id, &field)?;
+                let base = Self::field_base_value(tx, op, &field)?;
+                if local == remote {
+                    Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if local == base {
+                    Self::apply_task_field(tx, op, payload)?;
+                    Self::set_last_op(tx, "tasks", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if remote == base {
+                    Ok(false) // Only we changed it: keep ours.
+                } else {
+                    let local_op: String = tx.query_row(
+                        "SELECT COALESCE(last_op_id, '') FROM tasks WHERE id = ?1",
+                        params![op.entity_id], |r| r.get(0)).unwrap_or_default();
+                    let mut local_payload = serde_json::json!({ "field": field });
+                    local_payload[field.as_str()] = local;
+                    Self::record_conflict(tx, op, Some(&field), &local_payload, &local_op)?;
+                    Ok(true)
+                }
+            }
+        }
+    }
+
+    fn board_column_value(tx: &Connection, column_id: &str, field: &str) -> Result<serde_json::Value> {
+        let s: String = tx.query_row(
+            &format!("SELECT {field} FROM board_columns WHERE id = ?1"),
+            params![column_id], |r| r.get(0)).unwrap_or_default();
+        Ok(serde_json::json!(s))
+    }
+
+    fn set_board_column_field(tx: &Connection, column_id: &str, payload: &serde_json::Value, ts: i64) -> Result<()> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        match field.as_str() {
+            "name" | "sort_key" => {
+                tx.execute(
+                    &format!("UPDATE board_columns SET {field} = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL"),
+                    params![payload_str(payload, &field).unwrap_or_default(), ts, column_id])?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Board column updates (name, sort_key): same merge pattern as
+    /// tasks, over the board_columns table.
+    fn apply_board_column_update(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<bool> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        match Self::relation(tx, "board_columns", op)? {
+            Relation::FastForward => {
+                Self::set_board_column_field(tx, &op.entity_id, payload, op.created_at)?;
+                Self::set_last_op(tx, "board_columns", &op.entity_id, &op.op_id)?;
+                Ok(false)
+            }
+            Relation::WeAreAhead | Relation::UnknownEntity => Ok(false),
+            Relation::Concurrent => {
+                let remote = payload.get(&field).cloned().unwrap_or(serde_json::Value::Null);
+                let local = Self::board_column_value(tx, &op.entity_id, &field)?;
+                let base = Self::field_base_value(tx, op, &field)?;
+                if local == remote {
+                    Self::set_last_op(tx, "board_columns", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if local == base {
+                    Self::set_board_column_field(tx, &op.entity_id, payload, op.created_at)?;
+                    Self::set_last_op(tx, "board_columns", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if remote == base {
+                    Ok(false)
+                } else {
+                    let local_op: String = tx.query_row(
+                        "SELECT COALESCE(last_op_id, '') FROM board_columns WHERE id = ?1",
+                        params![op.entity_id], |r| r.get(0)).unwrap_or_default();
+                    let mut local_payload = serde_json::json!({ "field": field });
+                    local_payload[field.as_str()] = local;
+                    Self::record_conflict(tx, op, Some(&field), &local_payload, &local_op)?;
+                    Ok(true)
+                }
+            }
+        }
+    }
+
+    /// The placement (column + sort key) a board_card op was based on:
+    /// walk its ancestry for the newest placement-bearing op.
+    fn base_placement(tx: &Connection, op: &OpRecord) -> Result<serde_json::Value> {
+        let mut frontier: Vec<String> = op.parents.clone();
+        let mut visited: Vec<String> = Vec::new();
+        for _ in 0..512 {
+            let mut next = Vec::new();
+            for id in &frontier {
+                if visited.contains(id) { continue; }
+                visited.push(id.clone());
+                let row = tx.query_row(
+                    "SELECT kind, parents_json, payload_json FROM sync_ops WHERE op_id = ?1",
+                    params![id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)));
+                let Ok((kind, parents_json, payload_json)) = row else { continue };
+                let payload: serde_json::Value =
+                    serde_json::from_str(&payload_json).unwrap_or(serde_json::json!({}));
+                let f = payload_str(&payload, "field");
+                if kind == "create" || f.as_deref() == Some("placement") || f.as_deref() == Some("column_id") {
+                    return Ok(serde_json::json!({
+                        "column_id": payload_str(&payload, "column_id").unwrap_or_default(),
+                        "sort_key": payload_str(&payload, "sort_key").unwrap_or_default(),
+                    }));
+                }
+                let parents: Vec<String> = serde_json::from_str(&parents_json).unwrap_or_default();
+                next.extend(parents);
+            }
+            if next.is_empty() { break; }
+            frontier = next;
+        }
+        Ok(serde_json::json!({ "column_id": "", "sort_key": "" }))
+    }
+
+    fn set_card_placement(tx: &Connection, card_id: &str, pair: &serde_json::Value, ts: i64) -> Result<()> {
+        tx.execute(
+            "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3
+             WHERE id = ?4 AND deleted_at IS NULL",
+            params![payload_str(pair, "column_id").unwrap_or_default(),
+                    payload_str(pair, "sort_key").unwrap_or_default(), ts, card_id])?;
+        Ok(())
+    }
+
+    /// Card placement updates: column_id + sort_key move as one unit,
+    /// merged with the same base-value pattern.
+    fn apply_board_card_update(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<bool> {
+        let remote = serde_json::json!({
+            "column_id": payload_str(payload, "column_id").unwrap_or_default(),
+            "sort_key": payload_str(payload, "sort_key").unwrap_or_default(),
+        });
+        match Self::relation(tx, "board_cards", op)? {
+            Relation::FastForward => {
+                Self::set_card_placement(tx, &op.entity_id, &remote, op.created_at)?;
+                Self::set_last_op(tx, "board_cards", &op.entity_id, &op.op_id)?;
+                Ok(false)
+            }
+            Relation::WeAreAhead | Relation::UnknownEntity => Ok(false),
+            Relation::Concurrent => {
+                let (col, key): (String, String) = tx.query_row(
+                    "SELECT column_id, sort_key FROM board_cards WHERE id = ?1",
+                    params![op.entity_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap_or_default();
+                let local = serde_json::json!({ "column_id": col, "sort_key": key });
+                let base = Self::base_placement(tx, op)?;
+                if local == remote {
+                    Self::set_last_op(tx, "board_cards", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if local == base {
+                    Self::set_card_placement(tx, &op.entity_id, &remote, op.created_at)?;
+                    Self::set_last_op(tx, "board_cards", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if remote == base {
+                    Ok(false)
+                } else {
+                    let local_op: String = tx.query_row(
+                        "SELECT COALESCE(last_op_id, '') FROM board_cards WHERE id = ?1",
+                        params![op.entity_id], |r| r.get(0)).unwrap_or_default();
+                    let mut local_payload = serde_json::json!({ "field": "placement" });
+                    local_payload["column_id"] = local["column_id"].clone();
+                    local_payload["sort_key"] = local["sort_key"].clone();
+                    Self::record_conflict(tx, op, Some("placement"), &local_payload, &local_op)?;
+                    Ok(true)
                 }
             }
         }
@@ -617,11 +894,21 @@ impl Db {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?,
                     r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?)));
-        let (entity_type, entity_id, _field, local_payload, remote_payload, _local_op, remote_op_id)
+        let (entity_type, entity_id, field, local_payload, remote_payload, _local_op, remote_op_id)
             = row.map_err(|_| crate::DbError::NotFound(format!("conflict {conflict_id}")))?;
-        let winning: serde_json::Value = serde_json::from_str(
+        let mut winning: serde_json::Value = serde_json::from_str(
             if keep_remote { &remote_payload } else { &local_payload })
             .unwrap_or(serde_json::json!({}));
+        // Edit-vs-delete conflicts carry no field and the delete op's
+        // payload is empty: "keep remote" must mean the deletion wins.
+        if field.is_none() && keep_remote {
+            let remote_kind: Option<String> = tx.query_row(
+                "SELECT kind FROM sync_ops WHERE op_id = ?1",
+                params![remote_op_id], |r| r.get(0)).ok();
+            if remote_kind.as_deref() == Some("delete") {
+                winning = serde_json::json!({ "state": "deleted" });
+            }
+        }
         let now = now_ms();
         let mut kind = "update".to_string();
         // Apply the winning version.
@@ -646,15 +933,54 @@ impl Db {
                 }
             }
             "task" => {
-                if let Some(status) = winning.get("status").and_then(|v| v.as_str()) {
-                    tx.execute("UPDATE tasks SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                               params![status, now, entity_id])?;
+                if winning.get("state").and_then(|v| v.as_str()) == Some("deleted") {
+                    tx.execute("UPDATE tasks SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                               params![now, entity_id])?;
+                    tx.execute("UPDATE board_cards SET deleted_at = ?1, updated_at = ?1 WHERE task_id = ?2",
+                               params![now, entity_id])?;
+                    tx.execute("DELETE FROM search_index WHERE entity_type = 'task' AND entity_id = ?1",
+                               params![entity_id])?;
+                    kind = "delete".to_string();
+                } else if winning.get("state").and_then(|v| v.as_str()) == Some("exists") {
+                    // Keeping local against a remote delete: nothing to change.
+                } else {
+                    let pseudo = OpRecord {
+                        op_id: remote_op_id.clone(), device_id: device.clone(), device_seq: 0,
+                        entity_type: entity_type.clone(), entity_id: entity_id.clone(),
+                        kind: "update".into(), parents: vec![], hlc_physical: now, hlc_logical: 0,
+                        payload_json: winning.to_string(), created_at: now,
+                    };
+                    Self::apply_task_field(&tx, &pseudo, &winning)?;
+                }
+            }
+            "board_column" => {
+                if winning.get("state").and_then(|v| v.as_str()) == Some("deleted") {
+                    tx.execute("UPDATE board_columns SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                               params![now, entity_id])?;
+                    kind = "delete".to_string();
+                } else if winning.get("state").and_then(|v| v.as_str()) != Some("exists") {
+                    Self::set_board_column_field(&tx, &entity_id, &winning, now)?;
+                }
+            }
+            "board_card" => {
+                if winning.get("state").and_then(|v| v.as_str()) == Some("deleted") {
+                    tx.execute("UPDATE board_cards SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                               params![now, entity_id])?;
+                    kind = "delete".to_string();
+                } else if winning.get("state").and_then(|v| v.as_str()) != Some("exists") {
+                    Self::set_card_placement(&tx, &entity_id, &winning, now)?;
                 }
             }
             _ => {}
         }
         // Merge op: parents = [current local last op, the remote op].
-        let table = match entity_type.as_str() { "page" => "pages", "task" => "tasks", _ => "pages" };
+        let table = match entity_type.as_str() {
+            "page" => "pages",
+            "task" => "tasks",
+            "board_column" => "board_columns",
+            "board_card" => "board_cards",
+            _ => "pages",
+        };
         let local_last = Self::last_op_of(&tx, table, &entity_id);
         let mut parents: Vec<String> = local_last.into_iter().collect();
         if !parents.contains(&remote_op_id) {
@@ -770,6 +1096,128 @@ mod tests {
             assert_eq!(db.list_pages(&ws).unwrap()[0].2, "A renamed it");
             assert_eq!(db.get_page_blocks(&page).unwrap().len(), 1);
         }
+    }
+
+    fn setup_shared_task() -> (Db, Db, String, String) {
+        let (a, b) = pair();
+        let ws = a.create_workspace("Personal").unwrap();
+        let task = a.create_task(&ws, "Shared task").unwrap();
+        sync_both(&a, &b);
+        (a, b, ws, task)
+    }
+
+    #[test]
+    fn task_details_sync_all_fields() {
+        let (a, b, ws, task) = setup_shared_task();
+        a.update_task_details(&task, "Renamed", "Field notes", "high",
+                              Some("2026-12-03"), Some("2026-12-05")).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 0);
+        let bt = &b.list_tasks(&ws).unwrap()[0];
+        assert_eq!(bt.title, "Renamed");
+        assert_eq!(bt.description, "Field notes");
+        assert_eq!(bt.priority, "high");
+        assert_eq!(bt.start_date.as_deref(), Some("2026-12-03"));
+        assert_eq!(bt.due_date.as_deref(), Some("2026-12-05"));
+        // Clearing a date and completing also travel.
+        a.set_task_due_date(&task, None).unwrap();
+        a.set_task_status(&task, "done").unwrap();
+        sync_both(&a, &b);
+        let bt = &b.list_tasks(&ws).unwrap()[0];
+        assert_eq!(bt.due_date, None);
+        assert_eq!(bt.status, "done");
+    }
+
+    #[test]
+    fn task_delete_syncs() {
+        let (a, b, ws, task) = setup_shared_task();
+        a.delete_task(&task).unwrap();
+        sync_both(&a, &b);
+        assert!(b.list_tasks(&ws).unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_task_different_fields_merge() {
+        let (a, b, ws, task) = setup_shared_task();
+        a.update_task_details(&task, "Renamed by A", "", "none", None, None).unwrap();
+        b.set_task_status(&task, "done").unwrap();
+        let (ra, rb) = sync_both(&a, &b);
+        assert_eq!(ra.conflicts + rb.conflicts, 0);
+        for db in [&a, &b] {
+            let t = &db.list_tasks(&ws).unwrap()[0];
+            assert_eq!(t.title, "Renamed by A");
+            assert_eq!(t.status, "done");
+        }
+    }
+
+    #[test]
+    fn concurrent_task_same_field_conflicts_and_resolves() {
+        let (a, b, ws, task) = setup_shared_task();
+        a.update_task_details(&task, "Title A", "", "none", None, None).unwrap();
+        b.update_task_details(&task, "Title B", "", "none", None, None).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 1);
+        assert_eq!(b.list_tasks(&ws).unwrap()[0].title, "Title B");
+        let conflicts = b.list_conflicts().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        b.resolve_conflict(&conflicts[0].id, true).unwrap();
+        assert_eq!(b.list_tasks(&ws).unwrap()[0].title, "Title A");
+        let (ra2, _rb2) = sync_both(&a, &b);
+        assert_eq!(ra2.conflicts, 0);
+        assert_eq!(a.list_tasks(&ws).unwrap()[0].title, "Title A");
+    }
+
+    #[test]
+    fn board_structure_and_cards_sync() {
+        let (a, b) = pair();
+        let ws = a.create_workspace("Personal").unwrap();
+        sync_both(&a, &b);
+        let board = a.get_or_create_board(&ws).unwrap();
+        sync_both(&a, &b);
+        let a_cols = a.list_board_columns(&board).unwrap();
+        assert_eq!(b.list_board_columns(&board).unwrap().len(), a_cols.len());
+
+        let task = a.add_card(&board, &a_cols[0].id, &ws, "Card one").unwrap();
+        a.rename_board_column(&a_cols[1].id, "Doing").unwrap();
+        let qa = a.add_board_column(&board, "QA").unwrap();
+        let card_id = a.list_board_cards(&board).unwrap()[0].card_id.clone();
+        a.move_card(&card_id, &a_cols[1].id, 0).unwrap();
+        a.move_board_column(&qa, -1).unwrap();
+        a.delete_board_column(&a_cols[4].id).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 0);
+
+        let ac = a.list_board_columns(&board).unwrap();
+        let bc = b.list_board_columns(&board).unwrap();
+        let names = |cols: &[crate::BoardColumn]| cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&bc), names(&ac));
+        assert!(names(&bc).contains(&"Doing".to_string()));
+        assert!(!names(&bc).contains(&"Done".to_string()));
+        let b_cards = b.list_board_cards(&board).unwrap();
+        assert_eq!(b_cards.len(), 1);
+        assert_eq!(b_cards[0].task_id, task);
+        assert_eq!(b_cards[0].column_id, a_cols[1].id);
+    }
+
+    #[test]
+    fn board_column_rename_conflict_and_resolve() {
+        let (a, b) = pair();
+        let ws = a.create_workspace("Personal").unwrap();
+        sync_both(&a, &b);
+        let board = a.get_or_create_board(&ws).unwrap();
+        sync_both(&a, &b);
+        let col = a.list_board_columns(&board).unwrap()[0].id.clone();
+        a.rename_board_column(&col, "Alpha").unwrap();
+        b.rename_board_column(&col, "Beta").unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 1);
+        assert_eq!(b.list_board_columns(&board).unwrap()[0].name, "Beta");
+        let conflicts = b.list_conflicts().unwrap();
+        b.resolve_conflict(&conflicts[0].id, true).unwrap();
+        assert_eq!(b.list_board_columns(&board).unwrap()[0].name, "Alpha");
+        let (ra2, _rb2) = sync_both(&a, &b);
+        assert_eq!(ra2.conflicts, 0);
+        assert_eq!(a.list_board_columns(&board).unwrap()[0].name, "Alpha");
     }
 
     #[test]

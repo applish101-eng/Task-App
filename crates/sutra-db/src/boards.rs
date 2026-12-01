@@ -64,7 +64,8 @@ impl Db {
             params![board_id, workspace_id, now],
         )?;
         let payload = serde_json::json!({ "workspace_id": workspace_id, "name": "Board" }).to_string();
-        Self::write_op(&tx, &device, "board", &board_id, "create", &payload, &[])?;
+        let op_id = Self::write_op(&tx, &device, "board", &board_id, "create", &payload, &[])?;
+        tx.execute("UPDATE boards SET last_op_id = ?1 WHERE id = ?2", params![op_id, board_id])?;
         for (i, name) in DEFAULT_COLUMNS.iter().enumerate() {
             let col_id = new_uuid(&tx)?;
             tx.execute(
@@ -76,7 +77,11 @@ impl Db {
                 "board_id": board_id, "name": name, "sort_key": sort_key(i),
             })
             .to_string();
-            Self::write_op(&tx, &device, "board_column", &col_id, "create", &payload, &[])?;
+            let op_id = Self::write_op(&tx, &device, "board_column", &col_id, "create", &payload, &[])?;
+            tx.execute(
+                "UPDATE board_columns SET last_op_id = ?1 WHERE id = ?2",
+                params![op_id, col_id],
+            )?;
         }
         tx.commit()?;
         Ok(board_id)
@@ -149,7 +154,8 @@ impl Db {
             "board_id": board_id, "name": name, "sort_key": sort_key(count as usize),
         })
         .to_string();
-        Self::write_op(&tx, &device, "board_column", &id, "create", &payload, &[])?;
+        let op_id = Self::write_op(&tx, &device, "board_column", &id, "create", &payload, &[])?;
+        tx.execute("UPDATE board_columns SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
         tx.commit()?;
         Ok(id)
     }
@@ -168,7 +174,15 @@ impl Db {
             return Err(DbError::NotFound(format!("board column {column_id}")));
         }
         let payload = serde_json::json!({ "field": "name", "name": name }).to_string();
-        Self::write_op(&tx, &device, "board_column", column_id, "update", &payload, &[])?;
+        let parent = Self::last_op_of(&tx, "board_columns", column_id);
+        let op_id = Self::write_op(
+            &tx, &device, "board_column", column_id, "update", &payload,
+            &parent.into_iter().collect::<Vec<_>>(),
+        )?;
+        tx.execute(
+            "UPDATE board_columns SET last_op_id = ?1 WHERE id = ?2",
+            params![op_id, column_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -191,7 +205,8 @@ impl Db {
             "workspace_id": workspace_id, "title": title, "status": "todo",
         })
         .to_string();
-        Self::write_op(&tx, &device, "task", &task_id, "create", &payload, &[])?;
+        let task_op = Self::write_op(&tx, &device, "task", &task_id, "create", &payload, &[])?;
+        tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![task_op, task_id])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('task', ?1, ?2, '')",
@@ -215,7 +230,11 @@ impl Db {
             "sort_key": sort_key(count as usize),
         })
         .to_string();
-        Self::write_op(&tx, &device, "board_card", &card_id, "create", &payload, &[])?;
+        let card_op = Self::write_op(&tx, &device, "board_card", &card_id, "create", &payload, &[])?;
+        tx.execute(
+            "UPDATE board_cards SET last_op_id = ?1 WHERE id = ?2",
+            params![card_op, card_id],
+        )?;
         tx.commit()?;
         Ok(task_id)
     }
@@ -252,7 +271,22 @@ impl Db {
             .collect();
         let idx = target_index.min(target.len());
         target.insert(idx, card_id.to_string());
+        // Old placement of every affected card, so sync ops are written
+        // exactly for the cards whose placement changed — a peer applying
+        // those ops reconstructs this arrangement precisely.
+        let old_placement = |tx: &rusqlite::Connection, id: &str| -> Result<(String, String)> {
+            Ok(tx.query_row(
+                "SELECT column_id, sort_key FROM board_cards WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        };
+        let mut changed: Vec<(String, String, String)> = Vec::new(); // (id, column_id, sort_key)
         for (i, id) in target.iter().enumerate() {
+            let new_key = sort_key(i);
+            if old_placement(&tx, id)? != (target_column_id.to_string(), new_key.clone()) {
+                changed.push((id.clone(), target_column_id.to_string(), new_key));
+            }
             tx.execute(
                 "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3 WHERE id = ?4",
                 params![target_column_id, sort_key(i), now, id],
@@ -261,17 +295,31 @@ impl Db {
         if source_column_id != target_column_id {
             let source = column_cards(&tx, &source_column_id)?;
             for (i, id) in source.iter().enumerate() {
+                let new_key = sort_key(i);
+                if old_placement(&tx, id)? != (source_column_id.clone(), new_key.clone()) {
+                    changed.push((id.clone(), source_column_id.clone(), new_key));
+                }
                 tx.execute(
                     "UPDATE board_cards SET sort_key = ?1, updated_at = ?2 WHERE id = ?3",
                     params![sort_key(i), now, id],
                 )?;
             }
         }
-        let payload = serde_json::json!({
-            "field": "column_id", "column_id": target_column_id, "sort_key": sort_key(idx),
-        })
-        .to_string();
-        Self::write_op(&tx, &device, "board_card", card_id, "update", &payload, &[])?;
+        for (id, column_id, key) in &changed {
+            let payload = serde_json::json!({
+                "field": "placement", "column_id": column_id, "sort_key": key,
+            })
+            .to_string();
+            let parent = Self::last_op_of(&tx, "board_cards", id);
+            let op_id = Self::write_op(
+                &tx, &device, "board_card", id, "update", &payload,
+                &parent.into_iter().collect::<Vec<_>>(),
+            )?;
+            tx.execute(
+                "UPDATE board_cards SET last_op_id = ?1 WHERE id = ?2",
+                params![op_id, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -314,12 +362,42 @@ impl Db {
                 .collect::<std::result::Result<_, _>>()?;
             drop(stmt);
             for (i, card_id) in ids.iter().enumerate() {
+                let key = sort_key(count as usize + i);
                 tx.execute(
                     "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![target, sort_key(count as usize + i), now, card_id],
+                    params![target, key, now, card_id],
+                )?;
+                // The move is part of the sync stream, so a peer moves
+                // the same cards before it applies the column delete.
+                let payload = serde_json::json!({
+                    "field": "placement", "column_id": target, "sort_key": key,
+                })
+                .to_string();
+                let parent = Self::last_op_of(&tx, "board_cards", card_id);
+                let op_id = Self::write_op(
+                    &tx, &device, "board_card", card_id, "update", &payload,
+                    &parent.into_iter().collect::<Vec<_>>(),
+                )?;
+                tx.execute(
+                    "UPDATE board_cards SET last_op_id = ?1 WHERE id = ?2",
+                    params![op_id, card_id],
                 )?;
             }
         } else {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL",
+            )?;
+            let ids: Vec<String> = stmt
+                .query_map(params![column_id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            drop(stmt);
+            for card_id in &ids {
+                let parent = Self::last_op_of(&tx, "board_cards", card_id);
+                Self::write_op(
+                    &tx, &device, "board_card", card_id, "delete", "{}",
+                    &parent.into_iter().collect::<Vec<_>>(),
+                )?;
+            }
             tx.execute(
                 "UPDATE board_cards SET deleted_at = ?1, updated_at = ?1
                  WHERE column_id = ?2 AND deleted_at IS NULL",
@@ -330,7 +408,11 @@ impl Db {
             "UPDATE board_columns SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
             params![now, column_id],
         )?;
-        Self::write_op(&tx, &device, "board_column", column_id, "delete", "{}", &[])?;
+        let parent = Self::last_op_of(&tx, "board_columns", column_id);
+        Self::write_op(
+            &tx, &device, "board_column", column_id, "delete", "{}",
+            &parent.into_iter().collect::<Vec<_>>(),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -372,8 +454,20 @@ impl Db {
             "UPDATE board_columns SET sort_key = ?1, updated_at = ?2 WHERE id = ?3",
             params![a_key, now, b_id],
         )?;
-        let payload = serde_json::json!({ "field": "sort_key", "sort_key": b_key }).to_string();
-        Self::write_op(&tx, &device, "board_column", column_id, "update", &payload, &[])?;
+        // Both columns' new keys go into the stream; a peer applying
+        // only one side would be left with a duplicate sort key.
+        for (id, key) in [(&a_id, &b_key), (&b_id, &a_key)] {
+            let payload = serde_json::json!({ "field": "sort_key", "sort_key": key }).to_string();
+            let parent = Self::last_op_of(&tx, "board_columns", id);
+            let op_id = Self::write_op(
+                &tx, &device, "board_column", id, "update", &payload,
+                &parent.into_iter().collect::<Vec<_>>(),
+            )?;
+            tx.execute(
+                "UPDATE board_columns SET last_op_id = ?1 WHERE id = ?2",
+                params![op_id, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -398,9 +492,23 @@ impl Db {
             params![board_id, task_id],
             |r| r.get::<_, String>(0),
         ) {
+            let key = sort_key(count as usize);
             tx.execute(
                 "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3 WHERE id = ?4",
-                params![column_id, sort_key(count as usize), now, existing],
+                params![column_id, key, now, existing],
+            )?;
+            let payload = serde_json::json!({
+                "field": "placement", "column_id": column_id, "sort_key": key,
+            })
+            .to_string();
+            let parent = Self::last_op_of(&tx, "board_cards", &existing);
+            let op_id = Self::write_op(
+                &tx, &device, "board_card", &existing, "update", &payload,
+                &parent.into_iter().collect::<Vec<_>>(),
+            )?;
+            tx.execute(
+                "UPDATE board_cards SET last_op_id = ?1 WHERE id = ?2",
+                params![op_id, existing],
             )?;
             tx.commit()?;
             return Ok(existing);
@@ -416,7 +524,11 @@ impl Db {
             "sort_key": sort_key(count as usize),
         })
         .to_string();
-        Self::write_op(&tx, &device, "board_card", &card_id, "create", &payload, &[])?;
+        let card_op = Self::write_op(&tx, &device, "board_card", &card_id, "create", &payload, &[])?;
+        tx.execute(
+            "UPDATE board_cards SET last_op_id = ?1 WHERE id = ?2",
+            params![card_op, card_id],
+        )?;
         tx.commit()?;
         Ok(card_id)
     }

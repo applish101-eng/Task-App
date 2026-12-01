@@ -20,6 +20,7 @@ pub use sync::{ApplyReport, ConflictOut, OpRecord, PeerOut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
+pub const MIGRATION_0002: &str = include_str!("../migrations/0002_board_last_op.sql");
 
 #[derive(Debug)]
 pub enum DbError {
@@ -189,6 +190,15 @@ impl Db {
             tx.execute_batch(MIGRATION_0001)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                params![now_ms()],
+            )?;
+            tx.commit()?;
+        }
+        if applied < 2 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_0002)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
                 params![now_ms()],
             )?;
             tx.commit()?;
@@ -578,7 +588,8 @@ impl Db {
         let payload = serde_json::json!({
             "workspace_id": workspace_id, "title": title, "status": "todo",
         }).to_string();
-        Self::write_op(&tx, &device, "task", &id, "create", &payload, &[])?;
+        let op_id = Self::write_op(&tx, &device, "task", &id, "create", &payload, &[])?;
+        tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('task', ?1, ?2, '')",
@@ -683,7 +694,8 @@ impl Db {
         let payload = serde_json::json!({
             "workspace_id": workspace_id, "title": title, "start_date": start_date,
         }).to_string();
-        Self::write_op(&tx, &device, "event", &id, "create", &payload, &[])?;
+        let op_id = Self::write_op(&tx, &device, "event", &id, "create", &payload, &[])?;
+        tx.execute("UPDATE events SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
         tx.execute(
             "INSERT INTO search_index (entity_type, entity_id, title, body)
              VALUES ('event', ?1, ?2, '')",
@@ -787,9 +799,9 @@ mod tests {
     #[test]
     fn migration_is_idempotent_and_versioned() {
         let db = fresh();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), 2);
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), 2);
         assert!(db.integrity_check().unwrap());
     }
 

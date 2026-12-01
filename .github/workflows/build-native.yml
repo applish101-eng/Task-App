@@ -1,0 +1,51 @@
+name: Build Sutra Native (Windows + macOS)
+
+# Builds the current pure-Rust native app (crates/sutra-native):
+# - Windows: Sutra-Windows-Native.exe
+# - macOS (Apple Silicon): Sutra.app + Sutra-macOS.dmg (unsigned)
+# Download from the completed run: Actions tab -> this workflow ->
+# latest run -> Artifacts. Artifacts are kept 90 days.
+#
+# NOTE: the older build.yml targets the retired Tauri app and should
+# be removed once this workflow is confirmed working.
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows .exe (native)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: cargo build --release -p sutra-native
+      - name: Rename artifact
+        shell: pwsh
+        run: Copy-Item target/release/sutra-native.exe Sutra-Windows-Native.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sutra-Windows-Native
+          path: Sutra-Windows-Native.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS .app (native, Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: cargo build --release -p sutra-native
+      - name: Package .app + .dmg
+        run: sh scripts/package-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sutra-macOS
+          path: |
+            target/release/Sutra-macOS.dmg
+            target/release/Sutra.app
+          if-no-files-found: error
