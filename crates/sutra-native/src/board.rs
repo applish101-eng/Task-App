@@ -253,6 +253,9 @@ impl SutraApp {
 
         ui.add_space(16.0);
         // ---- header ----
+        // At narrow widths the counts subtitle is dropped so the search
+        // field keeps a usable width (the header stays on one row).
+        let narrow = ui.available_width() < 640.0;
         let mut create_new = false;
         ui.horizontal(|ui| {
             egui::Frame::none()
@@ -266,15 +269,17 @@ impl SutraApp {
                 });
             ui.vertical(|ui| {
                 ui.label(RichText::new("Board").size(22.0).strong().color(pal.text));
-                ui.label(
-                    RichText::new(format!(
-                        "{} cards · {} columns",
-                        self.board_cards.len(),
-                        self.board_columns.len()
-                    ))
-                    .size(12.0)
-                    .color(pal.muted),
-                );
+                if !narrow {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} cards · {} columns",
+                            self.board_cards.len(),
+                            self.board_columns.len()
+                        ))
+                        .size(12.0)
+                        .color(pal.muted),
+                    );
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if components::primary_button(ui, "+ New card").clicked() {
@@ -311,7 +316,11 @@ impl SutraApp {
         ui.add_space(10.0);
 
         // ---- view selector + column tools ----
+        // The new-column input stays collapsed behind its button (it
+        // squeezed the header at narrow widths); clicking "Add column"
+        // expands it in place, Enter/Add commits, Cancel/Esc closes it.
         let mut add_column = false;
+        let mut cancel_add_column = false;
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(300.0, 28.0),
@@ -332,20 +341,39 @@ impl SutraApp {
             );
             if self.board_mode == 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if components::secondary_button(ui, &pal, "Add column").clicked() {
-                        add_column = true;
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.new_column_text)
-                            .hint_text("New column name")
-                            .desired_width(150.0),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        add_column = true;
+                    if self.adding_column {
+                        if components::secondary_button(ui, &pal, "Cancel").clicked() {
+                            cancel_add_column = true;
+                        }
+                        if components::secondary_button(ui, &pal, "Add").clicked() {
+                            add_column = true;
+                        }
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.new_column_text)
+                                .hint_text("Column name")
+                                .desired_width(170.0),
+                        );
+                        if self.adding_column_focus {
+                            resp.request_focus();
+                            self.adding_column_focus = false;
+                        }
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            add_column = true;
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel_add_column = true;
+                        }
+                    } else if components::secondary_button(ui, &pal, "Add column").clicked() {
+                        self.adding_column = true;
+                        self.adding_column_focus = true;
                     }
                 });
             }
         });
+        if cancel_add_column {
+            self.adding_column = false;
+            self.new_column_text.clear();
+        }
         if add_column {
             let name = self.new_column_text.trim().to_string();
             if !name.is_empty() {
@@ -355,6 +383,7 @@ impl SutraApp {
                 self.new_column_text.clear();
                 self.reload_board();
             }
+            self.adding_column = false;
         }
         ui.add_space(12.0);
 

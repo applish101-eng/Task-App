@@ -84,6 +84,8 @@ pub struct SutraApp {
     pub new_column_text: String,
     pub renaming_column: Option<(String, String)>,
     pub board_mode: u8, // 0 = Board, 1 = Schedule, 2 = List
+    pub adding_column: bool,
+    pub adding_column_focus: bool,
     pub board_search: String,
     pub board_priority_filter: Option<String>,
     pub collapsed_columns: std::collections::HashSet<String>,
@@ -194,6 +196,8 @@ impl SutraApp {
             new_column_text: String::new(),
             renaming_column: None,
             board_mode: 0,
+            adding_column: false,
+            adding_column_focus: false,
             board_search: String::new(),
             board_priority_filter: None,
             collapsed_columns: std::collections::HashSet::new(),
