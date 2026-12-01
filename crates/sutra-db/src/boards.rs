@@ -28,12 +28,14 @@ pub struct BoardCard {
     pub title: String,
     pub description: String,
     pub priority: String,
+    pub start_date: Option<String>,
     pub due_date: Option<String>,
+    pub status: String,
     pub sort_key: String,
 }
 
 /// The columns every new board starts with: a small, ordered workflow.
-const DEFAULT_COLUMNS: [&str; 4] = ["Backlog", "To Do", "In Progress", "Done"];
+const DEFAULT_COLUMNS: [&str; 5] = ["Backlog", "To Do", "In Progress", "In Review", "Done"];
 
 fn sort_key(index: usize) -> String {
     format!("{:04}", (index + 1) * 10)
@@ -101,7 +103,7 @@ impl Db {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT c.id, c.task_id, c.column_id, t.title, t.description, t.priority,
-                    t.due_date, c.sort_key
+                    t.start_date, t.due_date, t.status, c.sort_key
              FROM board_cards c JOIN tasks t ON t.id = c.task_id
              WHERE c.board_id = ?1 AND c.deleted_at IS NULL AND t.deleted_at IS NULL
              ORDER BY c.column_id, c.sort_key, c.created_at",
@@ -114,8 +116,10 @@ impl Db {
                 title: r.get(3)?,
                 description: r.get(4)?,
                 priority: r.get(5)?,
-                due_date: r.get(6)?,
-                sort_key: r.get(7)?,
+                start_date: r.get(6)?,
+                due_date: r.get(7)?,
+                status: r.get(8)?,
+                sort_key: r.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -272,6 +276,151 @@ impl Db {
         Ok(())
     }
 
+    /// Delete a column. Its cards are moved to the first remaining
+    /// column (never deleted); if no column remains, the cards are
+    /// tombstoned with it. The column itself is tombstoned.
+    pub fn delete_board_column(&self, column_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let board_id: String = tx.query_row(
+            "SELECT board_id FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
+            params![column_id],
+            |r| r.get(0),
+        )?;
+        let target: Option<String> = tx
+            .query_row(
+                "SELECT id FROM board_columns
+                 WHERE board_id = ?1 AND id != ?2 AND deleted_at IS NULL
+                 ORDER BY sort_key, created_at LIMIT 1",
+                params![board_id, column_id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+        if let Some(target) = &target {
+            // Append the orphaned cards at the end of the target column.
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL",
+                params![target],
+                |r| r.get(0),
+            )?;
+            let mut stmt = tx.prepare(
+                "SELECT id FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL
+                 ORDER BY sort_key, created_at",
+            )?;
+            let ids: Vec<String> = stmt
+                .query_map(params![column_id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            drop(stmt);
+            for (i, card_id) in ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![target, sort_key(count as usize + i), now, card_id],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE board_cards SET deleted_at = ?1, updated_at = ?1
+                 WHERE column_id = ?2 AND deleted_at IS NULL",
+                params![now, column_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE board_columns SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![now, column_id],
+        )?;
+        Self::write_op(&tx, &device, "board_column", column_id, "delete", "{}", &[])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Swap a column with its neighbour (-1 = left, +1 = right).
+    pub fn move_board_column(&self, column_id: &str, dir: i32) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let board_id: String = tx.query_row(
+            "SELECT board_id FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
+            params![column_id],
+            |r| r.get(0),
+        )?;
+        let mut stmt = tx.prepare(
+            "SELECT id, sort_key FROM board_columns
+             WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY sort_key, created_at",
+        )?;
+        let cols: Vec<(String, String)> = stmt
+            .query_map(params![board_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        let pos = cols.iter().position(|(id, _)| id == column_id);
+        let Some(pos) = pos else {
+            return Err(DbError::NotFound(format!("board column {column_id}")));
+        };
+        let swap = pos as i32 + dir;
+        if swap < 0 || swap as usize >= cols.len() {
+            return Ok(()); // Already at the edge: no-op.
+        }
+        let (a_id, a_key) = cols[pos].clone();
+        let (b_id, b_key) = cols[swap as usize].clone();
+        tx.execute(
+            "UPDATE board_columns SET sort_key = ?1, updated_at = ?2 WHERE id = ?3",
+            params![b_key, now, a_id],
+        )?;
+        tx.execute(
+            "UPDATE board_columns SET sort_key = ?1, updated_at = ?2 WHERE id = ?3",
+            params![a_key, now, b_id],
+        )?;
+        let payload = serde_json::json!({ "field": "sort_key", "sort_key": b_key }).to_string();
+        Self::write_op(&tx, &device, "board_column", column_id, "update", &payload, &[])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Place an existing task on the board (used when a task edited from
+    /// the calendar/schedule gets a board column). If the task already
+    /// has a live placement it is moved to the end of the target column.
+    pub fn place_task_on_board(&self, board_id: &str, task_id: &str, column_id: &str) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM board_cards
+             WHERE board_id = ?1 AND column_id = ?2 AND deleted_at IS NULL",
+            params![board_id, column_id],
+            |r| r.get(0),
+        )?;
+        if let Ok(existing) = tx.query_row(
+            "SELECT id FROM board_cards
+             WHERE board_id = ?1 AND task_id = ?2 AND deleted_at IS NULL",
+            params![board_id, task_id],
+            |r| r.get::<_, String>(0),
+        ) {
+            tx.execute(
+                "UPDATE board_cards SET column_id = ?1, sort_key = ?2, updated_at = ?3 WHERE id = ?4",
+                params![column_id, sort_key(count as usize), now, existing],
+            )?;
+            tx.commit()?;
+            return Ok(existing);
+        }
+        let card_id = new_uuid(&tx)?;
+        tx.execute(
+            "INSERT INTO board_cards (id, board_id, column_id, task_id, sort_key, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![card_id, board_id, column_id, task_id, sort_key(count as usize), now],
+        )?;
+        let payload = serde_json::json!({
+            "board_id": board_id, "column_id": column_id, "task_id": task_id,
+            "sort_key": sort_key(count as usize),
+        })
+        .to_string();
+        Self::write_op(&tx, &device, "board_card", &card_id, "create", &payload, &[])?;
+        tx.commit()?;
+        Ok(card_id)
+    }
+
     /// Edit a task's content fields (used by the card detail editor and
     /// valid for any task). Writes one field-level op per changed field,
     /// in a single transaction, and refreshes the search index.
@@ -281,24 +430,30 @@ impl Db {
         title: &str,
         description: &str,
         priority: &str,
+        start_date: Option<&str>,
         due_date: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let device = self.device_id_inner(&conn)?;
         let tx = conn.transaction()?;
-        let (old_title, old_desc, old_priority, old_due): (String, String, String, Option<String>) =
-            tx.query_row(
-                "SELECT title, description, priority, due_date FROM tasks
-                 WHERE id = ?1 AND deleted_at IS NULL",
-                params![task_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
+        let (old_title, old_desc, old_priority, old_start, old_due): (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ) = tx.query_row(
+            "SELECT title, description, priority, start_date, due_date FROM tasks
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
         let now = now_ms();
         tx.execute(
-            "UPDATE tasks SET title = ?1, description = ?2, priority = ?3, due_date = ?4,
-                    updated_at = ?5, version = version + 1
-             WHERE id = ?6",
-            params![title, description, priority, due_date, now, task_id],
+            "UPDATE tasks SET title = ?1, description = ?2, priority = ?3, start_date = ?4,
+                    due_date = ?5, updated_at = ?6, version = version + 1
+             WHERE id = ?7",
+            params![title, description, priority, start_date, due_date, now, task_id],
         )?;
         let mut parent = Self::last_op_of(&tx, "tasks", task_id);
         let mut field_op = |tx: &rusqlite::Connection,
@@ -325,6 +480,9 @@ impl Db {
         }
         if priority != old_priority {
             field_op(&tx, &mut parent, serde_json::json!({ "field": "priority", "priority": priority }))?;
+        }
+        if start_date != old_start.as_deref() {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "start_date", "start_date": start_date }))?;
         }
         if due_date != old_due.as_deref() {
             field_op(&tx, &mut parent, serde_json::json!({ "field": "due_date", "due_date": due_date }))?;
@@ -401,7 +559,7 @@ mod tests {
         assert_eq!(board, again);
         let cols = db.list_board_columns(&board).unwrap();
         let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Backlog", "To Do", "In Progress", "Done"]);
+        assert_eq!(names, ["Backlog", "To Do", "In Progress", "In Review", "Done"]);
     }
 
     #[test]
@@ -413,7 +571,7 @@ mod tests {
         db.add_card(&board, &cols[1].id, &ws, "Second card").unwrap();
 
         // Notes + fields round-trip through the task.
-        db.update_task_details(&task, "Write launch notes", "Draft the announcement.", "high", Some("2026-12-01"))
+        db.update_task_details(&task, "Write launch notes", "Draft the announcement.", "high", None, Some("2026-12-01"))
             .unwrap();
         let cards = db.list_board_cards(&board).unwrap();
         assert_eq!(cards.len(), 2);
@@ -426,13 +584,46 @@ mod tests {
         assert!(tasks.iter().any(|t| t.id == task && t.description == "Draft the announcement."));
 
         // Move to Done (index 0), then delete: gone from board and tasks.
-        db.move_card(&first.card_id, &cols[3].id, 0).unwrap();
+        db.move_card(&first.card_id, &cols[4].id, 0).unwrap();
         let cards = db.list_board_cards(&board).unwrap();
         let moved = cards.iter().find(|c| c.task_id == task).unwrap();
-        assert_eq!(moved.column_id, cols[3].id);
+        assert_eq!(moved.column_id, cols[4].id);
         db.delete_task(&task).unwrap();
         assert_eq!(db.list_board_cards(&board).unwrap().len(), 1);
         assert!(db.list_tasks(&ws).unwrap().iter().all(|t| t.id != task));
+    }
+
+    #[test]
+    fn column_delete_reorder_and_place() {
+        let (db, ws) = setup();
+        let board = db.get_or_create_board(&ws).unwrap();
+        let cols = db.list_board_columns(&board).unwrap();
+        let task = db.add_card(&board, &cols[1].id, &ws, "Orphan-to-be").unwrap();
+
+        // Reorder: swap "To Do" right → order becomes Backlog, In Progress, To Do, ...
+        db.move_board_column(&cols[1].id, 1).unwrap();
+        let names: Vec<String> = db
+            .list_board_columns(&board)
+            .unwrap()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(names[1], "In Progress");
+        assert_eq!(names[2], "To Do");
+
+        // Delete "To Do": its card lands in the first remaining column.
+        db.delete_board_column(&cols[1].id).unwrap();
+        let cards = db.list_board_cards(&board).unwrap();
+        assert_eq!(cards.len(), 1);
+        let first_col = db.list_board_columns(&board).unwrap()[0].clone();
+        assert_eq!(cards[0].column_id, first_col.id);
+
+        // Place a plain task (created outside the board) onto the board.
+        let plain = db.create_task(&ws, "From the calendar").unwrap();
+        db.place_task_on_board(&board, &plain, &first_col.id).unwrap();
+        let cards = db.list_board_cards(&board).unwrap();
+        assert!(cards.iter().any(|c| c.task_id == plain));
+        let _ = task;
     }
 
     #[test]

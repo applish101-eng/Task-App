@@ -79,7 +79,7 @@ pub fn show(
     selected: BsDate,
     annotations: &std::collections::HashMap<(i32, u32, u32), Vec<String>>,
 ) -> Option<BsDate> {
-    let pal = crate::theme::palette(ui.ctx().style().visuals.dark_mode);
+    let pal = crate::theme::palette_for(crate::theme::appearance_of(ui.ctx()));
     let today_bs = ad_to_bs(today_ad()).ok();
     let mut clicked = None;
     let mut go_today = false;
@@ -308,7 +308,7 @@ pub fn compact(
     selected: BsDate,
     marked: &HashSet<(i32, u32, u32)>,
 ) -> Option<BsDate> {
-    let pal = crate::theme::palette(ui.ctx().style().visuals.dark_mode);
+    let pal = crate::theme::palette_for(crate::theme::appearance_of(ui.ctx()));
     let mut clicked = None;
     let today_bs = ad_to_bs(today_ad()).ok();
     ui.horizontal(|ui| {

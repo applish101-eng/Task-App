@@ -94,6 +94,7 @@ pub struct TaskOut {
     pub description: String,
     pub status: String,
     pub priority: String,
+    pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -590,13 +591,13 @@ impl Db {
     pub fn list_tasks(&self, workspace_id: &str) -> Result<Vec<TaskOut>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, title, description, status, priority, due_date, created_at, updated_at FROM tasks
+            "SELECT id, title, description, status, priority, start_date, due_date, created_at, updated_at FROM tasks
              WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY created_at")?;
         let rows = stmt.query_map(params![workspace_id], |r| {
             Ok(TaskOut {
                 id: r.get(0)?, title: r.get(1)?, description: r.get(2)?, status: r.get(3)?,
-                priority: r.get(4)?, due_date: r.get(5)?, created_at: r.get(6)?,
-                updated_at: r.get(7)?,
+                priority: r.get(4)?, start_date: r.get(5)?, due_date: r.get(6)?,
+                created_at: r.get(7)?, updated_at: r.get(8)?,
             })
         })?;
         let mut out = Vec::new();

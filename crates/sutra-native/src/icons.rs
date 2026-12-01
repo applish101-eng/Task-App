@@ -16,7 +16,10 @@ pub enum Icon {
     Star,
     Sun,
     Moon,
+    Glass,
     PanelLeft,
+    ChevronLeft,
+    ChevronRight,
     X,
 }
 
@@ -108,6 +111,13 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 );
             }
         }
+        Icon::Glass => {
+            // A rounded glass tile with a diagonal shine.
+            let r = Rect::from_center_size(c, egui::vec2(12.5 * s, 12.5 * s));
+            p.rect_stroke(r, 2.5, stroke(color));
+            line(p, pt(-3.4, 3.8), pt(2.2, -3.8), color);
+            line(p, pt(0.6, 3.8), pt(4.4, -1.2), color);
+        }
         Icon::Moon => {
             // Filled crescent: outer arc + inner arc as one closed path.
             let mut pts: Vec<Pos2> = Vec::new();
@@ -124,6 +134,14 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 ));
             }
             p.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
+        }
+        Icon::ChevronLeft => {
+            line(p, pt(2.5, -5.0), pt(-2.5, 0.0), color);
+            line(p, pt(-2.5, 0.0), pt(2.5, 5.0), color);
+        }
+        Icon::ChevronRight => {
+            line(p, pt(-2.5, -5.0), pt(2.5, 0.0), color);
+            line(p, pt(2.5, 0.0), pt(-2.5, 5.0), color);
         }
         Icon::PanelLeft => {
             let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));

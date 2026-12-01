@@ -9,6 +9,7 @@ use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, Db, EventOut, PageRow, T
 
 use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
+use crate::theme::{self, Appearance, Palette};
 
 #[derive(PartialEq, Clone, Debug)]
 pub enum TabView {
@@ -57,6 +58,7 @@ pub struct SutraApp {
     pub left_width: f32,
     pub right_width: f32,
     pub dark: bool,
+    pub appearance: Appearance,
     pub layout_dirty: bool,
 
     // Right panel
@@ -81,12 +83,20 @@ pub struct SutraApp {
     pub new_card_text: std::collections::HashMap<String, String>,
     pub new_column_text: String,
     pub renaming_column: Option<(String, String)>,
+    pub board_mode: u8, // 0 = Board, 1 = Schedule, 2 = List
+    pub board_search: String,
+    pub board_priority_filter: Option<String>,
+    pub collapsed_columns: std::collections::HashSet<String>,
+    pub creating_card: Option<String>, // column id preselected in create mode
+    pub schedule_anchor: AdDate,       // any day in the displayed schedule week
     // Card detail editor (open card = task id)
     pub open_card: Option<String>,
     pub card_title_buf: String,
     pub card_notes_buf: String,
     pub card_priority: String,
+    pub card_start_buf: String,
     pub card_due_buf: String,
+    pub card_done: bool,
     pub card_column_id: String,
     pub card_err: Option<String>,
     pub card_delete_armed: bool,
@@ -158,6 +168,13 @@ impl SutraApp {
             left_width: 255.0,
             right_width: 295.0,
             dark: std::env::var("SUTRA_DARK").is_ok_and(|v| v == "1"),
+            appearance: match std::env::var("SUTRA_THEME").as_deref() {
+                Ok("dark") => Appearance::Dark,
+                Ok("glass") => Appearance::Glass,
+                Ok("light") => Appearance::Light,
+                _ if std::env::var("SUTRA_DARK").is_ok_and(|v| v == "1") => Appearance::Dark,
+                _ => Appearance::Light,
+            },
             layout_dirty: false,
             selected_bs,
             right_cal: CalState::current(),
@@ -176,11 +193,19 @@ impl SutraApp {
             new_card_text: std::collections::HashMap::new(),
             new_column_text: String::new(),
             renaming_column: None,
+            board_mode: 0,
+            board_search: String::new(),
+            board_priority_filter: None,
+            collapsed_columns: std::collections::HashSet::new(),
+            creating_card: None,
+            schedule_anchor: today,
             open_card: None,
             card_title_buf: String::new(),
             card_notes_buf: String::new(),
             card_priority: "none".to_string(),
+            card_start_buf: String::new(),
             card_due_buf: String::new(),
+            card_done: false,
             card_column_id: String::new(),
             card_err: None,
             card_delete_armed: false,
@@ -270,6 +295,17 @@ impl SutraApp {
                 self.left_width = v["left_width"].as_f64().unwrap_or(255.0) as f32;
                 self.right_width = v["right_width"].as_f64().unwrap_or(295.0) as f32;
                 self.dark = v["dark"].as_bool().unwrap_or(false);
+                self.appearance = match v["appearance"].as_str() {
+                    Some("dark") => Appearance::Dark,
+                    Some("glass") => Appearance::Glass,
+                    Some("light") => Appearance::Light,
+                    _ if self.dark => Appearance::Dark,
+                    _ => Appearance::Light,
+                };
+                self.dark = self.appearance.is_dark();
+                if let Some(m) = v["board_mode"].as_u64() {
+                    self.board_mode = (m as u8).min(2);
+                }
             }
         }
         if let Ok(Some(json)) = db.get_setting(RECENTS_KEY) {
@@ -312,6 +348,12 @@ impl SutraApp {
             "left_width": self.left_width,
             "right_width": self.right_width,
             "dark": self.dark,
+            "appearance": match self.appearance {
+                Appearance::Light => "light",
+                Appearance::Dark => "dark",
+                Appearance::Glass => "glass",
+            },
+            "board_mode": self.board_mode,
         })
         .to_string();
         let _ = db.set_setting(LAYOUT_KEY, &json);
@@ -397,17 +439,59 @@ impl SutraApp {
         }
     }
 
-    /// Open the card detail editor for a task placed on the board.
+    /// The current palette for the selected appearance.
+    pub fn pal(&self) -> Palette {
+        theme::palette_for(self.appearance)
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+        self.dark = appearance.is_dark();
+        self.layout_dirty = true;
+    }
+
+    /// Open the card detail editor for any task — placed on the board or
+    /// not (calendar and schedule tasks may have no placement yet).
     pub fn open_card_detail(&mut self, task_id: &str) {
+        self.creating_card = None;
         if let Some(card) = self.board_cards.iter().find(|c| c.task_id == task_id) {
             self.card_title_buf = card.title.clone();
             self.card_notes_buf = card.description.clone();
             self.card_priority = card.priority.clone();
+            self.card_start_buf = card.start_date.clone().unwrap_or_default();
             self.card_due_buf = card.due_date.clone().unwrap_or_default();
             self.card_column_id = card.column_id.clone();
+            self.card_done = card.status == "done";
             self.card_delete_armed = false;
+            self.card_err = None;
+            self.open_card = Some(task_id.to_string());
+        } else if let Some(task) = self.tasks.iter().find(|t| t.id == task_id) {
+            self.card_title_buf = task.title.clone();
+            self.card_notes_buf = task.description.clone();
+            self.card_priority = task.priority.clone();
+            self.card_start_buf = task.start_date.clone().unwrap_or_default();
+            self.card_due_buf = task.due_date.clone().unwrap_or_default();
+            self.card_column_id = String::new();
+            self.card_done = task.status == "done";
+            self.card_delete_armed = false;
+            self.card_err = None;
             self.open_card = Some(task_id.to_string());
         }
+    }
+
+    /// Open the detail editor in create mode, preselecting a column.
+    pub fn open_card_create(&mut self, column_id: &str) {
+        self.open_card = None;
+        self.creating_card = Some(column_id.to_string());
+        self.card_title_buf = String::new();
+        self.card_notes_buf = String::new();
+        self.card_priority = "none".to_string();
+        self.card_start_buf = String::new();
+        self.card_due_buf = String::new();
+        self.card_column_id = column_id.to_string();
+        self.card_done = false;
+        self.card_delete_armed = false;
+        self.card_err = None;
     }
 
     pub fn card_of(&self, task_id: &str) -> Option<&BoardCard> {

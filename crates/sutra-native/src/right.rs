@@ -20,7 +20,7 @@ const WEEKDAYS: [&str; 7] = [
 
 impl SutraApp {
     pub fn show_right(&mut self, ctx: &egui::Context) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         // Precompute display data so the panel closure never fights borrows.
         let marked = self.marked_days();
         let selected_iso = self.selected_ad_iso();
@@ -270,7 +270,7 @@ impl SutraApp {
     }
 
     pub fn show_right_rail(&mut self, ctx: &egui::Context) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         let mut open = false;
         egui::SidePanel::right("right_rail")
             .exact_width(44.0)

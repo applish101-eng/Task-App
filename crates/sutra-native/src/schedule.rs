@@ -1,0 +1,493 @@
+//! Schedule (date-first board) and List presentations of the board's
+//! tasks. Same underlying data as the status board and the calendar:
+//! a schedule card is a task, its column is its due date. Dragging a
+//! card to another day rewrites the task's due date in the database —
+//! the calendar, board and Tasks list all read the same row.
+
+use eframe::egui::{self, RichText};
+use sutra_core::calendar::{ad_to_bs, bs_weekday, format_bs_en, AdDate};
+
+use crate::app::SutraApp;
+use crate::board::{chip, task_card_face, DragItem};
+use crate::components;
+use crate::icons::Icon;
+use crate::theme::Palette;
+
+// --- Gregorian day arithmetic (Howard Hinnant's civil algorithms) ---
+
+pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((m + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_days(z: i64) -> AdDate {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    AdDate {
+        year: (if m <= 2 { y + 1 } else { y }) as i32,
+        month: m as u32,
+        day: d as u32,
+    }
+}
+
+pub fn add_days(ad: AdDate, n: i64) -> AdDate {
+    civil_from_days(days_from_civil(ad.year, ad.month, ad.day) + n)
+}
+
+pub fn iso_of(ad: AdDate) -> String {
+    format!("{}-{:02}-{:02}", ad.year, ad.month, ad.day)
+}
+
+fn weekday_of(ad: AdDate) -> usize {
+    ad_to_bs(ad).map(|bs| bs_weekday(bs).unwrap_or(0) as usize).unwrap_or(0)
+}
+
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const DAY_W: f32 = 232.0;
+
+impl SutraApp {
+    pub fn schedule_view(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let today = crate::calendar::today_ad();
+        let today_iso = iso_of(today);
+        let anchor = self.schedule_anchor;
+        let sunday = add_days(anchor, -(weekday_of(anchor) as i64));
+        let saturday = add_days(sunday, 6);
+
+        // ---- week navigation ----
+        let mut nav: i64 = 0;
+        let mut go_today = false;
+        ui.horizontal(|ui| {
+            if components::icon_button(ui, &pal, Icon::ChevronLeft, "Previous week").clicked() {
+                nav = -7;
+            }
+            if components::secondary_button(ui, &pal, "Today").clicked() {
+                go_today = true;
+            }
+            if components::icon_button(ui, &pal, Icon::ChevronRight, "Next week").clicked() {
+                nav = 7;
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "{} {} – {} {} {}",
+                    sunday.day,
+                    MONTHS[(sunday.month - 1) as usize],
+                    saturday.day,
+                    MONTHS[(saturday.month - 1) as usize],
+                    saturday.year
+                ))
+                .size(15.0)
+                .strong()
+                .color(pal.text),
+            );
+            if let (Ok(bs0), Ok(bs1)) = (ad_to_bs(sunday), ad_to_bs(saturday)) {
+                ui.label(
+                    RichText::new(format!("{} – {}", format_bs_en(bs0), format_bs_en(bs1)))
+                        .size(12.5)
+                        .color(pal.secondary),
+                );
+            }
+        });
+        if nav != 0 {
+            self.schedule_anchor = add_days(anchor, nav);
+        }
+        if go_today {
+            self.schedule_anchor = today;
+        }
+        ui.add_space(8.0);
+
+        // ---- overdue strip ----
+        let overdue: Vec<sutra_db::TaskOut> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.status != "done"
+                    && t.due_date.as_deref().is_some_and(|d| d < today_iso.as_str())
+            })
+            .cloned()
+            .collect();
+        let mut open_task: Option<String> = None;
+        if !overdue.is_empty() {
+            egui::Frame::none()
+                .fill(pal.pink)
+                .rounding(10.0)
+                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Overdue · {}", overdue.len()))
+                                .size(12.5)
+                                .strong()
+                                .color(crate::theme::DANGER),
+                        );
+                        egui::ScrollArea::horizontal()
+                            .id_salt("overdue_scroll")
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for t in &overdue {
+                                        let label = match &t.due_date {
+                                            Some(d) => crate::board::due_label(d)
+                                                .map(|l| format!("{} · {}", t.title, l))
+                                                .unwrap_or_else(|| t.title.clone()),
+                                            None => t.title.clone(),
+                                        };
+                                        if ui
+                                            .add(egui::Button::new(
+                                                RichText::new(label).size(12.0),
+                                            ).fill(pal.surface).rounding(7.0))
+                                            .clicked()
+                                        {
+                                            open_task = Some(t.id.clone());
+                                        }
+                                    }
+                                });
+                            });
+                    });
+                });
+            ui.add_space(10.0);
+        }
+
+        // ---- day columns ----
+        let unscheduled: Vec<sutra_db::TaskOut> = self
+            .tasks
+            .iter()
+            .filter(|t| t.due_date.is_none())
+            .cloned()
+            .collect();
+        let mut reschedule: Option<(String, Option<String>)> = None; // task, new due
+        let mut add_to: Option<String> = None; // iso date
+        let avail_h = ui.available_height();
+
+        egui::ScrollArea::horizontal()
+            .id_salt("schedule_hscroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    // Unscheduled column (drop target clears the date).
+                    self.schedule_column(
+                        ui,
+                        &pal,
+                        "Unscheduled",
+                        "No date",
+                        None,
+                        &unscheduled,
+                        avail_h,
+                        &mut open_task,
+                        &mut reschedule,
+                        &mut None,
+                    );
+                    for i in 0..7 {
+                        let day = add_days(sunday, i);
+                        let iso = iso_of(day);
+                        let day_tasks: Vec<sutra_db::TaskOut> = self
+                            .tasks
+                            .iter()
+                            .filter(|t| t.due_date.as_deref() == Some(iso.as_str()))
+                            .cloned()
+                            .collect();
+                        let bs_label = ad_to_bs(day).map(format_bs_en).unwrap_or_default();
+                        let ad_label = format!("{} {}", day.day, MONTHS[(day.month - 1) as usize]);
+                        self.schedule_column(
+                            ui,
+                            &pal,
+                            WEEKDAYS[i as usize],
+                            &format!("{ad_label} · {bs_label}"),
+                            Some(iso),
+                            &day_tasks,
+                            avail_h,
+                            &mut open_task,
+                            &mut reschedule,
+                            &mut add_to,
+                        );
+                    }
+                });
+            });
+
+        if let Some(task_id) = open_task {
+            self.open_card_detail(&task_id);
+        }
+        if let Some((task_id, due)) = reschedule {
+            if let Some(db) = &self.db {
+                let _ = db.set_task_due_date(&task_id, due.as_deref());
+            }
+            self.reload_tasks();
+            self.reload_board();
+        }
+        if let Some(iso) = add_to {
+            let key = format!("sched_{iso}");
+            let title = self
+                .new_card_text
+                .get(&key)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if !title.is_empty() {
+                if let Some(db) = &self.db {
+                    if let Ok(task_id) = db.create_task(&self.workspace_id, &title) {
+                        let _ = db.set_task_due_date(&task_id, Some(&iso));
+                    }
+                }
+                self.new_card_text.remove(&key);
+                self.reload_tasks();
+                self.reload_board();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        title: &str,
+        subtitle: &str,
+        iso: Option<String>,
+        tasks: &[sutra_db::TaskOut],
+        avail_h: f32,
+        open_task: &mut Option<String>,
+        reschedule: &mut Option<(String, Option<String>)>,
+        add_to: &mut Option<String>,
+    ) {
+        let today_iso = iso_of(crate::calendar::today_ad());
+        let is_today = iso.as_deref() == Some(today_iso.as_str());
+        let is_saturday = title == "Saturday";
+        let bg = if is_today {
+            pal.accent_bg
+        } else if is_saturday {
+            pal.pink
+        } else {
+            pal.faint
+        };
+        ui.allocate_ui_with_layout(
+            egui::vec2(DAY_W, avail_h),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                egui::Frame::none()
+                    .fill(bg)
+                    .rounding(12.0)
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(DAY_W - 20.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(title)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(if is_today { pal.accent } else { pal.text }),
+                            );
+                            chip(ui, pal.surface, None, &format!("{}", tasks.len()), pal.muted);
+                        });
+                        ui.label(RichText::new(subtitle).size(11.5).color(pal.secondary));
+                        ui.add_space(8.0);
+
+                        let (zone, hover) = ui.dnd_drop_zone::<DragItem, _>(
+                            egui::Frame::none(),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(format!("sched_scroll_{}", iso.as_deref().unwrap_or("none")))
+                                    .max_height((avail_h - 170.0).max(80.0))
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(DAY_W - 20.0);
+                                        if tasks.is_empty() {
+                                            ui.label(
+                                                RichText::new("Nothing scheduled.")
+                                                    .size(12.0)
+                                                    .color(pal.muted),
+                                            );
+                                            ui.add_space(4.0);
+                                        }
+                                        for t in tasks {
+                                            let inner = ui.dnd_drag_source(
+                                                egui::Id::new(("sched", &t.id)),
+                                                DragItem::Task(t.id.clone()),
+                                                |ui| {
+                                                    task_card_face(
+                                                        ui,
+                                                        pal,
+                                                        &t.title,
+                                                        &t.priority,
+                                                        t.start_date.as_deref(),
+                                                        t.due_date.as_deref(),
+                                                        !t.description.trim().is_empty(),
+                                                        t.status == "done",
+                                                        DAY_W - 42.0,
+                                                    );
+                                                },
+                                            );
+                                            if inner.response.clicked() {
+                                                *open_task = Some(t.id.clone());
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    });
+                            },
+                        );
+                        if hover.is_some() {
+                            ui.painter().rect_stroke(
+                                zone.response.rect,
+                                10.0,
+                                egui::Stroke::new(1.5, pal.accent),
+                            );
+                        }
+                        if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
+                            if let DragItem::Task(task_id) = &*payload {
+                                *reschedule = Some((task_id.clone(), iso.clone()));
+                            }
+                        }
+
+                        if let Some(iso) = &iso {
+                            ui.add_space(6.0);
+                            let key = format!("sched_{iso}");
+                            let text = self.new_card_text.entry(key).or_default();
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .hint_text("Add a task…")
+                                    .desired_width(DAY_W - 20.0),
+                            );
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                *add_to = Some(iso.clone());
+                            }
+                        }
+                    });
+            },
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // List presentation: the board's columns as grouped task rows.
+    // ------------------------------------------------------------------
+
+    pub fn list_view(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let mut open_task: Option<String> = None;
+        let mut toggle: Option<String> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("board_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (idx, col) in self.board_columns.clone().iter().enumerate() {
+                    let cards: Vec<sutra_db::BoardCard> = self
+                        .board_cards
+                        .iter()
+                        .filter(|c| {
+                            c.column_id == col.id
+                                && (self.board_search.trim().is_empty()
+                                    || c.title
+                                        .to_lowercase()
+                                        .contains(&self.board_search.trim().to_lowercase()))
+                                && self
+                                    .board_priority_filter
+                                    .as_ref()
+                                    .is_none_or(|p| &c.priority == p)
+                        })
+                        .cloned()
+                        .collect();
+                    let (dot, _bg) = crate::board::column_tint(&pal, &col.name, idx);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (drect, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(drect.center(), 4.0, dot);
+                        ui.label(RichText::new(&col.name).size(14.0).strong().color(pal.text));
+                        chip(ui, pal.faint, None, &format!("{}", cards.len()), pal.muted);
+                    });
+                    ui.add_space(4.0);
+                    if cards.is_empty() {
+                        ui.label(RichText::new("No cards.").size(12.0).color(pal.muted));
+                    }
+                    for card in &cards {
+                        let done = card.status == "done";
+                        ui.horizontal(|ui| {
+                            let mut checked = done;
+                            if ui.checkbox(&mut checked, "").changed() {
+                                toggle = Some(card.task_id.clone());
+                            }
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&card.title)
+                                        .size(13.5)
+                                        .color(if done { pal.muted } else { pal.text }),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if resp.clicked() {
+                                open_task = Some(card.task_id.clone());
+                            }
+                            if !card.description.trim().is_empty() {
+                                let excerpt: String =
+                                    card.description.chars().take(48).collect();
+                                ui.label(
+                                    RichText::new(excerpt).size(12.0).color(pal.muted),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if card.priority != "none" {
+                                        chip(
+                                            ui,
+                                            crate::board::priority_tint(&pal, &card.priority),
+                                            Some(crate::board::priority_dot(&card.priority)),
+                                            &card.priority,
+                                            pal.secondary,
+                                        );
+                                    }
+                                    if let Some(iso) = &card.due_date {
+                                        if let Some(label) = crate::board::due_label(iso) {
+                                            ui.label(
+                                                RichText::new(label)
+                                                    .size(12.0)
+                                                    .color(pal.secondary),
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        let r = ui.max_rect();
+                        let y = ui.cursor().top();
+                        ui.painter().hline(r.left()..=r.right(), y, egui::Stroke::new(1.0, pal.border));
+                        ui.add_space(2.0);
+                    }
+                    ui.add_space(14.0);
+                }
+            });
+        if let Some(task_id) = open_task {
+            self.open_card_detail(&task_id);
+        }
+        if let Some(task_id) = toggle {
+            let done = self
+                .tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .map(|t| t.status == "done")
+                .unwrap_or(false);
+            if let Some(db) = &self.db {
+                let _ = db.set_task_status(&task_id, if done { "todo" } else { "done" });
+            }
+            self.reload_board();
+            self.reload_tasks();
+        }
+    }
+}

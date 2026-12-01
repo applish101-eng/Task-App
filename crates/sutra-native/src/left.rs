@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, FontId, Rect, RichText};
 use crate::app::{SutraApp, TabView};
 use crate::components;
 use crate::icons::{self, Icon};
-use crate::theme;
+use crate::theme::{self, Appearance};
 
 #[derive(Default)]
 struct Intents {
@@ -40,7 +40,7 @@ fn logo_mark(ui: &mut egui::Ui, size: f32) {
 
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         let rows = self.tree_rows();
         let favorites: Vec<String> = self
             .favorites
@@ -58,7 +58,8 @@ impl SutraApp {
         let mut it = Intents::default();
         let mut new_w: Option<f32> = None;
         let mut toggle_left = false;
-        let mut toggle_theme = false;
+        let mut cycle_theme = false;
+        let mut pick_appearance: Option<Appearance> = None;
 
         egui::SidePanel::left("left_panel")
             .resizable(true)
@@ -88,10 +89,33 @@ impl SutraApp {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
                             toggle_left = true;
                         }
-                        let theme_icon = if self.dark { Icon::Sun } else { Icon::Moon };
-                        if components::icon_button(ui, &pal, theme_icon, "Toggle light/dark").clicked() {
-                            toggle_theme = true;
+                        let theme_icon = match self.appearance {
+                            Appearance::Light => Icon::Sun,
+                            Appearance::Dark => Icon::Moon,
+                            Appearance::Glass => Icon::Glass,
+                        };
+                        let theme_resp = components::icon_button(
+                            ui,
+                            &pal,
+                            theme_icon,
+                            &format!("Appearance: {} — click to switch, right-click for options", self.appearance.name()),
+                        );
+                        if theme_resp.clicked() {
+                            cycle_theme = true;
                         }
+                        theme_resp.context_menu(|ui| {
+                            for a in [Appearance::Light, Appearance::Dark, Appearance::Glass] {
+                                let label = if a == self.appearance {
+                                    format!("✓ {}", a.name())
+                                } else {
+                                    format!("   {}", a.name())
+                                };
+                                if ui.button(label).clicked() {
+                                    pick_appearance = Some(a);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     });
                 });
                 ui.add_space(8.0);
@@ -369,9 +393,16 @@ impl SutraApp {
             self.left_open = false;
             self.layout_dirty = true;
         }
-        if toggle_theme {
-            self.dark = !self.dark;
-            self.layout_dirty = true;
+        if cycle_theme {
+            let next = match self.appearance {
+                Appearance::Light => Appearance::Dark,
+                Appearance::Dark => Appearance::Glass,
+                Appearance::Glass => Appearance::Light,
+            };
+            self.set_appearance(next);
+        }
+        if let Some(a) = pick_appearance {
+            self.set_appearance(a);
         }
         if let Some(id) = it.toggle_collapse {
             if !self.collapsed.remove(&id) {
@@ -462,7 +493,7 @@ impl SutraApp {
     }
 
     pub fn show_left_rail(&mut self, ctx: &egui::Context) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         let mut go: Option<TabView> = None;
         let mut create = false;
         egui::SidePanel::left("left_rail")

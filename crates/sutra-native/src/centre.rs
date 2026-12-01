@@ -48,11 +48,11 @@ impl SutraApp {
     }
 
     pub fn show_centre(&mut self, ctx: &egui::Context) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(pal.surface)
+                    .fill(pal.workspace)
                     .inner_margin(egui::Margin::symmetric(24.0, 0.0)),
             )
             .show(ctx, |ui| {
@@ -136,7 +136,7 @@ impl SutraApp {
     }
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
@@ -240,7 +240,7 @@ impl SutraApp {
     }
 
     fn page_view(&mut self, ui: &mut egui::Ui) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         let Some(page_id) = self.open_page_id.clone() else {
             ui.label("This page is no longer available.");
             return;
@@ -329,7 +329,7 @@ impl SutraApp {
     }
 
     fn tasks_view(&mut self, ui: &mut egui::Ui) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
@@ -443,7 +443,7 @@ impl SutraApp {
     }
 
     fn search_view(&mut self, ui: &mut egui::Ui) {
-        let pal = theme::palette(self.dark);
+        let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);

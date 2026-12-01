@@ -16,6 +16,7 @@ mod icons;
 mod left;
 mod pomodoro;
 mod right;
+mod schedule;
 mod theme;
 
 use app::SutraApp;
@@ -23,7 +24,10 @@ use eframe::egui;
 
 impl eframe::App for SutraApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        theme::apply(ctx, self.dark);
+        theme::apply(ctx, self.appearance);
+        if self.appearance == theme::Appearance::Glass {
+            theme::paint_glass_backdrop(ctx);
+        }
 
         // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right sidebar.
         let (toggle_left, toggle_right) = ctx.input(|i| {
