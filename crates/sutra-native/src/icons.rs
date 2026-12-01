@@ -21,6 +21,7 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     X,
+    Sync,
 }
 
 fn stroke(color: Color32) -> Stroke {
@@ -63,6 +64,29 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             p.rect_stroke(r, 2.5, stroke(color));
             line(p, pt(-3.4, 0.0), pt(-0.8, 2.8), color);
             line(p, pt(-0.8, 2.8), pt(3.8, -3.0), color);
+        }
+        Icon::Sync => {
+            // Two circular arrows chasing each other.
+            let arc = |p: &Painter, from: f32, to: f32| {
+                let mut pts = Vec::new();
+                let steps = 14;
+                for i in 0..=steps {
+                    let a = from + (to - from) * (i as f32 / steps as f32);
+                    pts.push(pt(5.4 * a.cos(), 5.4 * a.sin()));
+                }
+                p.add(egui::Shape::line(pts, stroke(color)));
+            };
+            use std::f32::consts::PI;
+            // Top arc: from left, over the top, to the right; arrowhead at end.
+            arc(p, PI * 0.95, PI * 0.08);
+            let tip = pt(5.4, 0.0);
+            line(p, tip, pt(2.6, -0.6), color);
+            line(p, tip, pt(5.0, -3.0), color);
+            // Bottom arc mirrored.
+            arc(p, PI * 1.95, PI * 1.08);
+            let tip2 = pt(-5.4, 0.0);
+            line(p, tip2, pt(-2.6, 0.6), color);
+            line(p, tip2, pt(-5.0, 3.0), color);
         }
         Icon::Board => {
             // Three columns of different heights — a Kanban board.

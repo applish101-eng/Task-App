@@ -155,6 +155,17 @@ impl Db {
         Ok(out)
     }
 
+    /// Revoke a paired device: future connections from it are refused
+    /// (its fingerprint no longer counts as paired). Re-pairing with the
+    /// code restores it (upsert_peer clears the flag).
+    pub fn revoke_peer(&self, device_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE sync_peers SET revoked = 1 WHERE device_id = ?1",
+            params![device_id])?;
+        Ok(())
+    }
+
     pub fn mark_peer_synced(&self, device_id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
@@ -430,13 +441,6 @@ impl Db {
             "status" => serde_json::json!("todo"),
             _ => serde_json::json!(""),
         }
-    }
-
-    fn task_state(tx: &Connection, task_id: &str) -> Result<(String, String)> {
-        let row = tx.query_row(
-            "SELECT status, COALESCE(last_op_id, '') FROM tasks WHERE id = ?1",
-            params![task_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
-        Ok(row.unwrap_or(("todo".into(), String::new())))
     }
 
     fn page_title(tx: &Connection, page_id: &str) -> Result<(String, String)> {

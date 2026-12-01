@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, AdDate, BsDate};
-use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, Db, EventOut, PageRow, TaskOut};
+use eframe::egui;
+use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOut, PageRow, PeerOut, TaskOut};
 
 use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
@@ -22,7 +23,7 @@ pub enum TabView {
 }
 
 pub struct SutraApp {
-    pub db: Option<Db>,
+    pub db: Option<std::sync::Arc<Db>>,
     pub db_error: Option<String>,
     pub workspace_id: String,
     pub workspace_name: String,
@@ -106,6 +107,18 @@ pub struct SutraApp {
 
     pub pomodoro: Pomodoro,
     pub id_counter: u64,
+    // Sync (Phase C/D): transport state shared with the listener and
+    // session threads; the window lives in syncui.rs.
+    pub sync_shared: Option<std::sync::Arc<crate::syncnet::SyncShared>>,
+    pub sync_rx: Option<std::sync::mpsc::Receiver<Result<crate::syncnet::SyncOutcome, String>>>,
+    pub sync_running: bool,
+    pub sync_status: String,
+    pub sync_open: bool,
+    pub sync_addr: String,
+    pub sync_code: String,
+    pub sync_peers: Vec<PeerOut>,
+    pub sync_conflicts: Vec<ConflictOut>,
+    pub sync_seen_applied: u64,
 }
 
 const LAYOUT_KEY: &str = "ui.layout";
@@ -216,6 +229,16 @@ impl SutraApp {
             card_env_done: false,
             pomodoro: Pomodoro::new(),
             id_counter: 0,
+            sync_shared: None,
+            sync_rx: None,
+            sync_running: false,
+            sync_status: String::new(),
+            sync_open: false,
+            sync_addr: String::new(),
+            sync_code: String::new(),
+            sync_peers: Vec::new(),
+            sync_conflicts: Vec::new(),
+            sync_seen_applied: 0,
         };
         app.open_db();
         app
@@ -241,7 +264,7 @@ impl SutraApp {
                 match db.get_or_create_default_workspace("Personal") {
                     Ok(ws) => {
                         self.workspace_id = ws;
-                        self.db = Some(db);
+                        self.db = Some(std::sync::Arc::new(db));
                         self.load_layout();
                         if fresh {
                             self.seed_welcome();
@@ -251,6 +274,7 @@ impl SutraApp {
                         self.reload_events();
                         self.reload_board();
                         self.restore_tabs();
+                        self.setup_sync();
                     }
                     Err(e) => self.db_error = Some(format!("Workspace setup failed: {e}")),
                 }
@@ -261,6 +285,153 @@ impl SutraApp {
                     path.display()
                 ));
             }
+        }
+    }
+
+    /// Start the sync listener and prepare shared sync state. Runs once
+    /// the database is open; sync stays fully optional — nothing here
+    /// blocks offline use.
+    fn setup_sync(&mut self) {
+        let (Some(db), Some(dir)) = (self.db.clone(), Self::db_path().parent().map(|p| p.to_path_buf())) else {
+            return;
+        };
+        let shared = crate::syncnet::shared(&dir);
+        // Headless verification hooks (used by the two-process sync test):
+        // expose this device's pairing code, and/or auto-sync to an
+        // address, writing the outcome as JSON to a result file.
+        if let Ok(path) = std::env::var("SUTRA_EXPOSE_CODE_FILE") {
+            let _ = std::fs::write(&path, &shared.identity.pairing_code);
+        }
+        if std::env::var("SUTRA_OPEN_SYNC").is_ok() {
+            self.sync_open = true;
+        }
+        {
+            let (db2, shared2) = (db.clone(), shared.clone());
+            std::thread::spawn(move || crate::syncnet::run_server(db2, shared2));
+        }
+        self.sync_shared = Some(shared.clone());
+        self.refresh_sync_lists();
+        if let Ok(addr) = std::env::var("SUTRA_SYNC_TO") {
+            let code = std::env::var("SUTRA_SYNC_CODE").ok().or_else(|| {
+                std::env::var("SUTRA_SYNC_CODE_FILE")
+                    .ok()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|s| s.trim().to_string())
+            });
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.sync_rx = Some(rx);
+            self.sync_running = true;
+            std::thread::spawn(move || {
+                let result = crate::syncnet::sync_with_address(db, shared, &addr, code);
+                if let Ok(path) = std::env::var("SUTRA_SYNC_RESULT_FILE") {
+                    let text = match &result {
+                        Ok(o) => serde_json::json!({
+                            "status": o.status, "peer": o.peer_name,
+                            "sent": o.sent, "received": o.received,
+                            "conflicts": o.conflicts,
+                        })
+                        .to_string(),
+                        Err(e) => serde_json::json!({ "error": e }).to_string(),
+                    };
+                    let _ = std::fs::write(&path, text);
+                }
+                let _ = tx.send(result);
+            });
+        }
+    }
+
+    /// Kick off a user-initiated sync to `self.sync_addr` on a background
+    /// thread; the outcome lands via poll_sync. Never blocks the UI.
+    pub fn start_sync(&mut self) {
+        if self.sync_running {
+            return;
+        }
+        let (Some(db), Some(shared)) = (self.db.clone(), self.sync_shared.clone()) else {
+            return;
+        };
+        let addr = self.sync_addr.trim().to_string();
+        if addr.is_empty() {
+            self.sync_status = "Enter the other device's address first.".to_string();
+            return;
+        }
+        let code = {
+            let c = self.sync_code.trim().to_string();
+            if c.is_empty() { None } else { Some(c) }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sync_rx = Some(rx);
+        self.sync_running = true;
+        self.sync_status = format!("Syncing with {addr}…");
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::syncnet::sync_with_address(db, shared, &addr, code));
+        });
+    }
+
+    /// Per-frame sync housekeeping: collect finished syncs, notice ops
+    /// applied by incoming sessions, and refresh views honestly (status
+    /// text only ever reflects completed work).
+    pub fn poll_sync(&mut self, ctx: &egui::Context) {
+        if self.sync_running || self.sync_open {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let mut finished: Option<Result<crate::syncnet::SyncOutcome, String>> = None;
+        if let Some(rx) = &self.sync_rx {
+            match rx.try_recv() {
+                Ok(r) => finished = Some(r),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.sync_rx = None;
+                    self.sync_running = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = finished {
+            self.sync_rx = None;
+            self.sync_running = false;
+            match result {
+                Ok(o) if o.status == "needs_pairing" => {
+                    self.sync_status = format!(
+                        "Found {} — enter the 6-digit code shown on it, then Sync again.",
+                        o.peer_name
+                    );
+                }
+                Ok(o) => {
+                    self.sync_status = format!(
+                        "Synced with {} · sent {} · received {} · {} conflict{}",
+                        o.peer_name,
+                        o.sent,
+                        o.received,
+                        o.conflicts,
+                        if o.conflicts == 1 { "" } else { "s" },
+                    );
+                    self.reload_pages();
+                    self.reload_tasks();
+                    self.reload_events();
+                    self.reload_board();
+                }
+                Err(e) => {
+                    self.sync_status = format!("Sync failed: {e}");
+                }
+            }
+            self.refresh_sync_lists();
+        }
+        if let Some(shared) = &self.sync_shared {
+            let n = shared.applied_count();
+            if n != self.sync_seen_applied {
+                self.sync_seen_applied = n;
+                self.reload_pages();
+                self.reload_tasks();
+                self.reload_events();
+                self.reload_board();
+                self.refresh_sync_lists();
+            }
+        }
+    }
+
+    pub fn refresh_sync_lists(&mut self) {
+        if let Some(db) = &self.db {
+            self.sync_peers = db.list_peers().unwrap_or_default();
+            self.sync_conflicts = db.list_conflicts().unwrap_or_default();
         }
     }
 

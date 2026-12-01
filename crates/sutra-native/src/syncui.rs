@@ -1,0 +1,255 @@
+//! The Sync window: this device's pairing code, connect-to-a-device
+//! form, paired devices, and conflict resolution. All state lives in
+//! app.rs; transport lives in syncnet.rs. Status text only ever
+//! reflects completed operations — a sync in flight says "Syncing…".
+
+use eframe::egui::{self, RichText};
+use sutra_db::now_ms;
+
+use crate::app::SutraApp;
+use crate::components;
+use crate::icons::Icon;
+
+fn ago(ts_ms: i64) -> String {
+    let secs = (now_ms() - ts_ms).max(0) / 1000;
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86_400)
+    }
+}
+
+/// One-line summary of one side of a conflict payload.
+fn side_summary(payload_json: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(payload_json).unwrap_or(serde_json::json!({}));
+    if let Some(state) = v.get("state").and_then(|s| s.as_str()) {
+        return if state == "deleted" { "Deleted".to_string() } else { "Kept (edited)".to_string() };
+    }
+    if let Some(field) = v.get("field").and_then(|s| s.as_str()) {
+        if field == "placement" {
+            return "Moved to another place on the board".to_string();
+        }
+        return match v.get(field) {
+            Some(serde_json::Value::Null) => "(cleared)".to_string(),
+            Some(serde_json::Value::String(s)) if s.chars().count() > 42 => {
+                format!("{}…", s.chars().take(42).collect::<String>())
+            }
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+    }
+    String::new()
+}
+
+fn entity_label(entity_type: &str, field: Option<&str>) -> String {
+    let what = match entity_type {
+        "page" => "Page",
+        "task" => "Task",
+        "board_column" => "Board column",
+        "board_card" => "Board card",
+        _ => "Item",
+    };
+    match field {
+        Some("title") => format!("{what} · title"),
+        Some("blocks") => format!("{what} · content"),
+        Some("description") => format!("{what} · notes"),
+        Some("status") => format!("{what} · status"),
+        Some("priority") => format!("{what} · priority"),
+        Some("start_date") => format!("{what} · start date"),
+        Some("due_date") => format!("{what} · due date"),
+        Some("name") => format!("{what} · name"),
+        Some("sort_key") => format!("{what} · order"),
+        Some("placement") => format!("{what} · position"),
+        Some(_) => what.to_string(),
+        None => format!("{what} · edited vs deleted"),
+    }
+}
+
+impl SutraApp {
+    pub fn sync_window(&mut self, ctx: &egui::Context) {
+        let pal = self.pal();
+        let mut open = self.sync_open;
+        let mut do_sync = false;
+        let mut revoke: Option<String> = None;
+        let mut resolve: Option<(String, bool)> = None;
+
+        let code = self
+            .sync_shared
+            .as_ref()
+            .map(|s| s.identity.pairing_code.clone())
+            .unwrap_or_default();
+
+        egui::Window::new("")
+            .id(egui::Id::new("sync_window"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(520.0, 560.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(14.0)
+                    .inner_margin(egui::Margin::same(18.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sync").size(19.0).strong().color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if components::icon_button(ui, &pal, Icon::X, "Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.label(
+                    RichText::new("Your data syncs directly between your own devices — encrypted, no Sutra server in between.")
+                        .size(12.0)
+                        .color(pal.secondary),
+                );
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    components::section_label(ui, &pal, "This device");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Pairing code").size(13.0).color(pal.text));
+                        ui.label(
+                            RichText::new(&code)
+                                .size(17.0)
+                                .strong()
+                                .monospace()
+                                .color(pal.accent),
+                        );
+                    });
+                    ui.label(
+                        RichText::new("On your other device, type this device's address, then enter this code when asked. The code never changes unless this device's identity is reset.")
+                            .size(11.5)
+                            .color(pal.muted),
+                    );
+                    ui.add_space(10.0);
+
+                    components::section_label(ui, &pal, "Sync with a device");
+                    ui.label(RichText::new("Address (LAN IP, Tailscale IP or name)").size(11.5).color(pal.muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sync_addr)
+                            .hint_text("e.g. 192.168.1.8 or 100.64.0.2")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Pairing code (first time only)").size(11.5).color(pal.muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sync_code)
+                            .hint_text("6-digit code shown on the other device")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let btn = components::primary_button(ui, if self.sync_running { "Syncing…" } else { "Sync now" });
+                        if btn.clicked() && !self.sync_running {
+                            do_sync = true;
+                        }
+                        if self.sync_running {
+                            ui.spinner();
+                        }
+                    });
+                    if !self.sync_status.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&self.sync_status).size(12.0).color(pal.secondary));
+                    }
+                    ui.add_space(10.0);
+
+                    components::section_label(ui, &pal, "Paired devices");
+                    if self.sync_peers.is_empty() {
+                        ui.label(
+                            RichText::new("No devices paired yet.")
+                                .size(12.0)
+                                .color(pal.muted),
+                        );
+                    }
+                    for peer in &self.sync_peers {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{}{}", peer.display_name, if peer.revoked { " (revoked)" } else { "" }))
+                                        .size(13.0)
+                                        .color(pal.text),
+                                );
+                                ui.label(
+                                    RichText::new(match peer.last_sync_at {
+                                        Some(ts) => format!("{} · last synced {}", peer.platform, ago(ts)),
+                                        None => format!("{} · not synced yet", peer.platform),
+                                    })
+                                    .size(11.5)
+                                    .color(pal.muted),
+                                );
+                            });
+                            if !peer.revoked {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if components::secondary_button(ui, &pal, "Revoke").clicked() {
+                                        revoke = Some(peer.device_id.clone());
+                                    }
+                                });
+                            }
+                        });
+                        ui.add_space(2.0);
+                    }
+
+                    if !self.sync_conflicts.is_empty() {
+                        ui.add_space(10.0);
+                        components::section_label(ui, &pal, "Conflicts to resolve");
+                        ui.label(
+                            RichText::new("Both devices changed the same thing while apart. Nothing was overwritten — pick which version to keep.")
+                                .size(11.5)
+                                .color(pal.muted),
+                        );
+                        for c in &self.sync_conflicts {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(entity_label(&c.entity_type, c.field.as_deref()))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(pal.text),
+                            );
+                            ui.label(RichText::new(format!("Mine: {}", side_summary(&c.local_payload_json))).size(12.0).color(pal.secondary));
+                            ui.label(RichText::new(format!("Theirs: {}", side_summary(&c.remote_payload_json))).size(12.0).color(pal.secondary));
+                            ui.horizontal(|ui| {
+                                if components::secondary_button(ui, &pal, "Keep mine").clicked() {
+                                    resolve = Some((c.id.clone(), false));
+                                }
+                                if components::secondary_button(ui, &pal, "Keep theirs").clicked() {
+                                    resolve = Some((c.id.clone(), true));
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+
+        self.sync_open = open;
+        if do_sync {
+            self.start_sync();
+        }
+        if let Some(device_id) = revoke {
+            if let Some(db) = &self.db {
+                let _ = db.revoke_peer(&device_id);
+            }
+            self.refresh_sync_lists();
+        }
+        if let Some((conflict_id, keep_remote)) = resolve {
+            if let Some(db) = &self.db {
+                if db.resolve_conflict(&conflict_id, keep_remote).is_ok() {
+                    self.reload_pages();
+                    self.reload_tasks();
+                    self.reload_events();
+                    self.reload_board();
+                }
+            }
+            self.refresh_sync_lists();
+        }
+    }
+}

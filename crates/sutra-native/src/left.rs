@@ -59,6 +59,7 @@ impl SutraApp {
         let mut new_w: Option<f32> = None;
         let mut toggle_left = false;
         let mut cycle_theme = false;
+        let mut open_sync = false;
         let mut pick_appearance: Option<Appearance> = None;
 
         egui::SidePanel::left("left_panel")
@@ -148,6 +149,14 @@ impl SutraApp {
                 }
                 if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
                     it.go = Some(TabView::Board);
+                }
+                let sync_label = if self.sync_conflicts.is_empty() {
+                    "Sync".to_string()
+                } else {
+                    format!("Sync · {} to resolve", self.sync_conflicts.len())
+                };
+                if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
+                    open_sync = true;
                 }
                 ui.add_space(8.0);
 
@@ -404,6 +413,10 @@ impl SutraApp {
         if let Some(a) = pick_appearance {
             self.set_appearance(a);
         }
+        if open_sync {
+            self.sync_open = true;
+            self.refresh_sync_lists();
+        }
         if let Some(id) = it.toggle_collapse {
             if !self.collapsed.remove(&id) {
                 self.collapsed.insert(id);
@@ -524,6 +537,10 @@ impl SutraApp {
                     }
                     if components::icon_button(ui, &pal, Icon::Board, "Board").clicked() {
                         go = Some(TabView::Board);
+                    }
+                    if components::icon_button(ui, &pal, Icon::Sync, "Sync").clicked() {
+                        self.sync_open = true;
+                        self.refresh_sync_lists();
                     }
                     if components::icon_button(ui, &pal, Icon::Plus, "New page").clicked() {
                         create = true;

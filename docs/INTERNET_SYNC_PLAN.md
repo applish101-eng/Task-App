@@ -71,6 +71,23 @@ while a peer is reachable).
 6. **Optional auto-sync.** On app open + every few minutes while a
    peer is reachable; the button stays for on-demand sync.
 
+## Status (2026-12-01)
+
+- Phase 1 (Mac build): prepared — `scripts/package-mac.sh` and a
+  macOS job in `.github/workflows/build-native.yml`. Producing the
+  actual .app still needs a Mac or the Actions runner (push blocked
+  on GitHub 2FA).
+- Phase 2 (sync engine completion): DONE — full task fields + board
+  entities apply with merge/conflict semantics; 24 db tests pass.
+- Phase 3 (native transport): DONE — syncnet.rs (TCP+TLS, pairing,
+  manual address entry incl. Tailscale IP / MagicDNS name).
+- Phase 4 (Sync UI): DONE — Sync window with pairing code, status,
+  paired-device list + revoke, conflict resolution.
+- Phase 5 (internet verification): localhost two-process verification
+  PASSED (pair + converge + re-sync without code). Cross-network
+  verification over Tailscale still needs the user's real devices.
+- Phase 6 (optional auto-sync): not started.
+
 ## Open questions
 
 - Is there a Mac available for testing, or should the macOS build run

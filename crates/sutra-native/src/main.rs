@@ -17,6 +17,8 @@ mod left;
 mod pomodoro;
 mod right;
 mod schedule;
+mod syncnet;
+mod syncui;
 mod theme;
 
 use app::SutraApp;
@@ -57,6 +59,12 @@ impl eframe::App for SutraApp {
         // Pomodoro runs on wall-clock time; just keep the UI fresh.
         if self.pomodoro.tick() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        // Sync: collect finished sessions and notice incoming changes.
+        self.poll_sync(ctx);
+        if self.sync_open {
+            self.sync_window(ctx);
         }
 
         // Narrow windows force rails so the centre always stays usable;
