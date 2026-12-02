@@ -265,6 +265,14 @@ impl SutraApp {
                     Ok(ws) => {
                         self.workspace_id = ws;
                         self.db = Some(std::sync::Arc::new(db));
+                        // If a previous sync brought in another device's
+                        // workspace, converge on the shared one so this
+                        // device opens the same body of work.
+                        if let Some(db) = &self.db {
+                            if let Ok(Some(canon)) = db.converge_workspaces() {
+                                self.workspace_id = canon;
+                            }
+                        }
                         self.load_layout();
                         if fresh {
                             self.seed_welcome();
@@ -404,10 +412,7 @@ impl SutraApp {
                         o.conflicts,
                         if o.conflicts == 1 { "" } else { "s" },
                     );
-                    self.reload_pages();
-                    self.reload_tasks();
-                    self.reload_events();
-                    self.reload_board();
+                    self.converge_and_reload();
                 }
                 Err(e) => {
                     self.sync_status = format!("Sync failed: {e}");
@@ -419,13 +424,25 @@ impl SutraApp {
             let n = shared.applied_count();
             if n != self.sync_seen_applied {
                 self.sync_seen_applied = n;
-                self.reload_pages();
-                self.reload_tasks();
-                self.reload_events();
-                self.reload_board();
+                self.converge_and_reload();
                 self.refresh_sync_lists();
             }
         }
+    }
+
+    /// After remote ops land, converge on the shared workspace (a sync
+    /// may have brought in the other device's workspace) and reload all
+    /// views from it, so newly arrived content is actually visible.
+    fn converge_and_reload(&mut self) {
+        if let Some(db) = &self.db {
+            if let Ok(Some(canon)) = db.converge_workspaces() {
+                self.workspace_id = canon;
+            }
+        }
+        self.reload_pages();
+        self.reload_tasks();
+        self.reload_events();
+        self.reload_board();
     }
 
     pub fn refresh_sync_lists(&mut self) {

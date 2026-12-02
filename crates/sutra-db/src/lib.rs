@@ -314,6 +314,76 @@ impl Db {
         self.create_workspace(name)
     }
 
+    /// Workspace convergence for device-to-device sync. After a sync,
+    /// every device holds every workspace, but the user has one body of
+    /// work — so merge all workspaces into one canonical workspace:
+    /// the one holding the most live content (ties: oldest first, then
+    /// smallest id). Content rows are reassigned to the canonical
+    /// workspace; the emptied workspace rows themselves are left in
+    /// place. The rule is a pure function of the synced data, so every
+    /// device computes the same result and the merge needs no sync ops
+    /// of its own. Returns the canonical workspace id, or None when
+    /// there are no workspaces yet.
+    pub fn converge_workspaces(&self) -> Result<Option<String>> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        let workspaces: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, created_at FROM workspaces WHERE deleted_at IS NULL")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        if workspaces.len() <= 1 {
+            return Ok(workspaces.first().map(|w| w.0.clone()));
+        }
+        let mut best: Option<(String, i64, i64)> = None; // (id, score, created_at)
+        for (id, created) in &workspaces {
+            let score: i64 = tx.query_row(
+                "SELECT (SELECT COUNT(*) FROM pages WHERE workspace_id = ?1 AND deleted_at IS NULL)
+                      + (SELECT COUNT(*) FROM tasks WHERE workspace_id = ?1 AND deleted_at IS NULL)
+                      + (SELECT COUNT(*) FROM events WHERE workspace_id = ?1 AND deleted_at IS NULL)
+                      + (SELECT COUNT(*) FROM boards WHERE workspace_id = ?1 AND deleted_at IS NULL)
+                      + (SELECT COUNT(*) FROM projects WHERE workspace_id = ?1 AND deleted_at IS NULL)",
+                params![id], |r| r.get(0))?;
+            let better = match &best {
+                None => true,
+                Some((bid, bscore, bcreated)) => {
+                    score > *bscore
+                        || (score == *bscore
+                            && (*created < *bcreated
+                                || (*created == *bcreated && id < bid)))
+                }
+            };
+            if better {
+                best = Some((id.clone(), score, *created));
+            }
+        }
+        let canonical = best.expect("at least one workspace").0;
+        for (id, _) in &workspaces {
+            if *id == canonical {
+                continue;
+            }
+            for table in ["pages", "projects", "tasks", "boards", "events", "attachments"] {
+                tx.execute(
+                    &format!("UPDATE {table} SET workspace_id = ?1 WHERE workspace_id = ?2"),
+                    params![canonical, id])?;
+            }
+            // Tags are UNIQUE(workspace_id, name): keep the canonical
+            // workspace's tag when both sides have one with that name.
+            tx.execute(
+                "UPDATE OR IGNORE tags SET workspace_id = ?1 WHERE workspace_id = ?2",
+                params![canonical, id])?;
+        }
+        tx.commit()?;
+        Ok(Some(canonical))
+    }
+
     fn device_id_inner(&self, conn: &Connection) -> Result<String> {
         // Self-initializing: the device id is created on first use, whichever
         // entry point comes first (callers invoke this before opening their

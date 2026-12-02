@@ -248,11 +248,32 @@ fn write_msg<W: Write>(w: &mut W, msg: &Value) -> Result<(), String> {
     w.flush().map_err(|e| e.to_string())
 }
 
+/// Error string used when the peer closes the connection. rustls
+/// reports a bare TCP close (no TLS close_notify) as an I/O error
+/// rather than Ok(0); at the protocol level both mean the same thing
+/// — the peer is gone — so they are normalised to this one value and
+/// protocol steps that may legitimately end with a close check for it.
+const PEER_CLOSED: &str = "peer closed the connection";
+
+fn is_closed(e: &str) -> bool {
+    e == PEER_CLOSED
+}
+
 fn read_msg<R: BufRead>(r: &mut R) -> Result<Value, String> {
     let mut line = String::new();
-    let n = r.read_line(&mut line).map_err(|e| e.to_string())?;
+    let n = match r.read_line(&mut line) {
+        Ok(n) => n,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::UnexpectedEof
+                || e.to_string().contains("close_notify")
+            {
+                return Err(PEER_CLOSED.into());
+            }
+            return Err(e.to_string());
+        }
+    };
     if n == 0 {
-        return Err("connection closed".into());
+        return Err(PEER_CLOSED.into());
     }
     if line.len() > 64 * 1024 * 1024 {
         return Err("message too large".into());
@@ -333,7 +354,14 @@ pub fn sync_with_address(
 
     let mut reader = BufReader::new(stream);
     write_msg(reader.get_mut(), &hello_msg(&db, &shared))?;
-    let peer_hello = read_msg(&mut reader)?;
+    let peer_hello = read_msg(&mut reader).map_err(|e| {
+        if is_closed(&e) {
+            "the other device closed the connection before sync could start — \
+             make sure Sutra is open on it and the address is right".to_string()
+        } else {
+            e
+        }
+    })?;
     let peer_id = peer_hello.get("device_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
     let peer_name = peer_hello.get("name").and_then(|v| v.as_str()).unwrap_or("Device").to_string();
     let peer_platform = peer_hello.get("platform").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -346,8 +374,8 @@ pub fn sync_with_address(
 
     if is_paired(&db, &peer_id, &peer_fp) {
         // Already trusted — proceed straight to sync.
-    } else if let Some(code) = code {
-        write_msg(reader.get_mut(), &json!({ "t": "pair", "code": code }))?;
+    } else if let Some(c) = &code {
+        write_msg(reader.get_mut(), &json!({ "t": "pair", "code": c }))?;
         let resp = read_msg(&mut reader)?;
         if resp.get("t").and_then(|v| v.as_str()) != Some("pair_ok") {
             return Err("pairing code was not accepted by the other device".into());
@@ -363,7 +391,31 @@ pub fn sync_with_address(
 
     // Exchange: we ask first, then the peer asks us (same connection).
     write_msg(reader.get_mut(), &json!({ "t": "want", "held": held_map(&db) }))?;
-    let ops_msg = read_msg(&mut reader)?;
+    let mut ops_msg = read_msg(&mut reader)?;
+    if ops_msg.get("t").and_then(|v| v.as_str()) == Some("need_pair") {
+        // We trust the peer but it has no pairing record for us (its
+        // data was reset, or an earlier attempt paired only one side).
+        // Re-pair on this same connection instead of dying on a close.
+        match &code {
+            Some(c) => {
+                write_msg(reader.get_mut(), &json!({ "t": "pair", "code": c }))?;
+                let resp = read_msg(&mut reader)?;
+                if resp.get("t").and_then(|v| v.as_str()) != Some("pair_ok") {
+                    return Err("pairing code was not accepted by the other device".into());
+                }
+                db.upsert_peer(&peer_id, &peer_name, &peer_platform, &peer_fp)
+                    .map_err(|e| e.to_string())?;
+                write_msg(reader.get_mut(), &json!({ "t": "want", "held": held_map(&db) }))?;
+                ops_msg = read_msg(&mut reader)?;
+            }
+            None => {
+                return Ok(SyncOutcome {
+                    status: "needs_pairing".into(), peer_device_id: peer_id,
+                    peer_name, sent: 0, received: 0, conflicts: 0,
+                });
+            }
+        }
+    }
     let incoming: Vec<OpRecord> = serde_json::from_value(
         ops_msg.get("ops").cloned().unwrap_or(json!([]))).map_err(|e| e.to_string())?;
     let received = incoming.len();
@@ -378,12 +430,23 @@ pub fn sync_with_address(
     let outgoing = gather_ops(&db, &peer_held);
     let sent = outgoing.len();
     write_msg(reader.get_mut(), &json!({ "t": "ops", "ops": outgoing }))?;
-    let applied_msg = read_msg(&mut reader)?;
-    if let Some(held) = applied_msg.get("held") {
+    // The peer applies our ops before it replies, so if it closes
+    // instead of sending the final "applied", the data still landed —
+    // only the send cursors (a resend optimisation; applying is
+    // idempotent) are skipped. That is a completed sync, not a failure.
+    let applied_msg = match read_msg(&mut reader) {
+        Ok(m) => Some(m),
+        Err(e) if is_closed(&e) => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(held) = applied_msg.as_ref().and_then(|m| m.get("held")) {
         for (origin, seq) in held.as_object().cloned().unwrap_or_default() {
             let _ = db.set_send_cursor(&peer_id, &origin, seq.as_i64().unwrap_or(0));
         }
     }
+    // Say bye before closing so the peer's final read completes
+    // cleanly instead of surfacing as an abrupt-close error.
+    let _ = write_msg(reader.get_mut(), &json!({ "t": "bye" }));
     let _ = db.mark_peer_synced(&peer_id);
     Ok(SyncOutcome {
         status: "synced".into(), peer_device_id: peer_id, peer_name,
@@ -424,7 +487,17 @@ fn handle_conn(tcp: TcpStream, db: Arc<Db>, shared: Arc<SyncShared>) {
         .map(|fp| is_paired(&db, &peer_id, fp))
         .unwrap_or(false);
     if !paired {
-        let msg = match read_msg(&mut reader) { Ok(m) => m, Err(_) => return };
+        let mut msg = match read_msg(&mut reader) { Ok(m) => m, Err(_) => return };
+        if msg.get("t").and_then(|v| v.as_str()) == Some("want") {
+            // The peer believes it is already paired with us, but we
+            // hold no record of it. Ask it to pair on this connection
+            // rather than closing and leaving it with an abrupt-close
+            // error; it re-sends its "want" after pairing.
+            if write_msg(reader.get_mut(), &json!({ "t": "need_pair" })).is_err() {
+                return;
+            }
+            msg = match read_msg(&mut reader) { Ok(m) => m, Err(_) => return };
+        }
         if msg.get("t").and_then(|v| v.as_str()) != Some("pair") {
             return;
         }
@@ -478,6 +551,10 @@ fn handle_conn(tcp: TcpStream, db: Arc<Db>, shared: Arc<SyncShared>) {
     }
     let _ = write_msg(reader.get_mut(), &json!({ "t": "applied", "held": held_map(&db) }));
     let _ = db.mark_peer_synced(&peer_id);
+    // Wait for the client's "bye" (or its close) so the session ends
+    // by agreement. Older clients close without a bye; that close is
+    // expected here and the read result is ignored either way.
+    let _ = read_msg(&mut reader);
 }
 
 /// Listen for incoming sync sessions forever (one thread per session).
