@@ -45,9 +45,20 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# Ad-hoc sign the whole bundle. Apple Silicon refuses to run unsigned
+# or improperly sealed bundles at all ("damaged and can't be opened"),
+# so seal it even though there is no Developer ID certificate.
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$APP"
+    codesign --verify --verbose "$APP" || true
+    echo "Ad-hoc signed $APP"
+fi
+
 echo "Built $APP"
-echo "Note: the bundle is unsigned. On first launch, right-click the app"
-echo "and choose Open (Gatekeeper) — or sign/notarize for distribution."
+echo "Note: the bundle is ad-hoc signed only (no Developer ID /"
+echo "notarization). A downloaded copy still needs a one-time Gatekeeper"
+echo "approval: System Settings -> Privacy & Security -> Open Anyway,"
+echo "or remove the quarantine flag: xattr -dr com.apple.quarantine Sutra.app"
 
 if command -v hdiutil >/dev/null 2>&1; then
     DMG="target/release/Sutra-macOS.dmg"
