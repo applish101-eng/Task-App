@@ -9,7 +9,7 @@ pub const BS_MONTHS: [&str; 12] = [
     "Baisakh", "Jestha", "Ashadh", "Shrawan", "Bhadra", "Ashwin", "Kartik", "Mangsir", "Poush",
     "Magh", "Falgun", "Chaitra",
 ];
-const AD_MONTHS: [&str; 12] = [
+pub const AD_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const AD_MONTHS_FULL: [&str; 12] = [
@@ -78,13 +78,16 @@ pub fn show(
     state: &mut CalState,
     selected: BsDate,
     annotations: &std::collections::HashMap<(i32, u32, u32), Vec<String>>,
+    toolbar: bool,
 ) -> Option<BsDate> {
     let pal = crate::theme::palette_for(crate::theme::appearance_of(ui.ctx()));
     let today_bs = ad_to_bs(today_ad()).ok();
     let mut clicked = None;
     let mut go_today = false;
 
-    // ---- toolbar ----
+    // ---- toolbar (the calendar workspace draws its own header and
+    // passes toolbar = false) ----
+    if toolbar {
     let days_in_month = days_in_bs_month(state.year, state.month).unwrap_or(30);
     let first_ad = bs_to_ad(BsDate { year: state.year, month: state.month, day: 1 }).ok();
     let last_ad = bs_to_ad(BsDate { year: state.year, month: state.month, day: days_in_month }).ok();
@@ -136,13 +139,16 @@ pub fn show(
             }
         });
     });
+    }
     if go_today {
         *state = CalState::current();
         if let Some(t) = today_bs {
             clicked = Some(t);
         }
     }
-    ui.add_space(10.0);
+    if toolbar {
+        ui.add_space(10.0);
+    }
 
     let days = match days_in_bs_month(state.year, state.month) {
         Ok(d) => d,

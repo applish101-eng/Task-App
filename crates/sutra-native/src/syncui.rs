@@ -50,6 +50,7 @@ fn entity_label(entity_type: &str, field: Option<&str>) -> String {
     let what = match entity_type {
         "page" => "Page",
         "task" => "Task",
+        "event" => "Event",
         "board_column" => "Board column",
         "board_card" => "Board card",
         _ => "Item",
@@ -75,6 +76,7 @@ impl SutraApp {
         let pal = self.pal();
         let mut open = self.sync_open;
         let mut do_sync = false;
+        let mut toggle_auto: Option<bool> = None;
         let mut revoke: Option<String> = None;
         let mut resolve: Option<(String, bool)> = None;
 
@@ -115,6 +117,40 @@ impl SutraApp {
                 ui.add_space(10.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    components::section_label(ui, &pal, "Automatic sync");
+                    let mut auto_on = self.sync_auto_enabled;
+                    if ui
+                        .checkbox(&mut auto_on, "Sync automatically in the background")
+                        .changed()
+                    {
+                        toggle_auto = Some(auto_on);
+                    }
+                    let auto_line = if !self.sync_auto_enabled {
+                        "Off — use Sync now below to sync manually.".to_string()
+                    } else if !self.sync_peers.iter().any(|p| !p.revoked) {
+                        "Pair a device below and it will stay in sync on its own.".to_string()
+                    } else {
+                        match self.sync_auto_state {
+                            crate::autosync::AutoState::Syncing => "Syncing…".to_string(),
+                            crate::autosync::AutoState::PeerDown => match &self.sync_auto_error {
+                                Some(e) => format!("A device is unreachable — changes are saved on this device and will sync when it's back. ({e})"),
+                                None => "A device is unreachable — changes are saved on this device and will sync when it's back.".to_string(),
+                            },
+                            crate::autosync::AutoState::Idle => {
+                                if self.sync_auto_pending > 0 {
+                                    format!("{} change{} waiting to sync", self.sync_auto_pending, if self.sync_auto_pending == 1 { "" } else { "s" })
+                                } else {
+                                    match self.sync_auto_last_ms {
+                                        Some(ts) => format!("Everything is synced · last sync {}", ago(ts)),
+                                        None => "Everything is synced".to_string(),
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    ui.label(RichText::new(auto_line).size(12.0).color(pal.secondary));
+                    ui.add_space(10.0);
+
                     components::section_label(ui, &pal, "This device");
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Pairing code").size(13.0).color(pal.text));
@@ -231,6 +267,9 @@ impl SutraApp {
             });
 
         self.sync_open = open;
+        if let Some(on) = toggle_auto {
+            self.set_auto_sync(on);
+        }
         if do_sync {
             self.start_sync();
         }

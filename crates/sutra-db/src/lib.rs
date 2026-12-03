@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 pub const MIGRATION_0002: &str = include_str!("../migrations/0002_board_last_op.sql");
+pub const MIGRATION_0003: &str = include_str!("../migrations/0003_peer_address.sql");
 
 #[derive(Debug)]
 pub enum DbError {
@@ -107,6 +108,23 @@ pub struct EventOut {
     pub title: String,
     pub start_date: String,
     pub all_day: bool,
+}
+
+/// Full event row for the calendar workspace: dates are civil AD
+/// (YYYY-MM-DD); minutes are local minutes after midnight, None for
+/// all-day events.
+#[derive(Debug, Clone)]
+pub struct EventRow {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub start_minutes: Option<i64>,
+    pub end_minutes: Option<i64>,
+    pub category: String,
+    pub color: Option<String>,
+    pub location: Option<String>,
 }
 
 /// Recursively collect human-readable text from a block's JSON content.
@@ -199,6 +217,15 @@ impl Db {
             tx.execute_batch(MIGRATION_0002)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+                params![now_ms()],
+            )?;
+            tx.commit()?;
+        }
+        if applied < 3 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_0003)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
                 params![now_ms()],
             )?;
             tx.commit()?;
@@ -790,6 +817,189 @@ impl Db {
         Ok(out)
     }
 
+    /// Full event rows overlapping an AD date range (inclusive) — the
+    /// calendar workspace's read path.
+    pub fn list_events_range(
+        &self, workspace_id: &str, from_ad: &str, to_ad: &str,
+    ) -> Result<Vec<EventRow>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, description, start_date, end_date, start_minutes,
+                    end_minutes, category, color, location
+             FROM events
+             WHERE workspace_id = ?1 AND deleted_at IS NULL
+               AND start_date <= ?3 AND end_date >= ?2
+             ORDER BY start_date, COALESCE(start_minutes, -1)")?;
+        let rows = stmt.query_map(params![workspace_id, from_ad, to_ad], |r| {
+            Ok(EventRow {
+                id: r.get(0)?, title: r.get(1)?, description: r.get(2)?,
+                start_date: r.get(3)?, end_date: r.get(4)?,
+                start_minutes: r.get(5)?, end_minutes: r.get(6)?,
+                category: r.get(7)?, color: r.get(8)?, location: r.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    /// Create an event with full calendar fields. The create op's
+    /// payload carries every field (payload key = field name) so peers
+    /// reconstruct the event exactly and later field ops have a base.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_event_full(
+        &self,
+        workspace_id: &str,
+        title: &str,
+        description: &str,
+        start_date: &str,
+        end_date: &str,
+        start_minutes: Option<i64>,
+        end_minutes: Option<i64>,
+        category: &str,
+        color: Option<&str>,
+        location: Option<&str>,
+    ) -> Result<String> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let id = new_uuid(&tx)?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO events (id, workspace_id, title, description, start_date, end_date,
+                                 start_minutes, end_minutes, category, color, location,
+                                 created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+            params![id, workspace_id, title, description, start_date, end_date,
+                    start_minutes, end_minutes, category, color, location, now])?;
+        let payload = serde_json::json!({
+            "workspace_id": workspace_id, "title": title, "description": description,
+            "start_date": start_date, "end_date": end_date,
+            "start_minutes": start_minutes, "end_minutes": end_minutes,
+            "category": category, "color": color, "location": location,
+        }).to_string();
+        let op_id = Self::write_op(&tx, &device, "event", &id, "create", &payload, &[])?;
+        tx.execute("UPDATE events SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
+        tx.execute(
+            "INSERT INTO search_index (entity_type, entity_id, title, body)
+             VALUES ('event', ?1, ?2, ?3)",
+            params![id, title, description])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Update an event's calendar fields: one field op per changed
+    /// field (the update_task_details pattern), so peers merge
+    /// per-field and conflicts preserve both versions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_event(
+        &self,
+        event_id: &str,
+        title: &str,
+        description: &str,
+        start_date: &str,
+        end_date: &str,
+        start_minutes: Option<i64>,
+        end_minutes: Option<i64>,
+        category: &str,
+        color: Option<&str>,
+        location: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let old: (String, String, String, String, Option<i64>, Option<i64>, String, Option<String>, Option<String>) =
+            tx.query_row(
+                "SELECT title, description, start_date, end_date, start_minutes, end_minutes,
+                        category, color, location
+                 FROM events WHERE id = ?1 AND deleted_at IS NULL",
+                params![event_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                        r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+            )?;
+        let now = now_ms();
+        tx.execute(
+            "UPDATE events SET title = ?1, description = ?2, start_date = ?3, end_date = ?4,
+                    start_minutes = ?5, end_minutes = ?6, category = ?7, color = ?8,
+                    location = ?9, updated_at = ?10, version = version + 1
+             WHERE id = ?11",
+            params![title, description, start_date, end_date, start_minutes, end_minutes,
+                    category, color, location, now, event_id])?;
+        let mut parent = Self::last_op_of(&tx, "events", event_id);
+        let mut field_op = |tx: &Connection, parent: &mut Option<String>,
+                            payload: serde_json::Value| -> Result<()> {
+            let op_id = Self::write_op(
+                tx, &device, "event", event_id, "update", &payload.to_string(),
+                &parent.clone().into_iter().collect::<Vec<_>>())?;
+            *parent = Some(op_id);
+            Ok(())
+        };
+        if title != old.0 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "title", "title": title }))?;
+            tx.execute(
+                "UPDATE search_index SET title = ?1 WHERE entity_type = 'event' AND entity_id = ?2",
+                params![title, event_id])?;
+        }
+        if description != old.1 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "description", "description": description }))?;
+            tx.execute(
+                "UPDATE search_index SET body = ?1 WHERE entity_type = 'event' AND entity_id = ?2",
+                params![description, event_id])?;
+        }
+        if start_date != old.2 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "start_date", "start_date": start_date }))?;
+        }
+        if end_date != old.3 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "end_date", "end_date": end_date }))?;
+        }
+        if start_minutes != old.4 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "start_minutes", "start_minutes": start_minutes }))?;
+        }
+        if end_minutes != old.5 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "end_minutes", "end_minutes": end_minutes }))?;
+        }
+        if category != old.6 {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "category", "category": category }))?;
+        }
+        if color != old.7.as_deref() {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "color", "color": color }))?;
+        }
+        if location != old.8.as_deref() {
+            field_op(&tx, &mut parent, serde_json::json!({ "field": "location", "location": location }))?;
+        }
+        if let Some(op_id) = &parent {
+            tx.execute("UPDATE events SET last_op_id = ?1 WHERE id = ?2", params![op_id, event_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tombstone an event and log the delete op (the delete_task
+    /// pattern); peers apply the same tombstone.
+    pub fn delete_event(&self, event_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let device = self.device_id_inner(&conn)?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let n = tx.execute(
+            "UPDATE events SET deleted_at = ?1, updated_at = ?1, version = version + 1
+             WHERE id = ?2 AND deleted_at IS NULL",
+            params![now, event_id])?;
+        if n == 0 {
+            return Err(DbError::NotFound(format!("event {event_id}")));
+        }
+        let parent = Self::last_op_of(&tx, "events", event_id);
+        let op_id = Self::write_op(
+            &tx, &device, "event", event_id, "delete", "{}",
+            &parent.into_iter().collect::<Vec<_>>())?;
+        tx.execute("UPDATE events SET last_op_id = ?1 WHERE id = ?2", params![op_id, event_id])?;
+        tx.execute(
+            "DELETE FROM search_index WHERE entity_type = 'event' AND entity_id = ?1",
+            params![event_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn pending_op_count(&self) -> Result<i64> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         Ok(conn.query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))?)
@@ -869,9 +1079,9 @@ mod tests {
     #[test]
     fn migration_is_idempotent_and_versioned() {
         let db = fresh();
-        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.schema_version().unwrap(), 3);
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.schema_version().unwrap(), 3);
         assert!(db.integrity_check().unwrap());
     }
 

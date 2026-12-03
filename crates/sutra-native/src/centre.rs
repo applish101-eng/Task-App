@@ -8,7 +8,7 @@ use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, format_bs_en, AdDate};
 
 use crate::app::{SutraApp, TabView};
-use crate::calendar::{self, today_ad};
+use crate::calendar::today_ad;
 use crate::components;
 use crate::icons::Icon;
 use crate::theme::Palette;
@@ -65,18 +65,7 @@ impl SutraApp {
                     TabView::Tasks => self.tasks_view(ui),
                     TabView::Board => self.board_view(ui),
                     TabView::Calendar => {
-                        let annotations = self.day_annotations();
-                        ui.add_space(8.0);
-                        if let Some(d) = calendar::show(
-                            ui,
-                            &mut self.full_cal,
-                            self.selected_bs,
-                            &annotations,
-                        ) {
-                            self.selected_bs = d;
-                            self.right_cal.year = d.year;
-                            self.right_cal.month = d.month;
-                        }
+                        self.calendar_view(ui);
                     }
                     TabView::Search => self.search_view(ui),
                 }

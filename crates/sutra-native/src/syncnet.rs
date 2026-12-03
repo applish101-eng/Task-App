@@ -45,6 +45,19 @@ pub struct SyncShared {
     /// Bumped whenever a session applies remote ops, so the UI knows
     /// to reload its views.
     pub applied_counter: Mutex<u64>,
+    /// True while a UI-initiated (manual) sync session is running, so
+    /// the automatic coordinator does not open a second session to the
+    /// same peer at the same time.
+    session_busy: std::sync::atomic::AtomicBool,
+}
+
+/// Whether a manual sync session is currently in flight.
+pub fn session_busy(shared: &SyncShared) -> bool {
+    shared.session_busy.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn set_session_busy(shared: &SyncShared, busy: bool) {
+    shared.session_busy.store(busy, std::sync::atomic::Ordering::SeqCst);
 }
 
 impl SyncShared {
@@ -236,6 +249,7 @@ pub fn shared(data_dir: &Path) -> Arc<SyncShared> {
         identity: load_identity(data_dir),
         pair_failures: Mutex::new((0, std::time::Instant::now())),
         applied_counter: Mutex::new(0),
+        session_busy: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -447,6 +461,9 @@ pub fn sync_with_address(
     // Say bye before closing so the peer's final read completes
     // cleanly instead of surfacing as an abrupt-close error.
     let _ = write_msg(reader.get_mut(), &json!({ "t": "bye" }));
+    // Remember how we reached this peer so automatic sync can
+    // reconnect without the user typing the address again.
+    let _ = db.set_peer_address(&peer_id, address);
     let _ = db.mark_peer_synced(&peer_id);
     Ok(SyncOutcome {
         status: "synced".into(), peer_device_id: peer_id, peer_name,
@@ -457,6 +474,10 @@ pub fn sync_with_address(
 // ---- Server ---------------------------------------------------------------
 
 fn handle_conn(tcp: TcpStream, db: Arc<Db>, shared: Arc<SyncShared>) {
+    // The source IP of an incoming session is a Tailscale/LAN address
+    // we can later initiate to — learned addresses make automatic
+    // sync work in both directions after a single pairing.
+    let src_ip = tcp.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(60)));
     let _ = tcp.set_nodelay(true);
     let conn = match rustls::ServerConnection::new(shared.identity.server_config.clone()) {
@@ -550,6 +571,9 @@ fn handle_conn(tcp: TcpStream, db: Arc<Db>, shared: Arc<SyncShared>) {
         shared.note_applied();
     }
     let _ = write_msg(reader.get_mut(), &json!({ "t": "applied", "held": held_map(&db) }));
+    if !src_ip.is_empty() {
+        let _ = db.set_peer_address(&peer_id, &src_ip);
+    }
     let _ = db.mark_peer_synced(&peer_id);
     // Wait for the client's "bye" (or its close) so the session ends
     // by agreement. Older clients close without a bye; that close is

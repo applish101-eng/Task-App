@@ -8,8 +8,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod autosync;
 mod board;
 mod calendar;
+mod calws;
 mod centre;
 mod components;
 mod icons;

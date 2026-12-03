@@ -59,6 +59,9 @@ pub struct PeerOut {
     pub key_fingerprint: String,
     pub last_sync_at: Option<i64>,
     pub revoked: bool,
+    /// Last address this peer was reached at (or connected from), for
+    /// automatic reconnection. None until a session succeeds.
+    pub last_address: Option<String>,
 }
 
 fn payload_str(payload: &serde_json::Value, key: &str) -> Option<String> {
@@ -118,6 +121,24 @@ impl Db {
         Ok(v)
     }
 
+    /// Highest op seq this device itself has produced — the head of
+    /// our own contribution to the op log. The auto-sync coordinator
+    /// watches this to notice local changes.
+    pub fn own_head_seq(&self) -> Result<i64> {
+        let me = self.device_id()?;
+        Ok(self.held_cursors()?.get(&me).copied().unwrap_or(0))
+    }
+
+    /// Record how a paired peer was last reached, so the coordinator
+    /// can reconnect automatically. Ignored for unknown/revoked peers.
+    pub fn set_peer_address(&self, device_id: &str, address: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE sync_peers SET last_address = ?2 WHERE device_id = ?1",
+            params![device_id, address])?;
+        Ok(())
+    }
+
     pub fn set_send_cursor(&self, peer_device_id: &str, origin_device_id: &str, seq: i64) -> Result<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
@@ -141,13 +162,15 @@ impl Db {
     pub fn list_peers(&self) -> Result<Vec<PeerOut>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT device_id, display_name, platform, key_fingerprint, last_sync_at, revoked
+            "SELECT device_id, display_name, platform, key_fingerprint, last_sync_at, revoked,
+                    last_address
              FROM sync_peers ORDER BY paired_at")?;
         let rows = stmt.query_map([], |r| {
             Ok(PeerOut {
                 device_id: r.get(0)?, display_name: r.get(1)?, platform: r.get(2)?,
                 key_fingerprint: r.get(3)?, last_sync_at: r.get(4)?,
                 revoked: r.get::<_, i64>(5)? != 0,
+                last_address: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -372,16 +395,37 @@ impl Db {
             }
             ("event", "create") => {
                 let ws = payload_str(&payload, "workspace_id").unwrap_or_default();
+                let start = payload_str(&payload, "start_date").unwrap_or_default();
+                // Older creates carried only title/start_date; newer
+                // ones carry every field. Default end = start.
+                let end = payload_str(&payload, "end_date").unwrap_or_else(|| start.clone());
                 tx.execute(
-                    "INSERT OR IGNORE INTO events (id, workspace_id, title, start_date, end_date, created_at, updated_at, last_op_id)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5, ?6)",
-                    params![op.entity_id, ws, payload_str(&payload, "title").unwrap_or_default(),
-                            payload_str(&payload, "start_date").unwrap_or_default(), op.created_at, op.op_id])?;
+                    "INSERT OR IGNORE INTO events (id, workspace_id, title, description, start_date, end_date,
+                                                   start_minutes, end_minutes, category, color, location,
+                                                   created_at, updated_at, last_op_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+                    params![op.entity_id, ws,
+                            payload_str(&payload, "title").unwrap_or_default(),
+                            payload_str(&payload, "description").unwrap_or_default(),
+                            start, end,
+                            payload.get("start_minutes").and_then(|v| v.as_i64()),
+                            payload.get("end_minutes").and_then(|v| v.as_i64()),
+                            payload_str(&payload, "category").unwrap_or_else(|| "personal".into()),
+                            payload_str(&payload, "color"),
+                            payload_str(&payload, "location"),
+                            op.created_at, op.op_id])?;
                 tx.execute(
                     "INSERT OR IGNORE INTO search_index (entity_type, entity_id, title, body)
-                     VALUES ('event', ?1, ?2, '')",
-                    params![op.entity_id, payload_str(&payload, "title").unwrap_or_default()])?;
+                     VALUES ('event', ?1, ?2, ?3)",
+                    params![op.entity_id, payload_str(&payload, "title").unwrap_or_default(),
+                            payload_str(&payload, "description").unwrap_or_default()])?;
                 Ok(false)
+            }
+            ("event", "update") => {
+                Self::apply_event_update(tx, op, &payload)
+            }
+            ("event", "delete") => {
+                Self::apply_delete(tx, op, "events", "event")
             }
             _ => Ok(false), // Unknown entity/kind: op is logged; effect skipped.
         }
@@ -436,9 +480,14 @@ impl Db {
     fn field_default(field: &str) -> serde_json::Value {
         match field {
             "blocks" => serde_json::json!([]),
+            // Task dates are nullable. (Event dates are required, but
+            // their base always comes from the create payload, which
+            // carries them; this default is only a last resort.)
             "start_date" | "due_date" => serde_json::Value::Null,
+            "start_minutes" | "end_minutes" | "color" | "location" => serde_json::Value::Null,
             "priority" => serde_json::json!("none"),
             "status" => serde_json::json!("todo"),
+            "category" => serde_json::json!("personal"),
             _ => serde_json::json!(""),
         }
     }
@@ -610,6 +659,122 @@ impl Db {
                 } else {
                     let local_op: String = tx.query_row(
                         "SELECT COALESCE(last_op_id, '') FROM tasks WHERE id = ?1",
+                        params![op.entity_id], |r| r.get(0)).unwrap_or_default();
+                    let mut local_payload = serde_json::json!({ "field": field });
+                    local_payload[field.as_str()] = local;
+                    Self::record_conflict(tx, op, Some(&field), &local_payload, &local_op)?;
+                    Ok(true)
+                }
+            }
+        }
+    }
+
+    fn event_field_value(tx: &Connection, event_id: &str, field: &str) -> Result<serde_json::Value> {
+        let v = match field {
+            "title" | "description" | "start_date" | "end_date" | "category" => {
+                let s: String = tx.query_row(
+                    &format!("SELECT {field} FROM events WHERE id = ?1"),
+                    params![event_id], |r| r.get(0)).unwrap_or_default();
+                serde_json::json!(s)
+            }
+            "start_minutes" | "end_minutes" => {
+                let n: Option<i64> = tx.query_row(
+                    &format!("SELECT {field} FROM events WHERE id = ?1"),
+                    params![event_id], |r| r.get(0)).ok().flatten();
+                match n {
+                    Some(n) => serde_json::json!(n),
+                    None => serde_json::Value::Null,
+                }
+            }
+            "color" | "location" => {
+                let s: Option<String> = tx.query_row(
+                    &format!("SELECT {field} FROM events WHERE id = ?1"),
+                    params![event_id], |r| r.get(0)).ok().flatten();
+                match s {
+                    Some(s) => serde_json::json!(s),
+                    None => serde_json::Value::Null,
+                }
+            }
+            _ => serde_json::Value::Null,
+        };
+        Ok(v)
+    }
+
+    /// Write one event field unconditionally + refresh FTS where
+    /// relevant. Used by fast-forward applies and conflict resolution.
+    fn apply_event_field(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<()> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        let value = payload.get(&field);
+        match field.as_str() {
+            "title" => {
+                let title = payload_str(payload, "title").unwrap_or_default();
+                tx.execute(
+                    "UPDATE events SET title = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![title, op.created_at, op.entity_id])?;
+                tx.execute(
+                    "UPDATE search_index SET title = ?1 WHERE entity_type = 'event' AND entity_id = ?2",
+                    params![title, op.entity_id])?;
+            }
+            "description" => {
+                let desc = payload_str(payload, "description").unwrap_or_default();
+                tx.execute(
+                    "UPDATE events SET description = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![desc, op.created_at, op.entity_id])?;
+                tx.execute(
+                    "UPDATE search_index SET body = ?1 WHERE entity_type = 'event' AND entity_id = ?2",
+                    params![desc, op.entity_id])?;
+            }
+            "start_date" | "end_date" | "category" => {
+                if let Some(s) = value.and_then(|v| v.as_str()) {
+                    tx.execute(
+                        &format!("UPDATE events SET {field} = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL"),
+                        params![s, op.created_at, op.entity_id])?;
+                }
+            }
+            "start_minutes" | "end_minutes" => {
+                let n = value.and_then(|v| v.as_i64());
+                tx.execute(
+                    &format!("UPDATE events SET {field} = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL"),
+                    params![n, op.created_at, op.entity_id])?;
+            }
+            "color" | "location" => {
+                let s = value.and_then(|v| v.as_str());
+                tx.execute(
+                    &format!("UPDATE events SET {field} = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL"),
+                    params![s, op.created_at, op.entity_id])?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Event field updates: the same fast-forward / base-value merge /
+    /// conflict pattern as task updates, over the events table.
+    fn apply_event_update(tx: &Connection, op: &OpRecord, payload: &serde_json::Value) -> Result<bool> {
+        let field = payload_str(payload, "field").unwrap_or_default();
+        match Self::relation(tx, "events", op)? {
+            Relation::FastForward => {
+                Self::apply_event_field(tx, op, payload)?;
+                Self::set_last_op(tx, "events", &op.entity_id, &op.op_id)?;
+                Ok(false)
+            }
+            Relation::WeAreAhead | Relation::UnknownEntity => Ok(false),
+            Relation::Concurrent => {
+                let remote = payload.get(&field).cloned().unwrap_or(serde_json::Value::Null);
+                let local = Self::event_field_value(tx, &op.entity_id, &field)?;
+                let base = Self::field_base_value(tx, op, &field)?;
+                if local == remote {
+                    Self::set_last_op(tx, "events", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if local == base {
+                    Self::apply_event_field(tx, op, payload)?;
+                    Self::set_last_op(tx, "events", &op.entity_id, &op.op_id)?;
+                    Ok(false)
+                } else if remote == base {
+                    Ok(false) // Only we changed it: keep ours.
+                } else {
+                    let local_op: String = tx.query_row(
+                        "SELECT COALESCE(last_op_id, '') FROM events WHERE id = ?1",
                         params![op.entity_id], |r| r.get(0)).unwrap_or_default();
                     let mut local_payload = serde_json::json!({ "field": field });
                     local_payload[field.as_str()] = local;
@@ -957,6 +1122,25 @@ impl Db {
                     Self::apply_task_field(&tx, &pseudo, &winning)?;
                 }
             }
+            "event" => {
+                if winning.get("state").and_then(|v| v.as_str()) == Some("deleted") {
+                    tx.execute("UPDATE events SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                               params![now, entity_id])?;
+                    tx.execute("DELETE FROM search_index WHERE entity_type = 'event' AND entity_id = ?1",
+                               params![entity_id])?;
+                    kind = "delete".to_string();
+                } else if winning.get("state").and_then(|v| v.as_str()) == Some("exists") {
+                    // Keeping local against a remote delete: nothing to change.
+                } else {
+                    let pseudo = OpRecord {
+                        op_id: remote_op_id.clone(), device_id: device.clone(), device_seq: 0,
+                        entity_type: entity_type.clone(), entity_id: entity_id.clone(),
+                        kind: "update".into(), parents: vec![], hlc_physical: now, hlc_logical: 0,
+                        payload_json: winning.to_string(), created_at: now,
+                    };
+                    Self::apply_event_field(&tx, &pseudo, &winning)?;
+                }
+            }
             "board_column" => {
                 if winning.get("state").and_then(|v| v.as_str()) == Some("deleted") {
                     tx.execute("UPDATE board_columns SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
@@ -981,6 +1165,7 @@ impl Db {
         let table = match entity_type.as_str() {
             "page" => "pages",
             "task" => "tasks",
+            "event" => "events",
             "board_column" => "board_columns",
             "board_card" => "board_cards",
             _ => "pages",
@@ -1138,6 +1323,59 @@ mod tests {
         a.delete_task(&task).unwrap();
         sync_both(&a, &b);
         assert!(b.list_tasks(&ws).unwrap().is_empty());
+    }
+
+    #[test]
+    fn event_full_fields_update_and_delete_sync() {
+        let (a, b) = pair();
+        let ws = a.create_workspace("Personal").unwrap();
+        let ev = a.create_event_full(
+            &ws, "Dentist", "Bring x-ray", "2026-12-10", "2026-12-10",
+            Some(570), Some(630), "health", Some("mint".into()), Some("Clinic"),
+        ).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 0);
+        let be = &b.list_events_range(&ws, "2026-12-01", "2026-12-31").unwrap()[0];
+        assert_eq!(be.id, ev);
+        assert_eq!(be.title, "Dentist");
+        assert_eq!(be.description, "Bring x-ray");
+        assert_eq!(be.start_minutes, Some(570));
+        assert_eq!(be.end_minutes, Some(630));
+        assert_eq!(be.category, "health");
+        assert_eq!(be.color.as_deref(), Some("mint"));
+        assert_eq!(be.location.as_deref(), Some("Clinic"));
+        // Field updates travel: retime + move day + clear the location.
+        a.update_event(&ev, "Dentist", "Bring x-ray", "2026-12-11", "2026-12-11",
+                       Some(600), Some(660), "health", Some("mint".into()), None).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 0);
+        let be = &b.list_events_range(&ws, "2026-12-01", "2026-12-31").unwrap()[0];
+        assert_eq!(be.start_date, "2026-12-11");
+        assert_eq!(be.start_minutes, Some(600));
+        assert_eq!(be.location, None);
+        // Delete propagates as a tombstone.
+        a.delete_event(&ev).unwrap();
+        sync_both(&a, &b);
+        assert!(b.list_events_range(&ws, "2026-12-01", "2026-12-31").unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_event_title_edits_conflict() {
+        let (a, b) = pair();
+        let ws = a.create_workspace("Personal").unwrap();
+        let ev = a.create_event_full(
+            &ws, "Meet", "", "2026-12-10", "2026-12-10",
+            Some(540), Some(600), "work", None, None,
+        ).unwrap();
+        sync_both(&a, &b);
+        a.update_event(&ev, "Meet (A)", "", "2026-12-10", "2026-12-10",
+                       Some(540), Some(600), "work", None, None).unwrap();
+        b.update_event(&ev, "Meet (B)", "", "2026-12-10", "2026-12-10",
+                       Some(540), Some(600), "work", None, None).unwrap();
+        let (_ra, rb) = sync_both(&a, &b);
+        assert_eq!(rb.conflicts, 1);
+        let be = &b.list_events_range(&ws, "2026-12-01", "2026-12-31").unwrap()[0];
+        assert_eq!(be.title, "Meet (B)"); // B's local value preserved.
     }
 
     #[test]

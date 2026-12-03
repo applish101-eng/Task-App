@@ -150,10 +150,16 @@ impl SutraApp {
                 if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
                     it.go = Some(TabView::Board);
                 }
-                let sync_label = if self.sync_conflicts.is_empty() {
-                    "Sync".to_string()
-                } else {
+                let sync_label = if !self.sync_conflicts.is_empty() {
                     format!("Sync · {} to resolve", self.sync_conflicts.len())
+                } else if self.sync_auto_state == crate::autosync::AutoState::Syncing {
+                    "Sync · syncing…".to_string()
+                } else if self.sync_auto_pending > 0 {
+                    format!("Sync · {} waiting", self.sync_auto_pending)
+                } else if self.sync_auto_state == crate::autosync::AutoState::PeerDown {
+                    "Sync · peer offline".to_string()
+                } else {
+                    "Sync".to_string()
                 };
                 if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
                     open_sync = true;

@@ -1,0 +1,1094 @@
+//! Calendar workspace: Week (the signature view), Month and Day over
+//! the same events and tasks the rest of the app uses. Dual BS/AD
+//! throughout via the verified sutra-core engine — BS is the primary
+//! label, AD the secondary one. All views read `cal_events` (full
+//! EventRows) and `tasks`; nothing here keeps a second copy of the
+//! data, and moving an event or task writes the real record.
+
+use eframe::egui::{self, RichText};
+use std::time::{SystemTime, UNIX_EPOCH};
+use sutra_core::calendar::{ad_to_bs, bs_to_ad, bs_weekday, days_in_bs_month, AdDate, BsDate};
+use sutra_db::EventRow;
+
+use crate::app::SutraApp;
+use crate::board::parse_ad;
+use crate::calendar::{self, today_ad, BS_MONTHS};
+use crate::components;
+use crate::schedule::{add_days, iso_of};
+use crate::theme::Palette;
+
+pub const HOUR_H: f32 = 46.0;
+const GUTTER_W: f32 = 54.0;
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const AD_MONTHS_FULL: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+pub const CATEGORIES: [(&str, &str); 6] = [
+    ("work", "Work"),
+    ("personal", "Personal"),
+    ("important", "Important"),
+    ("study", "Study"),
+    ("health", "Health"),
+    ("general", "General"),
+];
+
+/// In-flight event drag on the timeline: accumulated pointer delta is
+/// snapped to whole days / 30-minute steps at render and commit time.
+#[derive(Clone)]
+pub struct CalDrag {
+    pub id: String,
+    pub acc: egui::Vec2,
+}
+
+pub fn fmt_minutes(m: i64) -> String {
+    let m = m.rem_euclid(1440);
+    let h24 = m / 60;
+    let mm = m % 60;
+    let suffix = if h24 < 12 { "AM" } else { "PM" };
+    let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 };
+    format!("{h12}:{mm:02} {suffix}")
+}
+
+/// Accepts "9", "9:30", "09:30", "9:30 AM", "21:15".
+pub fn parse_time(s: &str) -> Option<i64> {
+    let t = s.trim().to_lowercase();
+    let (t, pm) = if let Some(x) = t.strip_suffix("pm") {
+        (x.trim().to_string(), Some(true))
+    } else if let Some(x) = t.strip_suffix("am") {
+        (x.trim().to_string(), Some(false))
+    } else {
+        (t, None)
+    };
+    let mut parts = t.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    if !(0..=59).contains(&m) {
+        return None;
+    }
+    let h = match pm {
+        Some(true) => if h == 12 { 12 } else { h + 12 },
+        Some(false) => if h == 12 { 0 } else { h },
+        None => h,
+    };
+    if !(0..=23).contains(&h) {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+fn bs_of(ad: AdDate) -> Option<BsDate> {
+    ad_to_bs(ad).ok()
+}
+
+fn bs_iso(bs: BsDate) -> String {
+    format!("{:04}-{:02}-{:02}", bs.year, bs.month, bs.day)
+}
+
+fn weekday_name(ad: AdDate) -> &'static str {
+    match bs_of(ad) {
+        Some(bs) => WEEKDAYS[(bs_weekday(bs).unwrap_or(0) as usize).min(6)],
+        None => "",
+    }
+}
+
+/// 0 = Sunday for an AD date, via the BS engine.
+fn weekday_idx(ad: AdDate) -> usize {
+    bs_of(ad).map(|bs| bs_weekday(bs).unwrap_or(0) as usize).unwrap_or(0)
+}
+
+fn cat_tint(pal: &Palette, category: &str, color: Option<&str>) -> egui::Color32 {
+    match color.unwrap_or(category) {
+        "work" => pal.sky,
+        "personal" => pal.mint,
+        "important" => pal.peach,
+        "study" => pal.lavender,
+        "health" => pal.pink,
+        "general" => pal.yellow,
+        _ => pal.sky,
+    }
+}
+
+enum CalAction {
+    OpenEvent(EventRow),
+    OpenTask(String),
+    CreateAt(AdDate, i64),
+    CommitDrag { id: String, day_delta: i64, min_delta: i64 },
+}
+
+impl SutraApp {
+    fn week_days(&self) -> [AdDate; 7] {
+        let start = add_days(self.cal_anchor, -(weekday_idx(self.cal_anchor) as i64));
+        let mut out = [start; 7];
+        for (i, d) in out.iter_mut().enumerate() {
+            *d = add_days(start, i as i64);
+        }
+        out
+    }
+
+    fn cal_step(&mut self, dir: i64) {
+        match self.cal_mode {
+            0 => self.cal_anchor = add_days(self.cal_anchor, dir * 7),
+            2 => self.cal_anchor = add_days(self.cal_anchor, dir),
+            _ => {
+                // Month: step the BS month, keep the anchor on its 1st.
+                self.full_cal.step(dir as i32);
+                if let Ok(ad) = bs_to_ad(BsDate {
+                    year: self.full_cal.year,
+                    month: self.full_cal.month,
+                    day: 1,
+                }) {
+                    self.cal_anchor = ad;
+                }
+            }
+        }
+        self.reload_cal_events(false);
+    }
+
+    fn cal_primary_line(&self) -> String {
+        match self.cal_mode {
+            0 => {
+                let days = self.week_days();
+                let (a, b) = (bs_of(days[0]), bs_of(days[6]));
+                match (a, b) {
+                    (Some(a), Some(b)) if a.year == b.year && a.month == b.month => format!(
+                        "{} – {} {} {}",
+                        a.day, b.day, BS_MONTHS[(a.month - 1) as usize], a.year
+                    ),
+                    (Some(a), Some(b)) if a.year == b.year => format!(
+                        "{} {} – {} {} {}",
+                        a.day, BS_MONTHS[(a.month - 1) as usize],
+                        b.day, BS_MONTHS[(b.month - 1) as usize], a.year
+                    ),
+                    (Some(a), Some(b)) => format!(
+                        "{} {} {} – {} {} {}",
+                        a.day, BS_MONTHS[(a.month - 1) as usize], a.year,
+                        b.day, BS_MONTHS[(b.month - 1) as usize], b.year
+                    ),
+                    _ => String::new(),
+                }
+            }
+            1 => match bs_of(self.cal_anchor) {
+                Some(bs) => format!("{} {}", BS_MONTHS[(bs.month - 1) as usize], bs.year),
+                None => String::new(),
+            },
+            _ => match bs_of(self.cal_anchor) {
+                Some(bs) => format!(
+                    "{} {} {} · {}",
+                    bs.day, BS_MONTHS[(bs.month - 1) as usize], bs.year,
+                    weekday_name(self.cal_anchor)
+                ),
+                None => String::new(),
+            },
+        }
+    }
+
+    fn cal_secondary_line(&self) -> String {
+        let fmt = |ad: AdDate| {
+            format!("{} {} {}", ad.day, AD_MONTHS_FULL[(ad.month - 1) as usize], ad.year)
+        };
+        match self.cal_mode {
+            0 => {
+                let days = self.week_days();
+                format!("{} – {}", fmt(days[0]), fmt(days[6]))
+            }
+            1 => match bs_of(self.cal_anchor) {
+                Some(bs) => {
+                    let dim = days_in_bs_month(bs.year, bs.month).unwrap_or(30);
+                    let a = bs_to_ad(BsDate { day: 1, ..bs }).ok();
+                    let b = bs_to_ad(BsDate { day: dim, ..bs }).ok();
+                    match (a, b) {
+                        (Some(a), Some(b)) => format!("{} – {}", fmt(a), fmt(b)),
+                        _ => String::new(),
+                    }
+                }
+                None => String::new(),
+            },
+            _ => fmt(self.cal_anchor),
+        }
+    }
+
+    /// View selector + Today + step chevrons, right-aligned in the
+    /// current row. Extracted so narrow windows can give the controls
+    /// their own row instead of crushing the title lines.
+    fn cal_header_controls(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let seg = ui.allocate_ui(egui::vec2(228.0, 28.0), |ui| {
+                components::segmented(ui, &pal, &["Week", "Month", "Day"], self.cal_mode as usize)
+            });
+            if let Some(m) = seg.inner {
+                self.cal_mode = m as u8;
+                self.layout_dirty = true;
+                if self.cal_mode != 1 {
+                    self.cal_scroll_pending = true;
+                }
+                if self.cal_mode == 1 {
+                    if let Some(bs) = bs_of(self.cal_anchor) {
+                        self.full_cal.year = bs.year;
+                        self.full_cal.month = bs.month;
+                    }
+                }
+            }
+            if components::secondary_button(ui, &pal, "Today").clicked() {
+                self.cal_anchor = today_ad();
+                self.full_cal = calendar::CalState::current();
+                self.cal_scroll_pending = true;
+                self.reload_cal_events(false);
+            }
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 6.0, pal.hover);
+            }
+            crate::icons::chevron(ui.painter(), r, pal.secondary, false);
+            if resp.clicked() {
+                self.cal_step(1);
+            }
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 6.0, pal.hover);
+            }
+            crate::icons::chevron_left(ui.painter(), r, pal.secondary);
+            if resp.clicked() {
+                self.cal_step(-1);
+            }
+        });
+    }
+
+    pub fn calendar_view(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        self.reload_cal_events(false);
+
+        // ---- header ----
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Calendar").size(20.0).strong().color(pal.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::primary_button(ui, "+ Event").clicked() {
+                    let day = if self.cal_mode == 2 { self.cal_anchor } else { today_ad() };
+                    self.open_event_new(day, Some(540));
+                }
+            });
+        });
+        ui.add_space(2.0);
+        let narrow = ui.available_width() < 660.0;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(self.cal_primary_line()).size(16.0).strong().color(pal.text));
+                if !narrow {
+                    ui.label(RichText::new(self.cal_secondary_line()).size(12.0).color(pal.muted));
+                }
+            });
+            if !narrow {
+                self.cal_header_controls(ui);
+            }
+        });
+        if narrow {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                self.cal_header_controls(ui);
+            });
+        }
+        match self.cal_mode {
+            0 => {
+                let days = self.week_days();
+                self.timeline(ui, &days);
+            }
+            1 => self.month_view(ui),
+            _ => {
+                let days = [self.cal_anchor];
+                self.timeline(ui, &days);
+            }
+        }
+
+        if self.ev_open {
+            self.event_editor_window(ui.ctx());
+        }
+    }
+
+    fn month_view(&mut self, ui: &mut egui::Ui) {
+        // Keep the month grid's state in step with the anchor.
+        if let Some(bs) = bs_of(self.cal_anchor) {
+            if self.full_cal.year != bs.year || self.full_cal.month != bs.month {
+                self.full_cal.year = bs.year;
+                self.full_cal.month = bs.month;
+            }
+        }
+        // Annotations from full event rows (multi-day events mark every
+        // covered day) plus non-done tasks on their due date.
+        let mut annotations: std::collections::HashMap<(i32, u32, u32), Vec<String>> =
+            std::collections::HashMap::new();
+        for ev in &self.cal_events {
+            if let (Some(mut cur), Some(end)) = (parse_ad(&ev.start_date), parse_ad(&ev.end_date)) {
+                let end_days = crate::schedule::days_from_civil(end.year, end.month, end.day);
+                for _ in 0..40 {
+                    if let Some(bs) = bs_of(cur) {
+                        annotations.entry((bs.year, bs.month, bs.day)).or_default().push(ev.title.clone());
+                    }
+                    if crate::schedule::days_from_civil(cur.year, cur.month, cur.day) >= end_days {
+                        break;
+                    }
+                    cur = add_days(cur, 1);
+                }
+            }
+        }
+        for t in &self.tasks {
+            if t.status == "done" {
+                continue;
+            }
+            if let Some(due) = &t.due_date {
+                if let Some(bs) = parse_ad(due).and_then(|ad| bs_of(ad)) {
+                    annotations.entry((bs.year, bs.month, bs.day)).or_default().push(t.title.clone());
+                }
+            }
+        }
+        let clicked = calendar::show(ui, &mut self.full_cal, self.selected_bs, &annotations, false);
+        if let Some(d) = clicked {
+            self.selected_bs = d;
+            self.right_cal.year = d.year;
+            self.right_cal.month = d.month;
+            if let Ok(ad) = bs_to_ad(d) {
+                self.cal_anchor = ad;
+                self.cal_mode = 2;
+                self.cal_scroll_pending = true;
+                self.reload_cal_events(false);
+            }
+        }
+    }
+}
+
+fn hour_label(h: i64) -> String {
+    let s = fmt_minutes(h * 60);
+    s.replace(":00 ", " ")
+}
+
+/// Lane-pack one day's timed events: returns (event, start_min,
+/// end_min, lane, lanes). Only single-day timed events live in the
+/// time grid; multi-day events are represented in the all-day strip
+/// (the Google Calendar convention) so they don't swallow a column.
+fn layout_day(events: &[EventRow], day_iso: &str) -> Vec<(EventRow, i64, i64, usize, usize)> {
+    let mut items: Vec<(EventRow, i64, i64)> = events
+        .iter()
+        .filter(|ev| {
+            ev.start_minutes.is_some() && ev.start_date == day_iso && ev.end_date == day_iso
+        })
+        .map(|ev| {
+            let s = ev.start_minutes.unwrap_or(0);
+            let e = ev.end_minutes.unwrap_or(s + 60);
+            (ev.clone(), s, e.max(s + 15))
+        })
+        .collect();
+    items.sort_by_key(|(_, s, e)| (*s, -(*e - *s)));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let mut cluster_end = items[i].2;
+        let mut j = i + 1;
+        while j < items.len() && items[j].1 < cluster_end {
+            cluster_end = cluster_end.max(items[j].2);
+            j += 1;
+        }
+        let mut lane_ends: Vec<i64> = Vec::new();
+        let mut placed: Vec<(usize, usize)> = Vec::new();
+        for k in i..j {
+            let s = items[k].1;
+            let lane = match lane_ends.iter().position(|&end| end <= s) {
+                Some(l) => l,
+                None => {
+                    lane_ends.push(0);
+                    lane_ends.len() - 1
+                }
+            };
+            lane_ends[lane] = items[k].2;
+            placed.push((k, lane));
+        }
+        let lanes = lane_ends.len().max(1);
+        for (k, lane) in placed {
+            out.push((items[k].0.clone(), items[k].1, items[k].2, lane, lanes));
+        }
+        i = j;
+    }
+    out
+}
+
+struct Chip {
+    label: String,
+    tint: egui::Color32,
+    task: bool,
+    action: CalAction,
+}
+
+impl SutraApp {
+    fn timeline(&mut self, ui: &mut egui::Ui, days: &[AdDate]) {
+        let pal = self.pal();
+        let today = today_ad();
+        let avail_w = ui.available_width();
+        let col_w = (avail_w - GUTTER_W) / days.len() as f32;
+        let mut actions: Vec<CalAction> = Vec::new();
+        let mut goto_day: Option<AdDate> = None;
+
+        // ---- day headers ----
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            ui.allocate_exact_size(egui::vec2(GUTTER_W, 52.0), egui::Sense::hover());
+            for day in days {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(col_w, 52.0), egui::Sense::click());
+                let is_today = *day == today;
+                let p = ui.painter();
+                let cx = rect.center().x;
+                let wd = weekday_name(*day);
+                p.text(
+                    egui::pos2(cx, rect.top() + 2.0),
+                    egui::Align2::CENTER_TOP,
+                    if col_w >= 78.0 { wd.to_uppercase() } else { wd[..3].to_uppercase() },
+                    egui::FontId::proportional(9.5),
+                    pal.muted,
+                );
+                if let Some(bs) = bs_of(*day) {
+                    // Very narrow columns show the day number only —
+                    // the month is already in the header line above.
+                    let (label, size) = if col_w < 64.0 {
+                        (bs.day.to_string(), 13.0)
+                    } else if col_w < 84.0 {
+                        (format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize]), 11.0)
+                    } else {
+                        (format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize]), 13.0)
+                    };
+                    p.text(
+                        egui::pos2(cx, rect.top() + 15.0),
+                        egui::Align2::CENTER_TOP,
+                        label,
+                        egui::FontId::proportional(size),
+                        if is_today { pal.accent } else { pal.text },
+                    );
+                }
+                if col_w >= 64.0 {
+                    p.text(
+                        egui::pos2(cx, rect.top() + 33.0),
+                        egui::Align2::CENTER_TOP,
+                        format!("{} {}", crate::calendar::AD_MONTHS[(day.month - 1) as usize], day.day),
+                        egui::FontId::proportional(10.5),
+                        pal.muted,
+                    );
+                }
+                if resp.clicked() && days.len() > 1 {
+                    goto_day = Some(*day);
+                }
+            }
+        });
+
+        // ---- all-day strip ----
+        let mut chips: Vec<Vec<Chip>> = Vec::new();
+        for day in days {
+            let iso = iso_of(*day);
+            let mut day_chips: Vec<Chip> = Vec::new();
+            for ev in &self.cal_events {
+                let all_day = ev.start_minutes.is_none();
+                let multi = ev.start_date != ev.end_date;
+                if (all_day || multi) && ev.start_date.as_str() <= iso.as_str() && ev.end_date.as_str() >= iso.as_str() {
+                    day_chips.push(Chip {
+                        label: ev.title.clone(),
+                        tint: cat_tint(&pal, &ev.category, ev.color.as_deref()),
+                        task: false,
+                        action: CalAction::OpenEvent(ev.clone()),
+                    });
+                }
+            }
+            for t in &self.tasks {
+                if t.status != "done" && t.due_date.as_deref() == Some(iso.as_str()) {
+                    day_chips.push(Chip {
+                        label: t.title.clone(),
+                        tint: pal.faint,
+                        task: true,
+                        action: CalAction::OpenTask(t.id.clone()),
+                    });
+                }
+            }
+            chips.push(day_chips);
+        }
+        let max_chips = chips.iter().map(|c| c.len()).max().unwrap_or(0);
+        let rows = max_chips.clamp(1, 3);
+        let strip_h = rows as f32 * 23.0 + 7.0;
+        {
+            let (strip, _) = ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
+            let p = ui.painter();
+            p.text(
+                strip.min + egui::vec2(GUTTER_W - 8.0, 5.0),
+                egui::Align2::RIGHT_TOP,
+                "All-day",
+                egui::FontId::proportional(10.0),
+                pal.muted,
+            );
+            for (di, day_chips) in chips.iter().enumerate() {
+                let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
+                let show_n = if day_chips.len() > 3 { 2 } else { day_chips.len() };
+                if day_chips.len() > 3 {
+                    p.text(
+                        egui::pos2(x0 + 6.0, strip.top() + 3.0 + 2.0 * 23.0),
+                        egui::Align2::LEFT_TOP,
+                        format!("+{} more", day_chips.len() - 2),
+                        egui::FontId::proportional(10.0),
+                        pal.muted,
+                    );
+                }
+                for (ri, chip) in day_chips.iter().take(show_n).enumerate() {
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(x0 + 3.0, strip.top() + 3.0 + ri as f32 * 23.0),
+                        egui::vec2(col_w - 6.0, 20.0),
+                    );
+                    let resp = ui.interact(r, egui::Id::new(("cal_chip", di, ri, &chip.label)), egui::Sense::click());
+                    p.rect_filled(r, 4.0, chip.tint);
+                    let text_x = if chip.task {
+                        p.rect_stroke(
+                            egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(8.0, 8.0)),
+                            2.0,
+                            egui::Stroke::new(1.2, pal.secondary),
+                        );
+                        r.left() + 19.0
+                    } else {
+                        r.left() + 7.0
+                    };
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        &chip.label,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: egui::FontId::proportional(10.5),
+                            color: pal.text,
+                            ..Default::default()
+                        },
+                    );
+                    job.wrap.max_width = r.right() - text_x - 4.0;
+                    job.wrap.max_rows = 1;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    p.galley(egui::pos2(text_x, r.top() + 3.5), galley, pal.text);
+                    if resp.clicked() {
+                        actions.push(match &chip.action {
+                            CalAction::OpenEvent(ev) => CalAction::OpenEvent(ev.clone()),
+                            CalAction::OpenTask(id) => CalAction::OpenTask(id.clone()),
+                            _ => unreachable!(),
+                        });
+                    }
+                }
+            }
+            p.hline(strip.left()..=strip.right(), strip.bottom() - 0.5, egui::Stroke::new(1.0, pal.border));
+        }
+
+        // ---- time grid ----
+        let mut drag = self.cal_drag.clone();
+        let drag_id = drag.as_ref().map(|d| d.id.clone());
+        let out = egui::ScrollArea::vertical()
+            .id_salt("cal_timeline")
+            .show(ui, |ui| {
+                let (rect, bg) = ui.allocate_exact_size(
+                    egui::vec2(avail_w, 24.0 * HOUR_H),
+                    egui::Sense::click(),
+                );
+                let p = ui.painter();
+                // Today column tint + column separators.
+                for (di, day) in days.iter().enumerate() {
+                    let x = rect.left() + GUTTER_W + di as f32 * col_w;
+                    if *day == today {
+                        p.rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
+                            0.0,
+                            pal.accent_bg,
+                        );
+                    }
+                    p.vline(x, rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
+                }
+                p.vline(rect.right(), rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
+                // Hour lines + gutter labels.
+                for h in 0..=24i64 {
+                    let y = rect.top() + h as f32 * HOUR_H;
+                    p.hline(
+                        (rect.left() + GUTTER_W)..=rect.right(),
+                        y,
+                        egui::Stroke::new(1.0, pal.border),
+                    );
+                    if h < 24 {
+                        p.text(
+                            egui::pos2(rect.left() + GUTTER_W - 8.0, y + 3.0),
+                            egui::Align2::RIGHT_TOP,
+                            hour_label(h),
+                            egui::FontId::proportional(10.0),
+                            pal.muted,
+                        );
+                    }
+                }
+                // Click on empty grid → create at that slot.
+                if bg.clicked() {
+                    if let Some(pos) = bg.interact_pointer_pos() {
+                        let di = (((pos.x - rect.left() - GUTTER_W) / col_w).floor() as usize).min(days.len() - 1);
+                        let mins = (((pos.y - rect.top()) / HOUR_H) * 60.0).floor() as i64;
+                        actions.push(CalAction::CreateAt(days[di], (mins / 30) * 30));
+                    }
+                }
+                // Now line (Asia/Kathmandu minutes, matching the app's
+                // fixed calendar timezone).
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
+                for (di, day) in days.iter().enumerate() {
+                    if *day == today {
+                        let x = rect.left() + GUTTER_W + di as f32 * col_w;
+                        let y = rect.top() + now_min / 60.0 * HOUR_H;
+                        p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, crate::theme::ACCENT));
+                        p.circle_filled(egui::pos2(x + 3.0, y), 3.0, crate::theme::ACCENT);
+                    }
+                }
+                // Timed events.
+                for (di, day) in days.iter().enumerate() {
+                    let iso = iso_of(*day);
+                    let x0 = rect.left() + GUTTER_W + di as f32 * col_w;
+                    for (ev, s, e, lane, lanes) in layout_day(&self.cal_events, &iso) {
+                        let lw = col_w / lanes as f32;
+                        let mut r = egui::Rect::from_min_size(
+                            egui::pos2(
+                                x0 + lane as f32 * lw + 2.0,
+                                rect.top() + s as f32 / 60.0 * HOUR_H + 1.0,
+                            ),
+                            egui::vec2(lw - 4.0, (((e - s) as f32 / 60.0) * HOUR_H - 2.0).max(20.0)),
+                        );
+                        let is_dragged = drag_id.as_deref() == Some(ev.id.as_str());
+                        let mut day_delta = 0i64;
+                        let mut min_delta = 0i64;
+                        if is_dragged {
+                            if let Some(d) = &drag {
+                                day_delta = (d.acc.x / col_w).round() as i64;
+                                min_delta = (((d.acc.y / HOUR_H) * 60.0) / 30.0).round() as i64 * 30;
+                                r = r.translate(egui::vec2(
+                                    day_delta as f32 * col_w,
+                                    min_delta as f32 / 60.0 * HOUR_H,
+                                ));
+                            }
+                        }
+                        let resp = ui.interact(
+                            r,
+                            egui::Id::new(("cal_ev", &ev.id)),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if resp.drag_started() {
+                            drag = Some(CalDrag { id: ev.id.clone(), acc: egui::Vec2::ZERO });
+                        }
+                        if resp.dragged() && drag_id.as_deref() == Some(ev.id.as_str()) {
+                            if let Some(d) = &mut drag {
+                                d.acc += resp.drag_delta();
+                            }
+                        }
+                        let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
+                        p.rect_filled(r, 6.0, tint);
+                        if is_dragged {
+                            p.rect_stroke(r, 6.0, egui::Stroke::new(1.6, pal.accent));
+                        }
+                        p.rect_filled(
+                            egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
+                            2.0,
+                            pal.accent,
+                        );
+                        // Truncate the title to the card's real width
+                        // instead of letting the galley break mid-word.
+                        let max_chars = (((r.width() - 12.0) / 5.6) as usize).max(3);
+                        let title: String = if ev.title.chars().count() > max_chars {
+                            format!("{}…", ev.title.chars().take(max_chars - 1).collect::<String>())
+                        } else {
+                            ev.title.clone()
+                        };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            &title,
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(11.0),
+                                color: pal.text,
+                                ..Default::default()
+                            },
+                        );
+                        if r.height() >= 36.0 && lanes == 1 && r.width() >= 64.0 {
+                            job.append(
+                                &format!("\n{} – {}", fmt_minutes(s), fmt_minutes(e)),
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: egui::FontId::proportional(9.5),
+                                    color: pal.secondary,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        job.wrap.max_width = r.width() - 12.0;
+                        job.wrap.max_rows = if r.height() >= 36.0 { 2 } else { 1 };
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        p.galley(r.min + egui::vec2(8.0, 3.0), galley, pal.text);
+                        if resp.drag_stopped() && is_dragged {
+                            actions.push(CalAction::CommitDrag {
+                                id: ev.id.clone(),
+                                day_delta,
+                                min_delta,
+                            });
+                            drag = None;
+                        } else if resp.clicked() {
+                            actions.push(CalAction::OpenEvent(ev.clone()));
+                        }
+                    }
+                }
+            });
+        if self.cal_scroll_pending {
+            let mut state = out.state;
+            state.offset.y = 6.5 * HOUR_H;
+            state.store(ui.ctx(), out.id);
+            self.cal_scroll_pending = false;
+        }
+        self.cal_drag = drag;
+
+        // ---- apply actions ----
+        if let Some(day) = goto_day {
+            self.cal_anchor = day;
+            self.cal_mode = 2;
+            self.cal_scroll_pending = true;
+            self.layout_dirty = true;
+            self.reload_cal_events(false);
+        }
+        for action in actions {
+            match action {
+                CalAction::OpenEvent(ev) => self.open_event_edit(&ev),
+                CalAction::OpenTask(id) => self.open_card_detail(&id),
+                CalAction::CreateAt(day, mins) => self.open_event_new(day, Some(mins.clamp(0, 1380))),
+                CalAction::CommitDrag { id, day_delta, min_delta } => {
+                    self.commit_event_drag(&id, day_delta, min_delta);
+                }
+            }
+        }
+    }
+
+    fn commit_event_drag(&mut self, id: &str, day_delta: i64, min_delta: i64) {
+        if day_delta == 0 && min_delta == 0 {
+            return;
+        }
+        let Some(ev) = self.cal_events.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        let (Some(sd), Some(ed)) = (parse_ad(&ev.start_date), parse_ad(&ev.end_date)) else {
+            return;
+        };
+        let new_start = iso_of(add_days(sd, day_delta));
+        let new_end = iso_of(add_days(ed, day_delta));
+        let (sm, em) = if ev.start_date == ev.end_date {
+            match (ev.start_minutes, ev.end_minutes) {
+                (Some(s), Some(e)) => {
+                    let dur = (e - s).max(15);
+                    let ns = (s + min_delta).clamp(0, 1440 - dur);
+                    (Some(ns), Some(ns + dur))
+                }
+                other => other,
+            }
+        } else {
+            (ev.start_minutes, ev.end_minutes)
+        };
+        if let Some(db) = &self.db {
+            if db
+                .update_event(
+                    &ev.id, &ev.title, &ev.description, &new_start, &new_end, sm, em,
+                    &ev.category, ev.color.as_deref(), ev.location.as_deref(),
+                )
+                .is_ok()
+            {
+                self.reload_events();
+                self.reload_cal_events(true);
+            }
+        }
+    }
+}
+
+impl SutraApp {
+    pub fn open_event_new(&mut self, day: AdDate, start_min: Option<i64>) {
+        self.ev_open = true;
+        self.ev_id = None;
+        self.ev_title = String::new();
+        self.ev_desc = String::new();
+        self.ev_ad_start = iso_of(day);
+        self.ev_ad_end = iso_of(day);
+        self.ev_bs_start = bs_of(day).map(bs_iso).unwrap_or_default();
+        self.ev_bs_end = self.ev_bs_start.clone();
+        self.ev_all_day = start_min.is_none();
+        let s = start_min.unwrap_or(540);
+        self.ev_start_time = fmt_minutes(s);
+        self.ev_end_time = fmt_minutes(s + 60);
+        self.ev_category = "personal".to_string();
+        self.ev_location = String::new();
+        self.ev_err = None;
+        self.ev_delete_armed = false;
+    }
+
+    pub fn open_event_edit(&mut self, ev: &EventRow) {
+        self.ev_open = true;
+        self.ev_id = Some(ev.id.clone());
+        self.ev_title = ev.title.clone();
+        self.ev_desc = ev.description.clone();
+        self.ev_ad_start = ev.start_date.clone();
+        self.ev_ad_end = ev.end_date.clone();
+        self.ev_bs_start = parse_ad(&ev.start_date).and_then(bs_of).map(bs_iso).unwrap_or_default();
+        self.ev_bs_end = parse_ad(&ev.end_date).and_then(bs_of).map(bs_iso).unwrap_or_default();
+        self.ev_all_day = ev.start_minutes.is_none();
+        self.ev_start_time = ev.start_minutes.map(fmt_minutes).unwrap_or_else(|| "9:00 AM".into());
+        self.ev_end_time = ev.end_minutes.map(fmt_minutes).unwrap_or_else(|| "10:00 AM".into());
+        self.ev_category = ev.category.clone();
+        self.ev_location = ev.location.clone().unwrap_or_default();
+        self.ev_err = None;
+        self.ev_delete_armed = false;
+    }
+
+    fn ev_save(&mut self) -> Result<(), String> {
+        let title = self.ev_title.trim().to_string();
+        if title.is_empty() {
+            return Err("Give the event a title.".into());
+        }
+        let start = parse_ad(&self.ev_ad_start)
+            .or_else(|| parse_ad(&self.ev_bs_start).and_then(|bs| {
+                bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }).ok()
+            }))
+            .ok_or("The start date isn't a valid AD or BS date (YYYY-MM-DD).")?;
+        let end = parse_ad(&self.ev_ad_end)
+            .or_else(|| parse_ad(&self.ev_bs_end).and_then(|bs| {
+                bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }).ok()
+            }))
+            .ok_or("The end date isn't a valid AD or BS date (YYYY-MM-DD).")?;
+        let start_days = crate::schedule::days_from_civil(start.year, start.month, start.day);
+        let end_days = crate::schedule::days_from_civil(end.year, end.month, end.day);
+        if end_days < start_days {
+            return Err("The end date is before the start date.".into());
+        }
+        let (sm, em) = if self.ev_all_day {
+            (None, None)
+        } else {
+            let s = parse_time(&self.ev_start_time)
+                .ok_or("The start time isn't valid (e.g. 9:30 AM).")?;
+            let mut e = parse_time(&self.ev_end_time)
+                .ok_or("The end time isn't valid (e.g. 10:30 AM).")?;
+            if end_days == start_days && e <= s {
+                return Err("The end time must be after the start time.".into());
+            }
+            if e <= s {
+                e = s + 60;
+            }
+            (Some(s), Some(e))
+        };
+        let location = {
+            let l = self.ev_location.trim();
+            if l.is_empty() { None } else { Some(l.to_string()) }
+        };
+        let Some(db) = &self.db else {
+            return Err("Database unavailable.".into());
+        };
+        let result = match &self.ev_id {
+            Some(id) => db.update_event(
+                id, &title, &self.ev_desc, &iso_of(start), &iso_of(end), sm, em,
+                &self.ev_category, Some(self.ev_category.as_str()), location.as_deref(),
+            ),
+            None => db.create_event_full(
+                &self.workspace_id, &title, &self.ev_desc, &iso_of(start), &iso_of(end),
+                sm, em, &self.ev_category, Some(self.ev_category.as_str()), location.as_deref(),
+            ).map(|_| ()),
+        };
+        result.map_err(|e| e.to_string())?;
+        self.ev_open = false;
+        self.reload_events();
+        self.reload_cal_events(true);
+        Ok(())
+    }
+
+    pub fn event_editor_window(&mut self, ctx: &egui::Context) {
+        let pal = self.pal();
+        let mut open = self.ev_open;
+        let mut do_save = false;
+        let mut do_delete = false;
+        let editing = self.ev_id.is_some();
+
+        egui::Window::new("")
+            .id(egui::Id::new("event_editor"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(500.0, 600.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(14.0)
+                    .inner_margin(egui::Margin::same(18.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if editing { "Event" } else { "New event" })
+                            .size(17.0)
+                            .strong()
+                            .color(pal.text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if components::icon_button(ui, &pal, crate::icons::Icon::X, "Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ev_title)
+                            .hint_text("Event title")
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Heading),
+                    );
+                    ui.add_space(8.0);
+                    ui.checkbox(&mut self.ev_all_day, "All-day");
+                    ui.add_space(6.0);
+
+                    // Dates: AD and BS fields kept in sync both ways.
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Start · AD").size(11.0).color(pal.muted));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.ev_ad_start)
+                                    .desired_width(150.0),
+                            );
+                            if r.changed() {
+                                if let Some(ad) = parse_ad(&self.ev_ad_start) {
+                                    if let Some(bs) = bs_of(ad) {
+                                        self.ev_bs_start = bs_iso(bs);
+                                    }
+                                }
+                            }
+                            ui.label(RichText::new("Start · BS").size(11.0).color(pal.muted));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.ev_bs_start)
+                                    .desired_width(150.0),
+                            );
+                            if r.changed() {
+                                if let Some(bs) = parse_ad(&self.ev_bs_start) {
+                                    if let Ok(ad) = bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }) {
+                                        self.ev_ad_start = iso_of(ad);
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(16.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("End · AD").size(11.0).color(pal.muted));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.ev_ad_end)
+                                    .desired_width(150.0),
+                            );
+                            if r.changed() {
+                                if let Some(ad) = parse_ad(&self.ev_ad_end) {
+                                    if let Some(bs) = bs_of(ad) {
+                                        self.ev_bs_end = bs_iso(bs);
+                                    }
+                                }
+                            }
+                            ui.label(RichText::new("End · BS").size(11.0).color(pal.muted));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.ev_bs_end)
+                                    .desired_width(150.0),
+                            );
+                            if r.changed() {
+                                if let Some(bs) = parse_ad(&self.ev_bs_end) {
+                                    if let Ok(ad) = bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }) {
+                                        self.ev_ad_end = iso_of(ad);
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    if !self.ev_all_day {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Start time").size(11.0).color(pal.muted));
+                                ui.add(egui::TextEdit::singleline(&mut self.ev_start_time).desired_width(110.0));
+                            });
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("End time").size(11.0).color(pal.muted));
+                                ui.add(egui::TextEdit::singleline(&mut self.ev_end_time).desired_width(110.0));
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+
+                    ui.label(RichText::new("Category").size(11.0).color(pal.muted));
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, label) in CATEGORIES {
+                            let selected = self.ev_category == key;
+                            let tint = cat_tint(&pal, key, None);
+                            let btn = egui::Button::new(RichText::new(label).size(12.0).color(pal.text))
+                                .fill(if selected { tint } else { pal.faint })
+                                .rounding(12.0);
+                            if ui.add(btn).clicked() {
+                                self.ev_category = key.to_string();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    ui.label(RichText::new("Location").size(11.0).color(pal.muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ev_location)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Notes").size(11.0).color(pal.muted));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.ev_desc)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3),
+                    );
+
+                    if let Some(err) = &self.ev_err {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err.clone()).size(12.0).color(crate::theme::DANGER));
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if editing {
+                            let label = if self.ev_delete_armed { "Confirm delete" } else { "Delete" };
+                            if components::secondary_button(ui, &pal, label).clicked() {
+                                if self.ev_delete_armed {
+                                    do_delete = true;
+                                } else {
+                                    self.ev_delete_armed = true;
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if components::primary_button(ui, "Save").clicked() {
+                                do_save = true;
+                            }
+                            if components::secondary_button(ui, &pal, "Cancel").clicked() {
+                                open = false;
+                            }
+                        });
+                    });
+                });
+            });
+
+        self.ev_open = open;
+        if do_delete {
+            if let (Some(db), Some(id)) = (&self.db, &self.ev_id) {
+                if db.delete_event(id).is_ok() {
+                    self.ev_open = false;
+                    self.reload_events();
+                    self.reload_cal_events(true);
+                }
+            }
+        }
+        if do_save {
+            if let Err(e) = self.ev_save() {
+                self.ev_err = Some(e);
+                self.ev_open = true;
+            }
+        }
+    }
+}

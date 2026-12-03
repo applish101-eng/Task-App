@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, AdDate, BsDate};
 use eframe::egui;
-use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOut, PageRow, PeerOut, TaskOut};
+use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOut, EventRow, PageRow, PeerOut, TaskOut};
 
 use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
@@ -85,6 +85,30 @@ pub struct SutraApp {
     pub new_column_text: String,
     pub renaming_column: Option<(String, String)>,
     pub board_mode: u8, // 0 = Board, 1 = Schedule, 2 = List
+    // Calendar workspace (calws.rs): mode 0 = Week, 1 = Month, 2 = Day.
+    pub cal_mode: u8,
+    pub cal_anchor: AdDate,
+    pub cal_events: Vec<EventRow>,
+    pub cal_events_from: String,
+    pub cal_events_to: String,
+    pub cal_scroll_pending: bool,
+    pub cal_drag: Option<crate::calws::CalDrag>,
+    // Event editor window state.
+    pub ev_open: bool,
+    pub ev_id: Option<String>,
+    pub ev_title: String,
+    pub ev_desc: String,
+    pub ev_ad_start: String,
+    pub ev_bs_start: String,
+    pub ev_ad_end: String,
+    pub ev_bs_end: String,
+    pub ev_all_day: bool,
+    pub ev_start_time: String,
+    pub ev_end_time: String,
+    pub ev_category: String,
+    pub ev_location: String,
+    pub ev_err: Option<String>,
+    pub ev_delete_armed: bool,
     pub adding_column: bool,
     pub adding_column_focus: bool,
     pub board_search: String,
@@ -119,6 +143,15 @@ pub struct SutraApp {
     pub sync_peers: Vec<PeerOut>,
     pub sync_conflicts: Vec<ConflictOut>,
     pub sync_seen_applied: u64,
+    // Automatic background sync (coordinator in autosync.rs). The
+    // status fields are a snapshot refreshed by poll_sync for the
+    // sidebar label and the Sync window.
+    pub autosync: Option<std::sync::Arc<crate::autosync::AutoSync>>,
+    pub sync_auto_enabled: bool,
+    pub sync_auto_state: crate::autosync::AutoState,
+    pub sync_auto_pending: i64,
+    pub sync_auto_last_ms: Option<i64>,
+    pub sync_auto_error: Option<String>,
 }
 
 const LAYOUT_KEY: &str = "ui.layout";
@@ -191,6 +224,28 @@ impl SutraApp {
                 _ => Appearance::Light,
             },
             layout_dirty: false,
+            cal_mode: 0,
+            cal_anchor: today,
+            cal_events: Vec::new(),
+            cal_events_from: String::new(),
+            cal_events_to: String::new(),
+            cal_scroll_pending: true,
+            cal_drag: None,
+            ev_open: false,
+            ev_id: None,
+            ev_title: String::new(),
+            ev_desc: String::new(),
+            ev_ad_start: String::new(),
+            ev_bs_start: String::new(),
+            ev_ad_end: String::new(),
+            ev_bs_end: String::new(),
+            ev_all_day: false,
+            ev_start_time: String::new(),
+            ev_end_time: String::new(),
+            ev_category: "personal".to_string(),
+            ev_location: String::new(),
+            ev_err: None,
+            ev_delete_armed: false,
             selected_bs,
             right_cal: CalState::current(),
             quick_task: String::new(),
@@ -239,6 +294,12 @@ impl SutraApp {
             sync_peers: Vec::new(),
             sync_conflicts: Vec::new(),
             sync_seen_applied: 0,
+            autosync: None,
+            sync_auto_enabled: true,
+            sync_auto_state: crate::autosync::AutoState::Idle,
+            sync_auto_pending: 0,
+            sync_auto_last_ms: None,
+            sync_auto_error: None,
         };
         app.open_db();
         app
@@ -318,7 +379,36 @@ impl SutraApp {
             std::thread::spawn(move || crate::syncnet::run_server(db2, shared2));
         }
         self.sync_shared = Some(shared.clone());
+        // Automatic background sync: a coordinator thread that keeps
+        // paired devices in sync without the user pressing anything.
+        let auto_enabled = db
+            .get_setting("sync.auto")
+            .ok()
+            .flatten()
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true);
+        self.sync_auto_enabled = auto_enabled;
+        let auto = crate::autosync::AutoSync::new(auto_enabled);
+        {
+            let (db3, shared3, auto3) = (db.clone(), shared.clone(), auto.clone());
+            std::thread::spawn(move || crate::autosync::run(db3, shared3, auto3));
+        }
+        self.autosync = Some(auto);
         self.refresh_sync_lists();
+        // Headless content hooks for the auto-sync live test: create a
+        // page/task through the real op-log path at startup.
+        if let Ok(title) = std::env::var("SUTRA_MAKE_PAGE") {
+            let _ = db.create_page(&self.workspace_id, None, &title);
+        }
+        if let Ok(title) = std::env::var("SUTRA_MAKE_TASK") {
+            let _ = db.create_task(&self.workspace_id, &title);
+        }
+        if std::env::var("SUTRA_OPEN_EVENT").is_ok() {
+            self.reload_cal_events(true);
+            if let Some(ev) = self.cal_events.first().cloned() {
+                self.open_event_edit(&ev);
+            }
+        }
         if let Ok(addr) = std::env::var("SUTRA_SYNC_TO") {
             let code = std::env::var("SUTRA_SYNC_CODE").ok().or_else(|| {
                 std::env::var("SUTRA_SYNC_CODE_FILE")
@@ -370,9 +460,25 @@ impl SutraApp {
         self.sync_rx = Some(rx);
         self.sync_running = true;
         self.sync_status = format!("Syncing with {addr}…");
+        crate::syncnet::set_session_busy(&shared, true);
         std::thread::spawn(move || {
             let _ = tx.send(crate::syncnet::sync_with_address(db, shared, &addr, code));
         });
+    }
+
+    /// Toggle automatic background sync (persisted per device). When
+    /// switched on, the coordinator is poked to sync promptly.
+    pub fn set_auto_sync(&mut self, on: bool) {
+        self.sync_auto_enabled = on;
+        if let Some(auto) = &self.autosync {
+            auto.enabled.store(on, std::sync::atomic::Ordering::SeqCst);
+            if on {
+                auto.poke();
+            }
+        }
+        if let Some(db) = &self.db {
+            let _ = db.set_setting("sync.auto", if on { "true" } else { "false" });
+        }
     }
 
     /// Per-frame sync housekeeping: collect finished syncs, notice ops
@@ -389,6 +495,9 @@ impl SutraApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.sync_rx = None;
                     self.sync_running = false;
+                    if let Some(shared) = &self.sync_shared {
+                        crate::syncnet::set_session_busy(shared, false);
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -396,6 +505,9 @@ impl SutraApp {
         if let Some(result) = finished {
             self.sync_rx = None;
             self.sync_running = false;
+            if let Some(shared) = &self.sync_shared {
+                crate::syncnet::set_session_busy(shared, false);
+            }
             match result {
                 Ok(o) if o.status == "needs_pairing" => {
                     self.sync_status = format!(
@@ -428,6 +540,17 @@ impl SutraApp {
                 self.refresh_sync_lists();
             }
         }
+        // Refresh the auto-sync snapshot for the sidebar and the Sync
+        // window, and keep it ticking over while the app is open.
+        if let Some(auto) = &self.autosync {
+            if let Ok(s) = auto.status.lock() {
+                self.sync_auto_state = s.state;
+                self.sync_auto_pending = s.pending_total;
+                self.sync_auto_last_ms = s.last_sync_ms;
+                self.sync_auto_error = s.last_error.clone();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
     }
 
     /// After remote ops land, converge on the shared workspace (a sync
@@ -442,6 +565,7 @@ impl SutraApp {
         self.reload_pages();
         self.reload_tasks();
         self.reload_events();
+        self.reload_cal_events(true);
         self.reload_board();
     }
 
@@ -498,6 +622,9 @@ impl SutraApp {
                 if let Some(m) = v["board_mode"].as_u64() {
                     self.board_mode = (m as u8).min(2);
                 }
+                if let Some(m) = v["cal_mode"].as_u64() {
+                    self.cal_mode = (m as u8).min(2);
+                }
             }
         }
         if let Ok(Some(json)) = db.get_setting(RECENTS_KEY) {
@@ -546,6 +673,7 @@ impl SutraApp {
                 Appearance::Glass => "glass",
             },
             "board_mode": self.board_mode,
+            "cal_mode": self.cal_mode,
         })
         .to_string();
         let _ = db.set_setting(LAYOUT_KEY, &json);
@@ -614,6 +742,27 @@ impl SutraApp {
             if let Ok(events) = db.list_events(&self.workspace_id) {
                 self.events = events;
             }
+        }
+    }
+
+    /// Load the full event rows around the calendar anchor (anchor
+    /// ±45 days covers the Week, Month and Day views). Reloads when
+    /// forced or when the cached range no longer covers the window.
+    pub fn reload_cal_events(&mut self, force: bool) {
+        let Some(db) = &self.db else { return };
+        let from = crate::schedule::iso_of(crate::schedule::add_days(self.cal_anchor, -45));
+        let to = crate::schedule::iso_of(crate::schedule::add_days(self.cal_anchor, 45));
+        if !force
+            && !self.cal_events_from.is_empty()
+            && self.cal_events_from <= from
+            && self.cal_events_to >= to
+        {
+            return;
+        }
+        if let Ok(rows) = db.list_events_range(&self.workspace_id, &from, &to) {
+            self.cal_events = rows;
+            self.cal_events_from = from;
+            self.cal_events_to = to;
         }
     }
 
