@@ -184,12 +184,40 @@ pub fn task_card_face(
                     }
                     if let Some(iso) = due {
                         if let Some(label) = due_label(iso) {
-                            let today_iso = crate::calendar::today_ad();
-                            let today_str = format!(
-                                "{}-{:02}-{:02}",
-                                today_iso.year, today_iso.month, today_iso.day
-                            );
-                            let overdue = !done && iso < today_str.as_str();
+                            // Due-badge states (the Trello scheme):
+                            // done = green, due today/tomorrow = amber,
+                            // just overdue = solid red, long overdue =
+                            // light pink, otherwise neutral.
+                            let today = crate::calendar::today_ad();
+                            let t_days = crate::schedule::days_from_civil(
+                                today.year, today.month, today.day);
+                            let d_days = parse_ad(iso).map(|d| {
+                                crate::schedule::days_from_civil(d.year, d.month, d.day)
+                            });
+                            let (fill, fg): (Color32, Color32) = if done {
+                                (pal.mint, if pal.dark {
+                                    Color32::from_rgb(96, 205, 155)
+                                } else {
+                                    Color32::from_rgb(28, 125, 82)
+                                })
+                            } else {
+                                match d_days {
+                                    Some(d) if d < t_days && t_days - d >= 2 => {
+                                        (pal.pink, theme::DANGER)
+                                    }
+                                    Some(d) if d < t_days => {
+                                        (theme::DANGER, Color32::WHITE)
+                                    }
+                                    Some(d) if d - t_days <= 1 => {
+                                        (pal.yellow, if pal.dark {
+                                            Color32::from_rgb(224, 186, 96)
+                                        } else {
+                                            Color32::from_rgb(146, 110, 20)
+                                        })
+                                    }
+                                    _ => (pal.faint, pal.secondary),
+                                }
+                            };
                             let text = match start {
                                 Some(s) if Some(s) != due => {
                                     match due_label(s) {
@@ -199,13 +227,7 @@ pub fn task_card_face(
                                 }
                                 _ => label,
                             };
-                            chip(
-                                ui,
-                                if overdue { pal.pink } else { pal.faint },
-                                None,
-                                &text,
-                                if overdue { theme::DANGER } else { pal.secondary },
-                            );
+                            chip(ui, fill, None, &text, fg);
                         }
                     }
                     if has_notes {

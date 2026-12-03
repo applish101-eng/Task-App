@@ -362,6 +362,14 @@ fn hour_label(h: i64) -> String {
     s.replace(":00 ", " ")
 }
 
+/// Blend colour `a` toward colour `b` by t (0 = a, 1 = b). Used to
+/// soften the Saturday column and to dim past events (Skylight's
+/// "dim past events" calm cue).
+fn blend(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    egui::Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
 /// Lane-pack one day's timed events: returns (event, start_min,
 /// end_min, lane, lanes). Only single-day timed events live in the
 /// time grid; multi-day events are represented in the all-day strip
@@ -486,9 +494,15 @@ impl SutraApp {
                 let all_day = ev.start_minutes.is_none();
                 let multi = ev.start_date != ev.end_date;
                 if (all_day || multi) && ev.start_date.as_str() <= iso.as_str() && ev.end_date.as_str() >= iso.as_str() {
+                    let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
+                    let tint = if iso.as_str() < iso_of(today).as_str() {
+                        blend(tint, pal.surface, 0.5)
+                    } else {
+                        tint
+                    };
                     day_chips.push(Chip {
                         label: ev.title.clone(),
-                        tint: cat_tint(&pal, &ev.category, ev.color.as_deref()),
+                        tint,
                         task: false,
                         action: CalAction::OpenEvent(ev.clone()),
                     });
@@ -585,9 +599,17 @@ impl SutraApp {
                     egui::Sense::click(),
                 );
                 let p = ui.painter();
-                // Today column tint + column separators.
+                // Saturday shading (Nepal's weekly holiday), today
+                // column tint, column separators.
                 for (di, day) in days.iter().enumerate() {
                     let x = rect.left() + GUTTER_W + di as f32 * col_w;
+                    if weekday_idx(*day) == 6 {
+                        p.rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
+                            0.0,
+                            blend(pal.pink, pal.workspace, 0.55),
+                        );
+                    }
                     if *day == today {
                         p.rect_filled(
                             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
@@ -678,7 +700,14 @@ impl SutraApp {
                                 d.acc += resp.drag_delta();
                             }
                         }
+                        // Past events are dimmed toward the surface
+                        // so the eye lands on what's ahead.
+                        let past = iso.as_str() < iso_of(today).as_str()
+                            || (iso.as_str() == iso_of(today).as_str()
+                                && (e as f32) <= now_min);
                         let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
+                        let tint = if past { blend(tint, pal.surface, 0.5) } else { tint };
+                        let title_color = if past { pal.muted } else { pal.text };
                         p.rect_filled(r, 6.0, tint);
                         if is_dragged {
                             p.rect_stroke(r, 6.0, egui::Stroke::new(1.6, pal.accent));
@@ -686,7 +715,7 @@ impl SutraApp {
                         p.rect_filled(
                             egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
                             2.0,
-                            pal.accent,
+                            if past { blend(pal.accent, pal.surface, 0.5) } else { pal.accent },
                         );
                         // Truncate the title to the card's real width
                         // instead of letting the galley break mid-word.
@@ -702,7 +731,7 @@ impl SutraApp {
                             0.0,
                             egui::TextFormat {
                                 font_id: egui::FontId::proportional(11.0),
-                                color: pal.text,
+                                color: title_color,
                                 ..Default::default()
                             },
                         );
@@ -712,7 +741,7 @@ impl SutraApp {
                                 0.0,
                                 egui::TextFormat {
                                     font_id: egui::FontId::proportional(9.5),
-                                    color: pal.secondary,
+                                    color: if past { pal.muted } else { pal.secondary },
                                     ..Default::default()
                                 },
                             );
