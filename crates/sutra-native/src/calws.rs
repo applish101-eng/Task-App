@@ -419,7 +419,11 @@ fn layout_day(events: &[EventRow], day_iso: &str) -> Vec<(EventRow, i64, i64, us
     out
 }
 
-struct Chip {
+/// One item in the all-day strip: a bar spanning one or more day
+/// columns (continuous across days, like the reference calendar UIs).
+struct StripItem {
+    start: usize,
+    end: usize,
     label: String,
     tint: egui::Color32,
     task: bool,
@@ -455,20 +459,58 @@ impl SutraApp {
                 if let Some(bs) = bs_of(*day) {
                     // Very narrow columns show the day number only —
                     // the month is already in the header line above.
-                    let (label, size) = if col_w < 64.0 {
-                        (bs.day.to_string(), 13.0)
-                    } else if col_w < 84.0 {
-                        (format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize]), 11.0)
+                    // Today gets a filled disc behind its number (the
+                    // reference calendars' unmistakable marker).
+                    let num = bs.day.to_string();
+                    let size = if col_w < 84.0 && col_w >= 64.0 { 11.0 } else { 13.0 };
+                    if is_today {
+                        let month = if col_w >= 64.0 {
+                            BS_MONTHS[(bs.month - 1) as usize]
+                        } else {
+                            ""
+                        };
+                        let num_g = ui.fonts(|f| {
+                            f.layout_no_wrap(num.clone(), egui::FontId::proportional(size), egui::Color32::WHITE)
+                        });
+                        let mon_g = if month.is_empty() {
+                            None
+                        } else {
+                            Some(ui.fonts(|f| {
+                                f.layout_no_wrap(month.to_string(), egui::FontId::proportional(size), pal.accent)
+                            }))
+                        };
+                        let num_w = num_g.size().x;
+                        let total = num_w
+                            + mon_g.as_ref().map(|g| 4.0 + g.size().x).unwrap_or(0.0);
+                        let start_x = cx - total / 2.0;
+                        let cy = rect.top() + 15.0 + size * 0.62;
+                        p.circle_filled(
+                            egui::pos2(start_x + num_w / 2.0, cy),
+                            size * 0.92,
+                            pal.accent,
+                        );
+                        p.galley(egui::pos2(start_x, rect.top() + 15.0), num_g, egui::Color32::WHITE);
+                        if let Some(g) = mon_g {
+                            p.galley(
+                                egui::pos2(start_x + num_w + 4.0, rect.top() + 15.0),
+                                g,
+                                pal.accent,
+                            );
+                        }
                     } else {
-                        (format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize]), 13.0)
-                    };
-                    p.text(
-                        egui::pos2(cx, rect.top() + 15.0),
-                        egui::Align2::CENTER_TOP,
-                        label,
-                        egui::FontId::proportional(size),
-                        if is_today { pal.accent } else { pal.text },
-                    );
+                        let label = if col_w < 64.0 {
+                            num.clone()
+                        } else {
+                            format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize])
+                        };
+                        p.text(
+                            egui::pos2(cx, rect.top() + 15.0),
+                            egui::Align2::CENTER_TOP,
+                            label,
+                            egui::FontId::proportional(size),
+                            pal.text,
+                        );
+                    }
                 }
                 if col_w >= 64.0 {
                     p.text(
@@ -485,22 +527,28 @@ impl SutraApp {
             }
         });
 
-        // ---- all-day strip ----
-        let mut chips: Vec<Vec<Chip>> = Vec::new();
-        for day in days {
-            let iso = iso_of(*day);
-            let mut day_chips: Vec<Chip> = Vec::new();
-            for ev in &self.cal_events {
-                let all_day = ev.start_minutes.is_none();
-                let multi = ev.start_date != ev.end_date;
-                if (all_day || multi) && ev.start_date.as_str() <= iso.as_str() && ev.end_date.as_str() >= iso.as_str() {
+        // ---- all-day strip: continuous spanning bars ----
+        let today_iso = iso_of(today);
+        let mut items: Vec<StripItem> = Vec::new();
+        for ev in &self.cal_events {
+            let all_day = ev.start_minutes.is_none();
+            let multi = ev.start_date != ev.end_date;
+            if !(all_day || multi) {
+                continue;
+            }
+            let start = days.iter().position(|d| iso_of(*d).as_str() >= ev.start_date.as_str());
+            let end = days.iter().rposition(|d| iso_of(*d).as_str() <= ev.end_date.as_str());
+            if let (Some(s), Some(e)) = (start, end) {
+                if s <= e {
                     let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
-                    let tint = if iso.as_str() < iso_of(today).as_str() {
+                    let tint = if ev.end_date.as_str() < today_iso.as_str() {
                         blend(tint, pal.surface, 0.5)
                     } else {
                         tint
                     };
-                    day_chips.push(Chip {
+                    items.push(StripItem {
+                        start: s,
+                        end: e,
                         label: ev.title.clone(),
                         tint,
                         task: false,
@@ -508,9 +556,14 @@ impl SutraApp {
                     });
                 }
             }
+        }
+        for (di, day) in days.iter().enumerate() {
+            let iso = iso_of(*day);
             for t in &self.tasks {
                 if t.status != "done" && t.due_date.as_deref() == Some(iso.as_str()) {
-                    day_chips.push(Chip {
+                    items.push(StripItem {
+                        start: di,
+                        end: di,
                         label: t.title.clone(),
                         tint: pal.faint,
                         task: true,
@@ -518,10 +571,34 @@ impl SutraApp {
                     });
                 }
             }
-            chips.push(day_chips);
         }
-        let max_chips = chips.iter().map(|c| c.len()).max().unwrap_or(0);
-        let rows = max_chips.clamp(1, 3);
+        // Lane-pack the bars (longer spans first within a start day).
+        items.sort_by_key(|it| (it.start, std::cmp::Reverse(it.end)));
+        let mut lane_end: Vec<usize> = Vec::new();
+        let mut placed: Vec<(usize, usize)> = Vec::new(); // (item idx, lane)
+        for (idx, it) in items.iter().enumerate() {
+            let lane = match lane_end.iter().position(|&e| it.start > e) {
+                Some(l) => l,
+                None => {
+                    lane_end.push(0);
+                    lane_end.len() - 1
+                }
+            };
+            lane_end[lane] = it.end;
+            placed.push((idx, lane));
+        }
+        let lanes = lane_end.len();
+        let vis_lanes = lanes.min(3);
+        let hidden: Vec<usize> = (0..days.len())
+            .map(|di| {
+                placed
+                    .iter()
+                    .filter(|(idx, lane)| *lane >= 3 && items[*idx].start <= di && di <= items[*idx].end)
+                    .count()
+            })
+            .collect();
+        let has_hidden = hidden.iter().any(|&n| n > 0);
+        let rows = (vis_lanes + if has_hidden { 1 } else { 0 }).max(1);
         let strip_h = rows as f32 * 23.0 + 7.0;
         {
             let (strip, _) = ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
@@ -533,55 +610,62 @@ impl SutraApp {
                 egui::FontId::proportional(10.0),
                 pal.muted,
             );
-            for (di, day_chips) in chips.iter().enumerate() {
-                let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
-                let show_n = if day_chips.len() > 3 { 2 } else { day_chips.len() };
-                if day_chips.len() > 3 {
-                    p.text(
-                        egui::pos2(x0 + 6.0, strip.top() + 3.0 + 2.0 * 23.0),
-                        egui::Align2::LEFT_TOP,
-                        format!("+{} more", day_chips.len() - 2),
-                        egui::FontId::proportional(10.0),
-                        pal.muted,
-                    );
+            for (idx, lane) in &placed {
+                if *lane >= 3 {
+                    continue;
                 }
-                for (ri, chip) in day_chips.iter().take(show_n).enumerate() {
-                    let r = egui::Rect::from_min_size(
-                        egui::pos2(x0 + 3.0, strip.top() + 3.0 + ri as f32 * 23.0),
-                        egui::vec2(col_w - 6.0, 20.0),
+                let it = &items[*idx];
+                let x0 = strip.left() + GUTTER_W + it.start as f32 * col_w;
+                let x1 = strip.left() + GUTTER_W + (it.end + 1) as f32 * col_w;
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(x0 + 3.0, strip.top() + 3.0 + *lane as f32 * 23.0),
+                    egui::vec2(x1 - x0 - 6.0, 20.0),
+                );
+                let resp = ui.interact(r, egui::Id::new(("cal_bar", idx)), egui::Sense::click());
+                p.rect_filled(r, 5.0, it.tint);
+                let text_x = if it.task {
+                    p.rect_stroke(
+                        egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(8.0, 8.0)),
+                        2.0,
+                        egui::Stroke::new(1.2, pal.secondary),
                     );
-                    let resp = ui.interact(r, egui::Id::new(("cal_chip", di, ri, &chip.label)), egui::Sense::click());
-                    p.rect_filled(r, 4.0, chip.tint);
-                    let text_x = if chip.task {
-                        p.rect_stroke(
-                            egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(8.0, 8.0)),
-                            2.0,
-                            egui::Stroke::new(1.2, pal.secondary),
+                    r.left() + 19.0
+                } else {
+                    r.left() + 7.0
+                };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &it.label,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(10.5),
+                        color: pal.text,
+                        ..Default::default()
+                    },
+                );
+                job.wrap.max_width = r.right() - text_x - 4.0;
+                job.wrap.max_rows = 1;
+                let galley = ui.fonts(|f| f.layout_job(job));
+                p.galley(egui::pos2(text_x, r.top() + 3.5), galley, pal.text);
+                if resp.clicked() {
+                    actions.push(match &it.action {
+                        CalAction::OpenEvent(ev) => CalAction::OpenEvent(ev.clone()),
+                        CalAction::OpenTask(id) => CalAction::OpenTask(id.clone()),
+                        _ => unreachable!(),
+                    });
+                }
+            }
+            if has_hidden {
+                for (di, n) in hidden.iter().enumerate() {
+                    if *n > 0 {
+                        let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
+                        p.text(
+                            egui::pos2(x0 + 6.0, strip.top() + 3.0 + 3.0 * 23.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("+{n} more"),
+                            egui::FontId::proportional(10.0),
+                            pal.muted,
                         );
-                        r.left() + 19.0
-                    } else {
-                        r.left() + 7.0
-                    };
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        &chip.label,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: egui::FontId::proportional(10.5),
-                            color: pal.text,
-                            ..Default::default()
-                        },
-                    );
-                    job.wrap.max_width = r.right() - text_x - 4.0;
-                    job.wrap.max_rows = 1;
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    p.galley(egui::pos2(text_x, r.top() + 3.5), galley, pal.text);
-                    if resp.clicked() {
-                        actions.push(match &chip.action {
-                            CalAction::OpenEvent(ev) => CalAction::OpenEvent(ev.clone()),
-                            CalAction::OpenTask(id) => CalAction::OpenTask(id.clone()),
-                            _ => unreachable!(),
-                        });
                     }
                 }
             }
@@ -653,13 +737,34 @@ impl SutraApp {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
-                for (di, day) in days.iter().enumerate() {
-                    if *day == today {
-                        let x = rect.left() + GUTTER_W + di as f32 * col_w;
-                        let y = rect.top() + now_min / 60.0 * HOUR_H;
-                        p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, crate::theme::ACCENT));
-                        p.circle_filled(egui::pos2(x + 3.0, y), 3.0, crate::theme::ACCENT);
+                if days.contains(&today) {
+                    let y = rect.top() + now_min / 60.0 * HOUR_H;
+                    // Faint line across the whole grid, strong in
+                    // today's column, with a time pill in the gutter.
+                    p.hline(
+                        (rect.left() + GUTTER_W)..=rect.right(),
+                        y,
+                        egui::Stroke::new(1.0, blend(crate::theme::ACCENT, pal.workspace, 0.55)),
+                    );
+                    for (di, day) in days.iter().enumerate() {
+                        if *day == today {
+                            let x = rect.left() + GUTTER_W + di as f32 * col_w;
+                            p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, crate::theme::ACCENT));
+                            p.circle_filled(egui::pos2(x + 3.0, y), 3.0, crate::theme::ACCENT);
+                        }
                     }
+                    let pill = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + 2.0, y - 8.0),
+                        egui::vec2(GUTTER_W - 6.0, 16.0),
+                    );
+                    p.rect_filled(pill, 8.0, crate::theme::ACCENT);
+                    p.text(
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        fmt_minutes(now_min as i64),
+                        egui::FontId::proportional(9.0),
+                        egui::Color32::WHITE,
+                    );
                 }
                 // Timed events.
                 for (di, day) in days.iter().enumerate() {
@@ -712,10 +817,12 @@ impl SutraApp {
                         if is_dragged {
                             p.rect_stroke(r, 6.0, egui::Stroke::new(1.6, pal.accent));
                         }
+                        // Edge in a deeper shade of the event's own
+                        // category tint (not a uniform accent bar).
                         p.rect_filled(
                             egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
                             2.0,
-                            if past { blend(pal.accent, pal.surface, 0.5) } else { pal.accent },
+                            blend(tint, pal.text, 0.22),
                         );
                         // Truncate the title to the card's real width
                         // instead of letting the galley break mid-word.
