@@ -77,7 +77,7 @@ impl SutraApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
-                ui.label(RichText::new("My Workspace").size(26.0).strong().color(pal.text));
+                ui.label(RichText::new("My Workspace").size(crate::theme::T_HEADING).strong().color(pal.text));
                 ui.label(
                     RichText::new("Your pages, projects and work")
                         .size(13.5)
@@ -162,7 +162,7 @@ impl SutraApp {
                 }
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    if components::primary_button(ui, "+ New page").clicked() {
+                    if components::primary_button(ui, "New page").clicked() {
                         self.create_page_and_open("Untitled");
                     }
                     if components::secondary_button(ui, &pal, "Open tasks").clicked() {
@@ -237,7 +237,7 @@ impl SutraApp {
             // Page icon tile.
             egui::Frame::none()
                 .fill(pal.faint)
-                .rounding(10.0)
+                .rounding(crate::theme::R_MD)
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
                     let (rect, _) =
@@ -285,7 +285,7 @@ impl SutraApp {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Tasks").size(24.0).strong().color(pal.text));
+                    ui.label(RichText::new("Tasks").size(crate::theme::T_TITLE).strong().color(pal.text));
                     let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
                     ui.label(
                         RichText::new(format!("{open_n} open · {} total", self.tasks.len()))
@@ -398,7 +398,7 @@ impl SutraApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
                 ui.add_space(18.0);
-                ui.label(RichText::new("Search").size(24.0).strong().color(pal.text));
+                ui.label(RichText::new("Search").size(crate::theme::T_TITLE).strong().color(pal.text));
                 ui.add_space(12.0);
                 let mut run = false;
                 ui.horizontal(|ui| {

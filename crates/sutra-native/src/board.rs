@@ -68,34 +68,37 @@ pub fn priority_tint(pal: &Palette, p: &str) -> Color32 {
     }
 }
 
-/// A column's pastel identity: (dot colour, background tint).
+/// A column's identity is a small dot, nothing more: the column
+/// itself is one neutral ground for every column (the taste system —
+/// colour belongs to the work and to small marks, never to chrome,
+/// and never violet).
 pub fn column_tint(pal: &Palette, name: &str, index: usize) -> (Color32, Color32) {
-    let (dot, bg) = match name {
-        "Backlog" => (Color32::from_rgb(70, 130, 200), pal.sky),
-        "To Do" => (Color32::from_rgb(124, 102, 220), pal.lavender),
-        "In Progress" => (Color32::from_rgb(178, 148, 52), pal.yellow),
-        "In Review" => (Color32::from_rgb(214, 92, 130), pal.pink),
-        "Done" => (Color32::from_rgb(46, 160, 110), pal.mint),
+    let dot = match name {
+        "Backlog" => Color32::from_rgb(70, 130, 200),
+        "To Do" => Color32::from_rgb(38, 150, 140),
+        "In Progress" => Color32::from_rgb(178, 148, 52),
+        "In Review" => Color32::from_rgb(214, 92, 130),
+        "Done" => Color32::from_rgb(46, 160, 110),
         _ => {
             let cycle = [
-                (Color32::from_rgb(124, 102, 220), pal.lavender),
-                (Color32::from_rgb(70, 130, 200), pal.sky),
-                (Color32::from_rgb(178, 148, 52), pal.yellow),
-                (Color32::from_rgb(214, 92, 130), pal.pink),
-                (Color32::from_rgb(46, 160, 110), pal.mint),
-                (Color32::from_rgb(224, 148, 74), pal.peach),
+                Color32::from_rgb(38, 150, 140),
+                Color32::from_rgb(70, 130, 200),
+                Color32::from_rgb(178, 148, 52),
+                Color32::from_rgb(214, 92, 130),
+                Color32::from_rgb(46, 160, 110),
+                Color32::from_rgb(224, 148, 74),
             ];
             cycle[index % cycle.len()]
         }
     };
-    (dot, bg)
+    (dot, pal.faint)
 }
 
-/// Small pastel pill used for priority / counts / metadata.
+/// Small pill used for priority / counts / metadata.
 pub fn chip(ui: &mut egui::Ui, bg: Color32, dot: Option<Color32>, text: &str, text_color: Color32) {
     egui::Frame::none()
         .fill(bg)
-        .rounding(6.0)
+        .rounding(crate::theme::R_SM)
         .inner_margin(egui::Margin::symmetric(6.0, 2.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -141,11 +144,14 @@ pub fn task_card_face(
     egui::Frame::none()
         .fill(pal.surface)
         .stroke(egui::Stroke::new(1.0, pal.border))
-        .rounding(10.0)
+        .rounding(crate::theme::R_MD)
         .shadow(shadow)
-        .inner_margin(egui::Margin::same(10.0))
+        .inner_margin(egui::Margin::same(12.0))
         .show(ui, |ui| {
+            // Every card spans the column: equal left and right edges,
+            // never sized by its own content.
             ui.set_width(width);
+            ui.set_min_width(width);
             // Title, at most two lines.
             let mut job = egui::text::LayoutJob::default();
             job.append(
@@ -218,10 +224,25 @@ pub fn task_card_face(
                                     _ => (pal.faint, pal.secondary),
                                 }
                             };
+                            // A range in one BS month reads short:
+                            // "17 → 19 Mangsir 2083", never the month twice.
                             let text = match start {
                                 Some(s) if Some(s) != due => {
-                                    match due_label(s) {
-                                        Some(sl) => format!("{sl} → {label}"),
+                                    let short = (|| {
+                                        let sad = parse_ad(s)?;
+                                        let dad = parse_ad(iso)?;
+                                        let sbs = ad_to_bs(sad).ok()?;
+                                        let dbs = ad_to_bs(dad).ok()?;
+                                        if sbs.year == dbs.year && sbs.month == dbs.month {
+                                            Some(format!("{} → {label}", sbs.day))
+                                        } else {
+                                            None
+                                        }
+                                    })();
+                                    match short.or_else(|| {
+                                        due_label(s).map(|sl| format!("{sl} → {label}"))
+                                    }) {
+                                        Some(t) => t,
                                         None => label.clone(),
                                     }
                                 }
@@ -282,7 +303,7 @@ impl SutraApp {
         ui.horizontal(|ui| {
             egui::Frame::none()
                 .fill(pal.accent_bg)
-                .rounding(10.0)
+                .rounding(crate::theme::R_MD)
                 .inner_margin(egui::Margin::same(9.0))
                 .show(ui, |ui| {
                     let (rect, _) =
@@ -290,7 +311,7 @@ impl SutraApp {
                     crate::icons::paint(ui.painter(), Icon::Board, rect, pal.accent);
                 });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Board").size(22.0).strong().color(pal.text));
+                ui.label(RichText::new("Board").size(crate::theme::T_TITLE).strong().color(pal.text));
                 if !narrow {
                     ui.label(
                         RichText::new(format!(
@@ -304,7 +325,7 @@ impl SutraApp {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, "+ New card").clicked() {
+                if components::primary_button(ui, "New card").clicked() {
                     create_new = true;
                 }
                 // Priority filter: cycles All → Urgent → High → … → None.
@@ -560,7 +581,7 @@ impl SutraApp {
             |ui| {
                 let resp = egui::Frame::none()
                     .fill(bg)
-                    .rounding(10.0)
+                    .rounding(crate::theme::R_MD)
                     .inner_margin(egui::Margin::symmetric(6.0, 10.0))
                     .show(ui, |ui| {
                         ui.set_width(34.0);
@@ -624,7 +645,7 @@ impl SutraApp {
             |ui| {
                 egui::Frame::none()
                     .fill(bg)
-                    .rounding(12.0)
+                    .rounding(crate::theme::R_MD)
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_width(COL_W - 20.0);
@@ -741,7 +762,7 @@ impl SutraApp {
                                                         card.due_date.as_deref(),
                                                         !card.description.trim().is_empty(),
                                                         card.status == "done",
-                                                        COL_W - 42.0,
+                                                        COL_W - 44.0,
                                                     );
                                                 },
                                             );
@@ -766,7 +787,7 @@ impl SutraApp {
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
-                                10.0,
+                                crate::theme::R_MD,
                                 egui::Stroke::new(1.5, pal.accent),
                             );
                         }
@@ -842,7 +863,7 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(14.0)
+                    .rounding(crate::theme::R_LG)
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .open(&mut open)

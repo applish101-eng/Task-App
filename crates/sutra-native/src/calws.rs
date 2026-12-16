@@ -102,7 +102,7 @@ fn cat_tint(pal: &Palette, category: &str, color: Option<&str>) -> egui::Color32
         "work" => pal.sky,
         "personal" => pal.mint,
         "important" => pal.peach,
-        "study" => pal.lavender,
+        "study" => pal.aqua,
         "health" => pal.pink,
         "general" => pal.yellow,
         _ => pal.sky,
@@ -262,9 +262,9 @@ impl SutraApp {
         // ---- header ----
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Calendar").size(20.0).strong().color(pal.text));
+            ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, "+ Event").clicked() {
+                if components::primary_button(ui, "Add event").clicked() {
                     let day = if self.cal_mode == 2 { self.cal_anchor } else { today_ad() };
                     self.open_event_new(day, Some(540));
                 }
@@ -452,7 +452,7 @@ impl SutraApp {
                 p.text(
                     egui::pos2(cx, rect.top() + 2.0),
                     egui::Align2::CENTER_TOP,
-                    if col_w >= 78.0 { wd.to_uppercase() } else { wd[..3].to_uppercase() },
+                    if col_w >= 78.0 { wd } else { &wd[..3] },
                     egui::FontId::proportional(9.5),
                     pal.muted,
                 );
@@ -622,7 +622,7 @@ impl SutraApp {
                     egui::vec2(x1 - x0 - 6.0, 20.0),
                 );
                 let resp = ui.interact(r, egui::Id::new(("cal_bar", idx)), egui::Sense::click());
-                p.rect_filled(r, 5.0, it.tint);
+                p.rect_filled(r, 6.0, it.tint);
                 let text_x = if it.task {
                     p.rect_stroke(
                         egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(8.0, 8.0)),
@@ -813,7 +813,7 @@ impl SutraApp {
                         let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
                         let tint = if past { blend(tint, pal.surface, 0.5) } else { tint };
                         let title_color = if past { pal.muted } else { pal.text };
-                        p.rect_filled(r, 6.0, tint);
+                        p.rect_filled(r, crate::theme::R_SM, tint);
                         if is_dragged {
                             p.rect_stroke(r, 6.0, egui::Stroke::new(1.6, pal.accent));
                         }
@@ -1052,7 +1052,7 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(14.0)
+                    .rounding(crate::theme::R_LG)
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .show(ctx, |ui| {
@@ -1161,7 +1161,7 @@ impl SutraApp {
                             let tint = cat_tint(&pal, key, None);
                             let btn = egui::Button::new(RichText::new(label).size(12.0).color(pal.text))
                                 .fill(if selected { tint } else { pal.faint })
-                                .rounding(12.0);
+                                .rounding(crate::theme::R_MD);
                             if ui.add(btn).clicked() {
                                 self.ev_category = key.to_string();
                             }

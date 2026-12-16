@@ -97,7 +97,7 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(14.0)
+                    .rounding(crate::theme::R_LG)
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .show(ctx, |ui| {

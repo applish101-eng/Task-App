@@ -1,19 +1,50 @@
 //! Sutra design system — one place for every colour and style rule.
 //!
-//! Three appearances, one token set (see docs/ARCHITECTURE.md):
-//! - Soft Light / Soft Dark: calm surfaces, royal-blue accent (#4169E1),
-//!   pastel supporting tints used sparingly for status and priority.
-//! - Liquid Glass: a separate appearance inspired by Apple's glass
-//!   surfaces. egui/glow has no backdrop blur, so glass is approximated
-//!   natively: a soft gradient backdrop is painted behind the window and
-//!   the panels use translucent fills with bright edge strokes, which
-//!   reads as frosted glass without any expensive rendering.
+//! Remade 2026-12-16 on the taste-skill system (Leonxlnx/taste-skill),
+//! translated from its web tokens to this native app:
+//! - One system: one button pair, one card recipe, one radius family,
+//!   one hairline, one type scale. No screen invents its own.
+//! - The interface stays 90–95% neutral. Colour belongs to the work
+//!   itself (event categories, task state) and to one accent — royal
+//!   blue #4169E1, Sutra's own — used for the primary action, focus,
+//!   links and small marks, never as large fills.
+//! - Never violet or lavender anywhere in the design's own colours.
+//! - Sentence case everywhere; labels are quiet text, never tracked
+//!   capitals. Buttons are a verb and an object.
+//! - Hover answers the pointer quietly: buttons step on hover and
+//!   press on click, rows and cards lift by shadow, nothing tilts.
+//!
+//! Three appearances, one token set: Soft Light, Soft Dark, and
+//! Liquid Glass (translucent panels over a painted backdrop; egui/glow
+//! has no backdrop blur, so glass is approximated natively).
 
 use eframe::egui::{self, Color32, Rounding, FontFamily, FontId, Stroke, TextStyle};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x41, 0x69, 0xE1);
 pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0x2F, 0x55, 0xC4);
+pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0x27, 0x47, 0xA8);
 pub const DANGER: Color32 = Color32::from_rgb(0xCB, 0x44, 0x44);
+
+/// Radius family ("soft" in the taste system, tuned for app density):
+/// controls 8, cards and panels 12, windows and frames 16.
+pub const R_SM: f32 = 8.0;
+pub const R_MD: f32 = 12.0;
+pub const R_LG: f32 = 16.0;
+
+/// Spacing scale — every margin, gap and padding comes from here.
+pub const S1: f32 = 4.0;
+pub const S2: f32 = 8.0;
+pub const S3: f32 = 12.0;
+pub const S4: f32 = 16.0;
+pub const S5: f32 = 24.0;
+pub const S6: f32 = 32.0;
+
+/// Type scale: one size per kind of element, nothing under 11.5.
+pub const T_LABEL: f32 = 12.5;
+pub const T_SMALL: f32 = 12.0;
+pub const T_BODY: f32 = 14.0;
+pub const T_TITLE: f32 = 20.0;
+pub const T_HEADING: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Appearance {
@@ -50,8 +81,9 @@ pub struct Palette {
     pub accent_bg: Color32,
     pub hover: Color32,
     pub faint: Color32,
-    // Pastel supporting tints (status / priority / column identity).
-    pub lavender: Color32,
+    // Supporting tints for the work itself (event categories, task
+    // state) — never chrome, and never violet.
+    pub aqua: Color32,
     pub mint: Color32,
     pub peach: Color32,
     pub yellow: Color32,
@@ -68,20 +100,20 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 pub fn palette_for(appearance: Appearance) -> Palette {
     match appearance {
         Appearance::Dark => Palette {
-            bg: Color32::from_rgb(0x17, 0x1A, 0x23),
-            sidebar: Color32::from_rgb(0x1D, 0x22, 0x30),
-            workspace: Color32::from_rgb(0x20, 0x26, 0x36),
-            surface: Color32::from_rgb(0x26, 0x2D, 0x3E),
-            elevated: Color32::from_rgb(0x2B, 0x33, 0x45),
-            text: Color32::from_rgb(0xF0, 0xF2, 0xF8),
-            secondary: Color32::from_rgb(0xA6, 0xAE, 0xC0),
-            muted: Color32::from_rgb(0x7D, 0x87, 0x9B),
-            border: Color32::from_rgb(0x34, 0x3D, 0x51),
-            accent: Color32::from_rgb(0x78, 0x95, 0xFF),
-            accent_bg: Color32::from_rgb(0x29, 0x39, 0x5F),
-            hover: Color32::from_rgb(0x2E, 0x38, 0x50),
-            faint: Color32::from_rgb(0x22, 0x29, 0x39),
-            lavender: rgba(0x8B, 0x7C, 0xE8, 24),
+            bg: Color32::from_rgb(0x16, 0x17, 0x1B),
+            sidebar: Color32::from_rgb(0x1B, 0x1C, 0x21),
+            workspace: Color32::from_rgb(0x1E, 0x1F, 0x24),
+            surface: Color32::from_rgb(0x25, 0x26, 0x2D),
+            elevated: Color32::from_rgb(0x2A, 0x2B, 0x33),
+            text: Color32::from_rgb(0xF2, 0xF2, 0xF4),
+            secondary: Color32::from_rgb(0xB4, 0xB7, 0xC0),
+            muted: Color32::from_rgb(0x8B, 0x8E, 0x98),
+            border: Color32::from_rgb(0x33, 0x34, 0x3C),
+            accent: Color32::from_rgb(0x7E, 0x9B, 0xFF),
+            accent_bg: Color32::from_rgb(0x26, 0x33, 0x57),
+            hover: Color32::from_rgb(0x2C, 0x2D, 0x35),
+            faint: Color32::from_rgb(0x21, 0x22, 0x28),
+            aqua: rgba(0x3E, 0xAA, 0xA0, 22),
             mint: rgba(0x3E, 0xB5, 0x8F, 22),
             peach: rgba(0xE8, 0x9A, 0x5C, 23),
             yellow: rgba(0xE3, 0xC1, 0x4F, 21),
@@ -98,15 +130,15 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             workspace: rgba(0xFF, 0xFF, 0xFF, 52),
             surface: rgba(0xFF, 0xFF, 0xFF, 150),
             elevated: rgba(0xFF, 0xFF, 0xFF, 226),
-            text: Color32::from_rgb(0x25, 0x2B, 0x3A),
-            secondary: Color32::from_rgb(0x5D, 0x67, 0x7E),
-            muted: Color32::from_rgb(0x84, 0x8E, 0xA3),
+            text: Color32::from_rgb(0x1E, 0x21, 0x28),
+            secondary: Color32::from_rgb(0x52, 0x57, 0x63),
+            muted: Color32::from_rgb(0x7C, 0x81, 0x8D),
             border: rgba(0x8C, 0x9B, 0xBE, 105),
             accent: ACCENT,
             accent_bg: rgba(0xEA, 0xF0, 0xFF, 190),
             hover: rgba(0xFF, 0xFF, 0xFF, 110),
-            faint: rgba(0xF3, 0xF5, 0xFA, 140),
-            lavender: Color32::from_rgb(0xEE, 0xE9, 0xFF),
+            faint: rgba(0xF4, 0xF4, 0xF6, 140),
+            aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
             mint: Color32::from_rgb(0xE4, 0xF5, 0xEE),
             peach: Color32::from_rgb(0xFF, 0xF0, 0xE6),
             yellow: Color32::from_rgb(0xFF, 0xF5, 0xD9),
@@ -116,20 +148,23 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             dark: false,
         },
         Appearance::Light => Palette {
-            bg: Color32::from_rgb(0xF6, 0xF7, 0xFB),
-            sidebar: Color32::from_rgb(0xF0, 0xF2, 0xF8),
-            workspace: Color32::from_rgb(0xFA, 0xFB, 0xFE),
+            // Neutral grounds, one warm near-black ink, hairlines at
+            // roughly 12% of the ink. Colour is the work's, not the
+            // chrome's.
+            bg: Color32::from_rgb(0xF7, 0xF7, 0xF8),
+            sidebar: Color32::from_rgb(0xF0, 0xF0, 0xF2),
+            workspace: Color32::from_rgb(0xFC, 0xFC, 0xFD),
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            text: Color32::from_rgb(0x25, 0x2B, 0x3A),
-            secondary: Color32::from_rgb(0x73, 0x7C, 0x90),
-            muted: Color32::from_rgb(0x9A, 0xA2, 0xB2),
-            border: Color32::from_rgb(0xE6, 0xE9, 0xF1),
+            text: Color32::from_rgb(0x1E, 0x21, 0x28),
+            secondary: Color32::from_rgb(0x55, 0x5A, 0x66),
+            muted: Color32::from_rgb(0x84, 0x89, 0x94),
+            border: Color32::from_rgb(0xE3, 0xE4, 0xE8),
             accent: ACCENT,
             accent_bg: Color32::from_rgb(0xEA, 0xF0, 0xFF),
-            hover: Color32::from_rgb(0xED, 0xF0, 0xF8),
-            faint: Color32::from_rgb(0xF3, 0xF5, 0xFA),
-            lavender: Color32::from_rgb(0xEE, 0xE9, 0xFF),
+            hover: Color32::from_rgb(0xEB, 0xEB, 0xEE),
+            faint: Color32::from_rgb(0xF3, 0xF3, 0xF5),
+            aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
             mint: Color32::from_rgb(0xE4, 0xF5, 0xEE),
             peach: Color32::from_rgb(0xFF, 0xF0, 0xE6),
             yellow: Color32::from_rgb(0xFF, 0xF5, 0xD9),
@@ -197,7 +232,7 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
     painter.circle_filled(
         egui::pos2(rect.left() + rect.width() * 0.10, rect.bottom() - rect.height() * 0.10),
         rect.width() * 0.26,
-        rgba(0x8B, 0x7C, 0xE8, 120),
+        rgba(0x3E, 0xAA, 0xA0, 120),
     );
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.30, rect.bottom() - rect.height() * 0.04),
@@ -206,8 +241,7 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
     );
 }
 
-const R: Rounding = Rounding::same(6.0);
-const R_SM: Rounding = Rounding::same(4.0);
+const R: Rounding = Rounding::same(R_SM);
 
 pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("sutra_appearance"), appearance));
@@ -230,8 +264,8 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_rounding = Rounding::same(10.0);
-    v.menu_rounding = Rounding::same(10.0);
+    v.window_rounding = Rounding::same(R_LG);
+    v.menu_rounding = Rounding::same(R_MD);
 
     // Inactive widgets: flat surface, hairline border.
     v.widgets.inactive.bg_fill = p.surface;
@@ -255,21 +289,21 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     v.widgets.open.bg_fill = p.hover;
     v.widgets.open.weak_bg_fill = p.hover;
     v.widgets.open.rounding = R;
-    v.widgets.noninteractive.rounding = R_SM;
+    v.widgets.noninteractive.rounding = R;
     ctx.set_visuals(v);
 
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(T_HEADING, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(T_BODY, FontFamily::Proportional)),
         (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(T_SMALL, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.indent = 14.0;
-    style.spacing.interact_size = egui::vec2(40.0, 28.0);
+    style.spacing.item_spacing = egui::vec2(S2, S1 + 2.0);
+    style.spacing.button_padding = egui::vec2(S4, S2);
+    style.spacing.indent = S4;
+    style.spacing.interact_size = egui::vec2(40.0, 32.0);
     ctx.set_style(style);
 }

@@ -127,7 +127,7 @@ impl SutraApp {
         if !overdue.is_empty() {
             egui::Frame::none()
                 .fill(pal.pink)
-                .rounding(10.0)
+                .rounding(crate::theme::R_MD)
                 .inner_margin(egui::Margin::symmetric(10.0, 7.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -152,7 +152,7 @@ impl SutraApp {
                                         if ui
                                             .add(egui::Button::new(
                                                 RichText::new(label).size(12.0),
-                                            ).fill(pal.surface).rounding(7.0))
+                                            ).fill(pal.surface).rounding(crate::theme::R_SM))
                                             .clicked()
                                         {
                                             open_task = Some(t.id.clone());
@@ -269,21 +269,24 @@ impl SutraApp {
         let today_iso = iso_of(crate::calendar::today_ad());
         let is_today = iso.as_deref() == Some(today_iso.as_str());
         let is_saturday = title == "Saturday";
-        let bg = if is_today {
-            pal.accent_bg
-        } else if is_saturday {
-            pal.pink
-        } else {
-            pal.faint
-        };
+        // One neutral ground for every day column; today reads by
+        // contrast (elevated + hairline + accent title), Saturday by
+        // its name. Colour is for the work, not the chrome.
+        let _ = is_saturday;
+        let bg = if is_today { pal.elevated } else { pal.faint };
         ui.allocate_ui_with_layout(
             egui::vec2(DAY_W, avail_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 egui::Frame::none()
                     .fill(bg)
-                    .rounding(12.0)
-                    .inner_margin(egui::Margin::same(10.0))
+                    .stroke(if is_today {
+                        egui::Stroke::new(1.0, pal.border)
+                    } else {
+                        egui::Stroke::NONE
+                    })
+                    .rounding(crate::theme::R_MD)
+                    .inner_margin(egui::Margin::same(12.0))
                     .show(ui, |ui| {
                         ui.set_width(DAY_W - 20.0);
                         ui.horizontal(|ui| {
@@ -329,7 +332,7 @@ impl SutraApp {
                                                         t.due_date.as_deref(),
                                                         !t.description.trim().is_empty(),
                                                         t.status == "done",
-                                                        DAY_W - 42.0,
+                                                        DAY_W - 44.0,
                                                     );
                                                 },
                                             );

@@ -350,7 +350,7 @@ pub fn compact(
                     egui::Button::new(egui::RichText::new("Today").size(12.0).color(pal.secondary))
                         .fill(egui::Color32::TRANSPARENT)
                         .stroke(egui::Stroke::new(1.0, pal.border))
-                        .rounding(6.0),
+                        .rounding(crate::theme::R_SM),
                 )
                 .clicked()
             {

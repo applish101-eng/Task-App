@@ -140,7 +140,7 @@ impl SutraApp {
                         if !anytime.is_empty() {
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("ANYTIME").size(11.0).strong().color(pal.muted),
+                                RichText::new("Anytime").size(crate::theme::T_LABEL).strong().color(pal.muted),
                             );
                             for (id, title, done) in &anytime {
                                 if let Some(new_done) =
@@ -186,7 +186,7 @@ impl SutraApp {
                                     )
                                     .fill(theme::ACCENT)
                                     .stroke(Stroke::NONE)
-                                    .rounding(6.0),
+                                    .rounding(crate::theme::R_SM),
                                 )
                                 .clicked()
                             {
@@ -200,7 +200,7 @@ impl SutraApp {
                                 )
                                 .fill(theme::ACCENT)
                                 .stroke(Stroke::NONE)
-                                .rounding(6.0),
+                                .rounding(crate::theme::R_SM),
                             )
                             .clicked()
                         {
