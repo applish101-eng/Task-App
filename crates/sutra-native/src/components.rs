@@ -37,14 +37,14 @@ fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool)
 /// Full-width navigation row: icon + label, 32 px, subtle active/hover.
 pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
     icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
     let text_color = if active { pal.text } else { pal.secondary };
     p.text(
-        rect.min + egui::vec2(32.0, 16.0),
+        rect.min + egui::vec2(29.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(T_BODY),
@@ -56,16 +56,16 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
 /// Nav-style action row (New page / New note): plus icon, calmer than a button.
 pub fn action_row(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, false, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
     icons::paint(p, Icon::Plus, icon_rect, pal.secondary);
     p.text(
-        rect.min + egui::vec2(32.0, 16.0),
+        rect.min + egui::vec2(29.0, 14.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.5),
+        FontId::proportional(13.0),
         pal.secondary,
     );
     resp
@@ -73,7 +73,7 @@ pub fn action_row(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
 
 /// Small square icon button with hover background.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, false, resp.hovered());
     let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
     icons::paint(ui.painter(), icon, icon_rect, pal.secondary);
@@ -90,12 +90,12 @@ fn painted_button(
     stroke: Option<Stroke>,
     text_color: Color32,
 ) -> Response {
-    let font = FontId::proportional(13.5);
+    let font = FontId::proportional(13.0);
     let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), text_color))
         .size()
         .x;
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(text_w + 32.0, 34.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(text_w + 24.0, 30.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, R_SM, fill(resp.hovered(), resp.is_pointer_button_down_on()));
     if let Some(s) = stroke {
@@ -151,11 +151,11 @@ pub fn task_row(
     meta: Option<&str>,
 ) -> Option<bool> {
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
     if ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
     }
-    let cb_rect = Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(20.0, 20.0));
+    let cb_rect = Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(20.0, 20.0));
     let mut checked = done;
     let resp = ui.put(cb_rect, egui::Checkbox::new(&mut checked, ""));
     let title_color = if done { pal.muted } else { pal.text };
@@ -176,14 +176,15 @@ pub fn task_row(
             ..Default::default()
         },
     );
-    job.wrap.max_width = (rect.width() - 150.0).max(40.0);
+    let reserve = if meta.is_some() { 150.0 } else { 40.0 };
+    job.wrap.max_width = (rect.width() - reserve).max(40.0);
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter()
-        .galley(rect.min + egui::vec2(32.0, 9.0), galley, title_color);
+        .galley(rect.min + egui::vec2(30.0, 7.0), galley, title_color);
     if let Some(m) = meta {
         ui.painter().text(
-            rect.right_top() + egui::vec2(-8.0, 18.0),
+            rect.right_top() + egui::vec2(-8.0, 15.0),
             Align2::RIGHT_CENTER,
             m,
             FontId::proportional(T_LABEL),
@@ -208,17 +209,17 @@ pub fn section(
     body: impl FnOnce(&mut Ui),
 ) {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
     }
-    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 7.0), egui::vec2(14.0, 14.0));
+    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(14.0, 14.0));
     icons::chevron(ui.painter(), chev, pal.muted, *open);
     ui.painter().text(
-        rect.min + egui::vec2(18.0, 14.0),
+        rect.min + egui::vec2(18.0, 12.0),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(13.5),
+        FontId::proportional(13.0),
         pal.text,
     );
     if resp.clicked() {
@@ -239,7 +240,7 @@ pub fn section(
 /// is an elevated pill. Returns the clicked index.
 pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 32.0),
+        egui::vec2(ui.available_width(), 28.0),
         Sense::click(),
     );
     ui.painter().rect_filled(rect, R_SM, pal.faint);
@@ -258,7 +259,7 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
             seg.center(),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(12.5),
+            FontId::proportional(12.0),
             if i == selected { pal.text } else { pal.muted },
         );
         if resp.clicked() {
@@ -302,7 +303,7 @@ pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
                 Color32::from_rgba_unmultiplied(30, 32, 40, 16)
             },
         })
-        .inner_margin(egui::Margin::same(16.0))
+        .inner_margin(egui::Margin::same(12.0))
         .show(ui, body);
 }
 

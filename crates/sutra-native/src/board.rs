@@ -18,7 +18,7 @@ use crate::components;
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
-pub const COL_W: f32 = 274.0;
+pub const COL_W: f32 = 248.0;
 pub const PRIORITIES: [&str; 5] = ["none", "low", "medium", "high", "urgent"];
 pub const PRIORITY_LABELS: [&str; 5] = ["None", "Low", "Medium", "High", "Urgent"];
 
@@ -146,7 +146,7 @@ pub fn task_card_face(
         .stroke(egui::Stroke::new(1.0, pal.border))
         .rounding(crate::theme::R_MD)
         .shadow(shadow)
-        .inner_margin(egui::Margin::same(12.0))
+        .inner_margin(egui::Margin::same(10.0))
         .show(ui, |ui| {
             // Every card spans the column: equal left and right edges,
             // never sized by its own content.
@@ -158,7 +158,7 @@ pub fn task_card_face(
                 title,
                 0.0,
                 egui::TextFormat {
-                    font_id: egui::FontId::proportional(13.5),
+                    font_id: egui::FontId::proportional(13.0),
                     color: if done { pal.muted } else { pal.text },
                     strikethrough: if done {
                         egui::Stroke::new(1.0, pal.muted)
@@ -646,9 +646,9 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(bg)
                     .rounding(crate::theme::R_MD)
-                    .inner_margin(egui::Margin::same(10.0))
+                    .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_width(COL_W - 20.0);
+                        ui.set_width(COL_W - 16.0);
                         // ---- header ----
                         let renaming_here =
                             matches!(&self.renaming_column, Some((id, _)) if id == &col.id);
@@ -735,7 +735,7 @@ impl SutraApp {
                                     .max_height((avail_h - 150.0).max(80.0))
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        ui.set_width(COL_W - 20.0);
+                                        ui.set_width(COL_W - 16.0);
                                         if cards.is_empty() {
                                             ui.label(
                                                 RichText::new(if filtering {
@@ -762,7 +762,7 @@ impl SutraApp {
                                                         card.due_date.as_deref(),
                                                         !card.description.trim().is_empty(),
                                                         card.status == "done",
-                                                        COL_W - 44.0,
+                                                        COL_W - 36.0,
                                                     );
                                                 },
                                             );
@@ -813,7 +813,7 @@ impl SutraApp {
                         let resp = ui.add(
                             egui::TextEdit::singleline(text)
                                 .hint_text("Add a card…")
-                                .desired_width(COL_W - 20.0),
+                                .desired_width(COL_W - 16.0),
                         );
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             it.add_card_to = Some(col.id.clone());

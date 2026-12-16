@@ -27,9 +27,9 @@ pub const DANGER: Color32 = Color32::from_rgb(0xCB, 0x44, 0x44);
 
 /// Radius family ("soft" in the taste system, tuned for app density):
 /// controls 8, cards and panels 12, windows and frames 16.
-pub const R_SM: f32 = 8.0;
-pub const R_MD: f32 = 12.0;
-pub const R_LG: f32 = 16.0;
+pub const R_SM: f32 = 6.0;
+pub const R_MD: f32 = 8.0;
+pub const R_LG: f32 = 12.0;
 
 /// Spacing scale — every margin, gap and padding comes from here.
 pub const S1: f32 = 4.0;
@@ -40,11 +40,11 @@ pub const S5: f32 = 24.0;
 pub const S6: f32 = 32.0;
 
 /// Type scale: one size per kind of element, nothing under 11.5.
-pub const T_LABEL: f32 = 12.5;
-pub const T_SMALL: f32 = 12.0;
-pub const T_BODY: f32 = 14.0;
-pub const T_TITLE: f32 = 20.0;
-pub const T_HEADING: f32 = 24.0;
+pub const T_LABEL: f32 = 12.0;
+pub const T_SMALL: f32 = 11.5;
+pub const T_BODY: f32 = 13.0;
+pub const T_TITLE: f32 = 18.0;
+pub const T_HEADING: f32 = 22.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Appearance {
@@ -296,14 +296,14 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     style.text_styles = [
         (TextStyle::Heading, FontId::new(T_HEADING, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(T_BODY, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
         (TextStyle::Small, FontId::new(T_SMALL, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(S2, S1 + 2.0);
-    style.spacing.button_padding = egui::vec2(S4, S2);
+    style.spacing.item_spacing = egui::vec2(6.0, S1);
+    style.spacing.button_padding = egui::vec2(S3, 5.0);
     style.spacing.indent = S4;
-    style.spacing.interact_size = egui::vec2(40.0, 32.0);
+    style.spacing.interact_size = egui::vec2(36.0, 28.0);
     ctx.set_style(style);
 }

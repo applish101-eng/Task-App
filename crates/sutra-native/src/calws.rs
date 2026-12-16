@@ -17,8 +17,8 @@ use crate::components;
 use crate::schedule::{add_days, iso_of};
 use crate::theme::Palette;
 
-pub const HOUR_H: f32 = 46.0;
-const GUTTER_W: f32 = 54.0;
+pub const HOUR_H: f32 = 40.0;
+const GUTTER_W: f32 = 46.0;
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const AD_MONTHS_FULL: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -442,7 +442,7 @@ impl SutraApp {
         // ---- day headers ----
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            ui.allocate_exact_size(egui::vec2(GUTTER_W, 52.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(GUTTER_W, 46.0), egui::Sense::hover());
             for day in days {
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(col_w, 52.0), egui::Sense::click());
                 let is_today = *day == today;

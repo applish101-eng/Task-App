@@ -59,7 +59,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const DAY_W: f32 = 232.0;
+const DAY_W: f32 = 214.0;
 
 impl SutraApp {
     pub fn schedule_view(&mut self, ui: &mut egui::Ui) {
@@ -286,9 +286,9 @@ impl SutraApp {
                         egui::Stroke::NONE
                     })
                     .rounding(crate::theme::R_MD)
-                    .inner_margin(egui::Margin::same(12.0))
+                    .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_width(DAY_W - 20.0);
+                        ui.set_width(DAY_W - 16.0);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(title)
@@ -309,7 +309,7 @@ impl SutraApp {
                                     .max_height((avail_h - 170.0).max(80.0))
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        ui.set_width(DAY_W - 20.0);
+                                        ui.set_width(DAY_W - 16.0);
                                         if tasks.is_empty() {
                                             ui.label(
                                                 RichText::new("Nothing scheduled.")
@@ -332,7 +332,7 @@ impl SutraApp {
                                                         t.due_date.as_deref(),
                                                         !t.description.trim().is_empty(),
                                                         t.status == "done",
-                                                        DAY_W - 44.0,
+                                                        DAY_W - 36.0,
                                                     );
                                                 },
                                             );
@@ -364,7 +364,7 @@ impl SutraApp {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(text)
                                     .hint_text("Add a task…")
-                                    .desired_width(DAY_W - 20.0),
+                                    .desired_width(DAY_W - 16.0),
                             );
                             if resp.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter))

@@ -213,8 +213,8 @@ impl SutraApp {
             status: String::new(),
             left_open: true,
             right_open: true,
-            left_width: 255.0,
-            right_width: 295.0,
+            left_width: 232.0,
+            right_width: 272.0,
             dark: std::env::var("SUTRA_DARK").is_ok_and(|v| v == "1"),
             appearance: match std::env::var("SUTRA_THEME").as_deref() {
                 Ok("dark") => Appearance::Dark,
@@ -608,8 +608,8 @@ impl SutraApp {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
                 self.left_open = v["left_open"].as_bool().unwrap_or(true);
                 self.right_open = v["right_open"].as_bool().unwrap_or(true);
-                self.left_width = v["left_width"].as_f64().unwrap_or(255.0) as f32;
-                self.right_width = v["right_width"].as_f64().unwrap_or(295.0) as f32;
+                self.left_width = v["left_width"].as_f64().unwrap_or(232.0) as f32;
+                self.right_width = v["right_width"].as_f64().unwrap_or(272.0) as f32;
                 self.dark = v["dark"].as_bool().unwrap_or(false);
                 self.appearance = match v["appearance"].as_str() {
                     Some("dark") => Appearance::Dark,

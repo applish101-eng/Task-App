@@ -26,7 +26,7 @@ fn stat(ui: &mut egui::Ui, pal: &Palette, value: &str, label: &str) {
     egui::Frame::none()
         .fill(pal.faint)
         .rounding(8.0)
-        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(value).size(20.0).strong().color(pal.text));
@@ -42,11 +42,11 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.workspace)
-                    .inner_margin(egui::Margin::symmetric(24.0, 0.0)),
+                    .inner_margin(egui::Margin::symmetric(16.0, 0.0)),
             )
             .show(ctx, |ui| {
                 if let Some(err) = &self.db_error {
-                    ui.add_space(24.0);
+                    ui.add_space(16.0);
                     ui.heading("Database problem");
                     ui.label(err.clone());
                     ui.label("Your data has not been touched. Fix the problem and restart Sutra.");
@@ -76,7 +76,7 @@ impl SutraApp {
         let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 ui.label(RichText::new("My Workspace").size(crate::theme::T_HEADING).strong().color(pal.text));
                 ui.label(
                     RichText::new("Your pages, projects and work")
@@ -104,7 +104,7 @@ impl SutraApp {
                     stat(ui, &pal, &open_tasks.to_string(), "Open tasks");
                     stat(ui, &pal, &self.events.len().to_string(), "Events");
                 });
-                ui.add_space(20.0);
+                ui.add_space(14.0);
                 components::section_label(ui, &pal, "Today");
                 let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
                 let due_today: Vec<(String, String, bool)> = self
@@ -143,7 +143,7 @@ impl SutraApp {
                 for (id, done) in toggles {
                     self.toggle_task(&id, done);
                 }
-                ui.add_space(20.0);
+                ui.add_space(14.0);
                 components::section_label(ui, &pal, "Recently opened");
                 let mut open: Option<String> = None;
                 if self.recents.is_empty() {
@@ -283,7 +283,7 @@ impl SutraApp {
         let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Tasks").size(crate::theme::T_TITLE).strong().color(pal.text));
                     let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
@@ -397,7 +397,7 @@ impl SutraApp {
         let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             components::canvas(ui, 860.0, |ui| {
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 ui.label(RichText::new("Search").size(crate::theme::T_TITLE).strong().color(pal.text));
                 ui.add_space(12.0);
                 let mut run = false;

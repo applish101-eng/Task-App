@@ -59,16 +59,16 @@ impl SutraApp {
         egui::SidePanel::right("right_panel")
             .resizable(true)
             .default_width(self.right_width)
-            .width_range(240.0..=420.0)
+            .width_range(220.0..=380.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
-                    .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
             )
             .show(ctx, |ui| {
                 // max_rect is inside the frame margin; add it back so the
                 // persisted width is the panel's full width.
-                new_w = Some(ui.max_rect().width() + 28.0);
+                new_w = Some(ui.max_rect().width() + 20.0);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Today").size(16.0).strong().color(pal.text));
