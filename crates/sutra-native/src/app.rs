@@ -137,6 +137,8 @@ pub struct SutraApp {
     pub editor_default_mode: EditorMode,
     /// Editor column max width in px (Settings slider, persisted).
     pub editor_width: f32,
+    /// Centre content left/right margin in px (Settings slider).
+    pub centre_margin: f32,
     pub settings_open: bool,
     /// Vault switcher popup (bottom of sidebar) open state.
     pub vault_menu_open: bool,
@@ -341,6 +343,7 @@ impl SutraApp {
                 _ => EditorMode::Rendered,
             },
             editor_width: 720.0,
+            centre_margin: 44.0,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             vault_menu_open: false,
             recent_vaults: Vec::new(),
@@ -813,6 +816,9 @@ impl SutraApp {
                 if let Some(w) = v["editor_width"].as_f64() {
                     self.editor_width = (w as f32).clamp(560.0, 1000.0);
                 }
+                if let Some(m) = v["centre_margin"].as_f64() {
+                    self.centre_margin = (m as f32).clamp(0.0, 96.0);
+                }
                 if let Some(m) = v["cal_display"].as_u64() {
                     // QA hook SUTRA_CAL_DISPLAY wins over the saved value.
                     if std::env::var("SUTRA_CAL_DISPLAY").is_err() {
@@ -922,6 +928,7 @@ impl SutraApp {
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
             "editor_width": self.editor_width,
+            "centre_margin": self.centre_margin,
             "cal_display": self.cal_display,
             "panels": {
                 "stack": self.panel_stack.iter().map(|k| k.id()).collect::<Vec<_>>(),

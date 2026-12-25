@@ -53,7 +53,7 @@ fn plain_text_row(
         ui.painter().rect_filled(rect, 6.0, fill);
     }
     ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::pos2(rect.left() + 24.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.0),
@@ -103,12 +103,14 @@ fn render_vault_entries(
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 6.0, fill);
         }
-        // Plain text rows, no file/folder icons, no indent guides.
-        // Only folders carry a dropdown chevron, at the RIGHT edge
-        // of the sidebar; names indent by depth from the left.
+        // Obsidian-style rows: no file/folder icons, no indent
+        // guides. Folder chevron sits LEFT of the folder name
+        // (> collapsed, v expanded, muted); file text aligns with
+        // folder-name text at the same depth.
+        let text_x = rect.left() + 24.0 + depth as f32 * 16.0;
         if is_folder {
             let chev_rect = Rect::from_min_size(
-                egui::pos2(rect.right() - 18.0, rect.top() + 10.0),
+                egui::pos2(text_x - 16.0, rect.center().y - 6.0),
                 egui::vec2(12.0, 12.0),
             );
             icons::chevron(
@@ -118,7 +120,6 @@ fn render_vault_entries(
                 !is_collapsed,
             );
         }
-        let text_x = rect.left() + 8.0 + depth as f32 * 14.0;
         let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
         if is_renaming {
             if let Some((_, buf)) = rename_buf.as_mut() {

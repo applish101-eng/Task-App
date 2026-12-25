@@ -35,6 +35,56 @@ fn stat(ui: &mut egui::Ui, pal: &Palette, value: &str, label: &str) {
         });
 }
 
+/// Settings slider row: label + px value + custom-painted track
+/// (egui's track matches the window fill in this palette and
+/// disappears). Returns the new value while dragging/clicking.
+fn settings_slider(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    label: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> Option<f32> {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(13.0).color(pal.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{} px", value.round() as i32))
+                    .size(12.5)
+                    .color(pal.secondary),
+            );
+        });
+    });
+    let (track, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 24.0),
+        Sense::click_and_drag(),
+    );
+    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let rail = Rect::from_min_size(
+        egui::pos2(track.left() + 8.0, track.center().y - 2.0),
+        egui::vec2(track.width() - 16.0, 4.0),
+    );
+    ui.painter().rect_filled(rail, 2.0, pal.faint);
+    let filled = Rect::from_min_size(rail.min, egui::vec2(rail.width() * frac, rail.height()));
+    ui.painter().rect_filled(filled, 2.0, pal.accent);
+    let knob = egui::pos2(rail.left() + rail.width() * frac, track.center().y);
+    ui.painter().circle_filled(knob, 8.0, pal.primary);
+    ui.painter()
+        .circle_stroke(knob, 8.0, Stroke::new(1.0, pal.border));
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let f = ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
+            let v = ((min + f * (max - min)) / step).round() * step;
+            if (v - value).abs() > f32::EPSILON {
+                return Some(v.clamp(min, max));
+            }
+        }
+    }
+    None
+}
+
 impl SutraApp {
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
@@ -55,8 +105,10 @@ impl SutraApp {
                 self.tab_strip(ui);
 
                 // ---- active view ----
+                // Centre margin (Settings slider, default 44 px);
+                // the tab strip above stays full-bleed.
                 egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(28.0, 0.0))
+                    .inner_margin(egui::Margin::symmetric(self.centre_margin, 0.0))
                     .show(ui, |ui| match self.active_view() {
                         TabView::Home => self.home_view(ui),
                         TabView::Page(_) => self.page_view(ui),
@@ -89,9 +141,10 @@ impl SutraApp {
     }
 
     /// Tab strip across the top of the centre: icon + short label per
-    /// open tab, active tab raised warm fill, small × to close (Home
-    /// stays). Opening something already open focuses its tab — that
-    /// logic lives in app.rs open_view.
+    /// open tab, kept simple — the active tab gets a bottom border
+    /// only, inactive tabs have no style at all (muted text, hover
+    /// brightens). Small × to close (Home stays). Opening something
+    /// already open focuses its tab — that logic lives in app.rs.
     fn tab_strip(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let mut activate: Option<usize> = None;
@@ -102,7 +155,8 @@ impl SutraApp {
             .max_height(40.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    ui.add_space(4.0);
                     for (i, tab) in self.tabs.clone().iter().enumerate() {
                         let (icon, label) = self.tab_label_icon(tab);
                         let active = i == self.active_tab;
@@ -115,77 +169,22 @@ impl SutraApp {
                                     .x
                             })
                             .min(130.0);
-                        let tab_w = 26.0 + text_w + if closable { 24.0 } else { 10.0 };
+                        let tab_w = 20.0 + text_w + if closable { 20.0 } else { 2.0 };
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(tab_w, 34.0), Sense::click());
-                        // Neumorphic tabs on the warm canvas: inactive
-                        // tabs softly extruded (light top-left edge,
-                        // dark bottom-right shadow), the active tab
-                        // pressed in (inner top shadow, bottom
-                        // highlight). Layered offset fills fake the
-                        // soft shadow egui cannot blur per-shape.
-                        let p = ui.painter();
-                        let r = 11.0;
+                        // Simple tabs: no fill, no neumorphism.
+                        // Active = 2 px cream bottom border only;
+                        // inactive = plain muted text/icon.
                         if active {
-                            let fill = if pal.dark {
-                                egui::Color32::from_rgb(0x20, 0x20, 0x1F)
-                            } else {
-                                pal.faint
-                            };
-                            p.rect_filled(rect, r, fill);
-                            // Inner top shadow + bottom highlight.
-                            let sh = if pal.dark {
-                                egui::Color32::from_black_alpha(95)
-                            } else {
-                                egui::Color32::from_rgba_unmultiplied(60, 50, 40, 55)
-                            };
-                            let hi = if pal.dark {
-                                egui::Color32::from_rgba_unmultiplied(255, 250, 240, 20)
-                            } else {
-                                egui::Color32::from_white_alpha(170)
-                            };
-                            p.hline(
-                                rect.left() + r..=rect.right() - r,
-                                rect.top() + 1.0,
-                                Stroke::new(1.5, sh),
-                            );
-                            p.hline(
-                                rect.left() + r..=rect.right() - r,
+                            ui.painter().hline(
+                                rect.left()..=rect.right(),
                                 rect.bottom() - 1.0,
-                                Stroke::new(1.0, hi),
+                                Stroke::new(2.0, pal.text),
                             );
-                            p.vline(
-                                rect.left() + 1.0,
-                                rect.top() + r..=rect.bottom() - r,
-                                Stroke::new(1.0, sh),
-                            );
-                        } else {
-                            let (shadow_a, light_a) =
-                                if pal.dark { (85u8, 14u8) } else { (42u8, 190u8) };
-                            for (off, a) in [(3.0f32, shadow_a / 2), (2.0, shadow_a)] {
-                                p.rect_filled(
-                                    rect.translate(egui::vec2(off * 0.7, off)),
-                                    r,
-                                    egui::Color32::from_black_alpha(a),
-                                );
-                            }
-                            p.rect_filled(
-                                rect.translate(egui::vec2(-1.0, -1.0)),
-                                r,
-                                egui::Color32::from_rgba_unmultiplied(255, 250, 240, light_a),
-                            );
-                            let fill = if resp.hovered() {
-                                pal.hover
-                            } else if pal.dark {
-                                egui::Color32::from_rgb(0x25, 0x25, 0x24)
-                            } else {
-                                pal.surface
-                            };
-                            p.rect_filled(rect, r, fill);
                         }
-                        let color = if active { pal.text } else { pal.secondary };
+                        let color = if active || resp.hovered() { pal.text } else { pal.muted };
                         let icon_rect = Rect::from_min_size(
-                            rect.min + egui::vec2(8.0, 9.0),
+                            rect.min + egui::vec2(0.0, 9.0),
                             egui::vec2(16.0, 16.0),
                         );
                         crate::icons::paint(ui.painter(), icon, icon_rect, color);
@@ -204,9 +203,9 @@ impl SutraApp {
                         job.wrap.max_rows = 1;
                         let galley = ui.fonts(|f| f.layout_job(job));
                         ui.painter()
-                            .galley(rect.min + egui::vec2(28.0, 10.0), galley, color);
+                            .galley(rect.min + egui::vec2(20.0, 10.0), galley, color);
                         let close_rect = Rect::from_min_size(
-                            egui::pos2(rect.right() - 20.0, rect.top() + 9.0),
+                            egui::pos2(rect.right() - 16.0, rect.top() + 9.0),
                             egui::vec2(16.0, 16.0),
                         );
                         if closable && (active || resp.hovered()) {
@@ -356,49 +355,26 @@ impl SutraApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                 components::section_label(ui, &pal, "Editor");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Editor width").size(13.0).color(pal.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{} px", self.editor_width.round() as i32))
-                                .size(12.5)
-                                .color(pal.secondary),
-                        );
-                    });
-                });
-                // Custom-painted slider (egui's track matches the
-                // window fill in this palette and disappears).
-                let (track, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 24.0),
-                    Sense::click_and_drag(),
-                );
-                let frac = ((self.editor_width - 560.0) / 440.0).clamp(0.0, 1.0);
-                let rail = Rect::from_min_size(
-                    egui::pos2(track.left() + 8.0, track.center().y - 2.0),
-                    egui::vec2(track.width() - 16.0, 4.0),
-                );
-                ui.painter().rect_filled(rail, 2.0, pal.faint);
-                let filled = Rect::from_min_size(
-                    rail.min,
-                    egui::vec2(rail.width() * frac, rail.height()),
-                );
-                ui.painter().rect_filled(filled, 2.0, pal.accent);
-                let knob = egui::pos2(rail.left() + rail.width() * frac, track.center().y);
-                ui.painter().circle_filled(knob, 8.0, pal.primary);
-                ui.painter()
-                    .circle_stroke(knob, 8.0, Stroke::new(1.0, pal.border));
-                if resp.dragged() || resp.clicked() {
-                    if let Some(pos) = resp.interact_pointer_pos() {
-                        let f = ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
-                        let w = ((560.0 + f * 440.0) / 10.0).round() * 10.0;
-                        if (w - self.editor_width).abs() > f32::EPSILON {
-                            self.editor_width = w;
-                            self.layout_dirty = true;
-                        }
-                    }
+                if let Some(w) = settings_slider(
+                    ui, &pal, "Editor width", self.editor_width, 560.0, 1000.0, 10.0,
+                ) {
+                    self.editor_width = w;
+                    self.layout_dirty = true;
                 }
                 ui.label(
-                    RichText::new("Margin on the left and right of the note column.")
+                    RichText::new("Max width of the note column.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(10.0);
+                if let Some(m) = settings_slider(
+                    ui, &pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0,
+                ) {
+                    self.centre_margin = m;
+                    self.layout_dirty = true;
+                }
+                ui.label(
+                    RichText::new("Space on the left and right of the centre content. Tabs stay full width.")
                         .size(12.0)
                         .color(pal.muted),
                 );

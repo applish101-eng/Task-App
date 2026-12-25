@@ -252,7 +252,9 @@ impl SutraApp {
                                 it.reorder = Some((*payload, Some(*kind)));
                             }
                         }
-                        ui.add_space(10.0);
+                        // Panels have no background/border; spacing
+                        // alone separates them in the stack.
+                        ui.add_space(20.0);
                     }
                     // Drop below the stack = move to the end. Only
                     // present while a panel drag is in flight.
@@ -370,15 +372,13 @@ impl SutraApp {
         // (checkboxes, inputs) inside the card.
         *ui.style_mut() = (*ui.ctx().style()).clone();
         let frame = if detached {
-            // The floating window already paints the card frame.
+            // The floating window paints a subtle surface fill
+            // (it floats over content and needs separation).
             egui::Frame::none()
         } else {
-            // Borderless: panels distinguish by surface tone +
-            // soft shadow only, no visible stroke.
-            egui::Frame::none()
-                .fill(pal.elevated)
-                .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            // No background, no border: stacked panel content sits
+            // directly on the dark canvas, separated by spacing.
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(4.0, 4.0))
         };
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
