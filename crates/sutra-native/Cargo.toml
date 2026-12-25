@@ -23,3 +23,6 @@ rfd = "0.15"
 
 # Markdown rendered view (Source/Rendered toggle).
 pulldown-cmark = { version = "0.12", default-features = false }
+
+# System font enumeration for Settings font pickers.
+fontdb = "0.21"

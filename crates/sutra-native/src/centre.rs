@@ -155,8 +155,8 @@ impl SutraApp {
             .max_height(40.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 20.0;
-                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.add_space(16.0);
                     for (i, tab) in self.tabs.clone().iter().enumerate() {
                         let (icon, label) = self.tab_label_icon(tab);
                         let active = i == self.active_tab;
@@ -410,6 +410,66 @@ impl SutraApp {
                 }
                 ui.add_space(14.0);
 
+                // ---- Fonts: one picker per role, system families ----
+                components::section_label(ui, &pal, "Fonts");
+                ui.label(
+                    RichText::new("Inter everywhere by default. Pick any font installed on this system per role; Newsreader (serif) is bundled.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(6.0);
+                let families = crate::fonts::family_names();
+                let mut font_changed = false;
+                for (label, slot, allow_default) in [
+                    ("Title", &mut self.font_choices.title, false),
+                    ("Paragraph", &mut self.font_choices.paragraph, false),
+                    ("Interface", &mut self.font_choices.interface, false),
+                    ("Code", &mut self.font_choices.code, true),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            egui::vec2(84.0, 24.0),
+                            egui::Label::new(
+                                RichText::new(label).size(13.0).color(pal.secondary),
+                            ),
+                        );
+                        let shown = if slot.is_empty() {
+                            "Default mono".to_string()
+                        } else {
+                            slot.clone()
+                        };
+                        egui::ComboBox::from_id_salt(("font_role", label))
+                            .selected_text(shown)
+                            .width(240.0)
+                            .height(320.0)
+                            .show_ui(ui, |ui| {
+                                if allow_default
+                                    && ui
+                                        .selectable_label(slot.is_empty(), "Default mono")
+                                        .clicked()
+                                {
+                                    slot.clear();
+                                    font_changed = true;
+                                }
+                                for name in families.iter() {
+                                    if ui
+                                        .selectable_label(slot == name, name)
+                                        .clicked()
+                                    {
+                                        *slot = name.clone();
+                                        font_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                }
+                if font_changed {
+                    self.fonts_dirty = true;
+                    self.layout_dirty = true;
+                }
+                ui.add_space(10.0);
+
                 // ---- Sync (moved here from the sidebar) ----
                 components::section_label(ui, &pal, "Sync");
                 let (dot_color, dot_tip) = self.status_dot();
@@ -628,7 +688,7 @@ impl SutraApp {
             ui.add_space(8.0);
             let title_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.title_buf)
-                    .font(egui::FontId::new(28.0, egui::FontFamily::Name("Inter-Bold".into())))
+                    .font(egui::FontId::new(28.0, egui::FontFamily::Name("Title-Bold".into())))
                     .text_color(pal.text)
                     .frame(false)
                     .hint_text("Untitled")
@@ -685,7 +745,7 @@ impl SutraApp {
             ui.label(
                 RichText::new(&stem)
                     .size(28.0)
-                    .family(egui::FontFamily::Name("Inter-Bold".into()))
+                    .family(egui::FontFamily::Name("Title-Bold".into()))
                     .color(pal.text),
             );
             ui.add_space(6.0);

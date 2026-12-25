@@ -1,9 +1,14 @@
-//! Cohesive line icons, painted with egui's Painter — no emoji, no icon font,
-//! no extra dependencies. One stroke weight, one visual size (16 px box).
+//! Lucide line icons (https://lucide.dev, ISC license — see
+//! assets/licenses/lucide-ISC.txt), rendered from the original SVG
+//! path data by a small built-in parser/flattener. No icon font, no
+//! extra dependencies. One stroke weight, round caps/joins, 24-unit
+//! design box exactly as Lucide ships them.
+
+use std::sync::OnceLock;
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Home,
     Search,
@@ -18,8 +23,10 @@ pub enum Icon {
     Moon,
     Glass,
     PanelLeft,
+    PanelRight,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
     X,
     Sync,
     Code,
@@ -35,304 +42,574 @@ pub enum Icon {
     Dock,
 }
 
-fn stroke(color: Color32) -> Stroke {
-    Stroke::new(1.4, color)
+/// Original Lucide SVG inner markup per icon (24×24 viewBox,
+/// stroke-width 2, round caps/joins in the source files).
+const LUCIDE: &[(Icon, &str)] = &[
+    (Icon::Home, r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /> <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />"#), // house
+    (Icon::Search, r#"<path d="m21 21-4.34-4.34" /> <circle cx="11" cy="11" r="8" />"#), // search
+    (Icon::Calendar, r#"<path d="M8 2v3" /> <path d="M16 2v3" /> <rect x="3" y="3" width="18" height="18" rx="2" /> <path d="M3 9h18" />"#), // calendar
+    (Icon::Tasks, r#"<path d="M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344" /> <path d="m9 11 3 3L22 4" />"#), // square-check-big
+    (Icon::Board, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M8 7v7" /> <path d="M12 7v4" /> <path d="M16 7v9" />"#), // square-kanban
+    (Icon::Page, r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M10 9H8" /> <path d="M16 13H8" /> <path d="M16 17H8" />"#), // file-text
+    (Icon::Plus, r#"<path d="M5 12h14" /> <path d="M12 5v14" />"#), // plus
+    (Icon::Clock, r#"<circle cx="12" cy="12" r="10" /> <path d="M12 6v6l4 2" />"#), // clock
+    (Icon::Star, r#"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z" />"#), // star
+    (Icon::Sun, r#"<circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" />"#), // sun
+    (Icon::Moon, r#"<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />"#), // moon
+    (Icon::Glass, r#"<circle cx="15" cy="9" r="7" /> <circle cx="9" cy="15" r="7" />"#), // blend
+    (Icon::PanelLeft, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M9 3v18" />"#), // panel-left
+    (Icon::PanelRight, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" />"#), // panel-right
+    (Icon::ChevronLeft, r#"<path d="m15 18-6-6 6-6" />"#), // chevron-left
+    (Icon::ChevronRight, r#"<path d="m9 18 6-6-6-6" />"#), // chevron-right
+    (Icon::ChevronDown, r#"<path d="m6 9 6 6 6-6" />"#), // chevron-down
+    (Icon::X, r#"<path d="M18 6 6 18" /> <path d="m6 6 12 12" />"#), // x
+    (Icon::Sync, r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" />"#), // refresh-cw
+    (Icon::Code, r#"<path d="m18 16 4-4-4-4" /> <path d="m6 8-4 4 4 4" /> <path d="m14.5 4-5 16" />"#), // code-xml
+    (Icon::Split, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M12 3v18" />"#), // columns-2
+    (Icon::Eye, r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /> <circle cx="12" cy="12" r="3" />"#), // eye
+    (Icon::Gear, r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" />"#), // settings
+    (Icon::FolderPlus, r#"<path d="M12 10v6" /> <path d="M9 13h6" /> <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />"#), // folder-plus
+    (Icon::Import, r#"<path d="M12 3v12" /> <path d="m8 11 4 4 4-4" /> <path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4" />"#), // import
+    (Icon::Help, r#"<circle cx="12" cy="12" r="10" /> <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" /> <path d="M12 17h.01" />"#), // circle-help
+    (Icon::Switch, r#"<path d="m9 7-5 5 5 5" /> <path d="m15 7 5 5-5 5" />"#), // chevrons-left-right
+    (Icon::Timer, r#"<line x1="10" x2="14" y1="2" y2="2" /> <line x1="12" x2="15" y1="14" y2="11" /> <circle cx="12" cy="14" r="8" />"#), // timer
+    (Icon::Detach, r#"<path d="M15 3h6v6" /> <path d="M10 14 21 3" /> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />"#), // square-arrow-out-up-right
+    (Icon::Dock, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" />"#), // panel-right
+];
+
+type Polyline = Vec<(f32, f32)>;
+
+fn geometry() -> &'static Vec<Vec<Polyline>> {
+    static CACHE: OnceLock<Vec<Vec<Polyline>>> = OnceLock::new();
+    CACHE.get_or_init(|| LUCIDE.iter().map(|(_, svg)| parse_svg(svg)).collect())
 }
 
-fn line(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
-    p.line_segment([a, b], stroke(color));
-}
-
-/// Paint `icon` centered in `rect` (drawn in a 16×16 design box).
+/// Paint `icon` centred in `rect`, scaled from Lucide's 24-unit box.
 pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) / 16.0;
-    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
-    match icon {
-        Icon::Home => {
-            line(p, pt(-6.0, 1.0), pt(0.0, -6.0), color);
-            line(p, pt(0.0, -6.0), pt(6.0, 1.0), color);
-            line(p, pt(-4.5, -0.5), pt(-4.5, 6.0), color);
-            line(p, pt(4.5, -0.5), pt(4.5, 6.0), color);
-            line(p, pt(-4.5, 6.0), pt(4.5, 6.0), color);
-            line(p, pt(-1.5, 6.0), pt(-1.5, 2.0), color);
-            line(p, pt(1.5, 6.0), pt(1.5, 2.0), color);
-            line(p, pt(-1.5, 2.0), pt(1.5, 2.0), color);
-        }
-        Icon::Search => {
-            p.circle_stroke(pt(-1.0, -1.0), 4.6 * s, stroke(color));
-            line(p, pt(2.4, 2.4), pt(6.0, 6.0), color);
-        }
-        Icon::Calendar => {
-            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
-            p.rect_stroke(r, 2.0, stroke(color));
-            line(p, Pos2::new(r.left(), r.top() + 3.6 * s), Pos2::new(r.right(), r.top() + 3.6 * s), color);
-            line(p, pt(-3.5, -7.0), pt(-3.5, -4.0), color);
-            line(p, pt(3.5, -7.0), pt(3.5, -4.0), color);
-        }
-        Icon::Tasks => {
-            let r = Rect::from_center_size(c, egui::vec2(12.5 * s, 12.5 * s));
-            p.rect_stroke(r, 2.5, stroke(color));
-            line(p, pt(-3.4, 0.0), pt(-0.8, 2.8), color);
-            line(p, pt(-0.8, 2.8), pt(3.8, -3.0), color);
-        }
-        Icon::Sync => {
-            // Two circular arrows chasing each other.
-            let arc = |p: &Painter, from: f32, to: f32| {
-                let mut pts = Vec::new();
-                let steps = 14;
-                for i in 0..=steps {
-                    let a = from + (to - from) * (i as f32 / steps as f32);
-                    pts.push(pt(5.4 * a.cos(), 5.4 * a.sin()));
-                }
-                p.add(egui::Shape::line(pts, stroke(color)));
-            };
-            use std::f32::consts::PI;
-            // Top arc: from left, over the top, to the right; arrowhead at end.
-            arc(p, PI * 0.95, PI * 0.08);
-            let tip = pt(5.4, 0.0);
-            line(p, tip, pt(2.6, -0.6), color);
-            line(p, tip, pt(5.0, -3.0), color);
-            // Bottom arc mirrored.
-            arc(p, PI * 1.95, PI * 1.08);
-            let tip2 = pt(-5.4, 0.0);
-            line(p, tip2, pt(-2.6, 0.6), color);
-            line(p, tip2, pt(-5.0, 3.0), color);
-        }
-        Icon::Board => {
-            // Three columns of different heights — a Kanban board.
-            let cols = [(-6.2, -6.0, 5.5), (-2.1, -6.0, 8.5), (2.0, -6.0, 3.8)];
-            for (dx, top, h) in cols {
-                let r = Rect::from_min_size(pt(dx, top), egui::vec2(3.4 * s, h * s));
-                p.rect_stroke(r, 1.0, stroke(color));
-            }
-            let r = Rect::from_min_size(pt(2.0, 3.2), egui::vec2(3.4 * s, 2.8 * s));
-            p.rect_stroke(r, 1.0, stroke(color));
-        }
-        Icon::Page => {
-            let r = Rect::from_center_size(c, egui::vec2(10.5 * s, 13.0 * s));
-            p.rect_stroke(r, 1.5, stroke(color));
-            line(p, pt(-2.8, -2.2), pt(2.8, -2.2), color);
-            line(p, pt(-2.8, 0.6), pt(2.8, 0.6), color);
-            line(p, pt(-2.8, 3.4), pt(1.2, 3.4), color);
-        }
-        Icon::Plus => {
-            line(p, pt(-5.0, 0.0), pt(5.0, 0.0), color);
-            line(p, pt(0.0, -5.0), pt(0.0, 5.0), color);
-        }
-        Icon::Clock => {
-            p.circle_stroke(c, 6.4 * s, stroke(color));
-            line(p, c, pt(0.0, -4.0), color);
-            line(p, c, pt(3.0, 1.2), color);
-        }
-        Icon::Star => {
-            let mut pts = Vec::with_capacity(10);
-            for i in 0..10 {
-                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                let rad = if i % 2 == 0 { 6.4 } else { 2.6 };
-                pts.push(pt(rad * ang.cos(), rad * ang.sin()));
-            }
-            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-        }
-        Icon::Sun => {
-            p.circle_stroke(c, 3.2 * s, stroke(color));
-            for i in 0..8 {
-                let ang = i as f32 * std::f32::consts::PI / 4.0;
-                line(
-                    p,
-                    pt(4.8 * ang.cos(), 4.8 * ang.sin()),
-                    pt(6.4 * ang.cos(), 6.4 * ang.sin()),
+    let Some(idx) = LUCIDE.iter().position(|(i, _)| *i == icon) else {
+        return;
+    };
+    let size = rect.width().min(rect.height());
+    let scale = size / 24.0;
+    let origin = rect.center() - egui::vec2(size / 2.0, size / 2.0);
+    // Lucide stroke-width 2 in the 24 box, nudged up a touch so it
+    // stays crisp at 14–18 px render sizes (~1.5–1.75 px on screen).
+    let width = (2.0 * scale * 1.12).clamp(1.25, 2.2);
+    let stroke = Stroke::new(width, color);
+    for line in &geometry()[idx] {
+        if line.len() < 2 {
+            // Single point (e.g. the dot in circle-help): round cap.
+            if let Some(&(x, y)) = line.first() {
+                p.circle_filled(
+                    Pos2::new(origin.x + x * scale, origin.y + y * scale),
+                    width / 2.0,
                     color,
                 );
             }
+            continue;
         }
-        Icon::Glass => {
-            // A rounded glass tile with a diagonal shine.
-            let r = Rect::from_center_size(c, egui::vec2(12.5 * s, 12.5 * s));
-            p.rect_stroke(r, 2.5, stroke(color));
-            line(p, pt(-3.4, 3.8), pt(2.2, -3.8), color);
-            line(p, pt(0.6, 3.8), pt(4.4, -1.2), color);
-        }
-        Icon::Moon => {
-            // Filled crescent: outer arc + inner arc as one closed path.
-            let mut pts: Vec<Pos2> = Vec::new();
-            let n = 16;
-            for i in 0..=n {
-                let a = 1.85 + (i as f32 / n as f32) * 4.35; // outer bulge (left side)
-                pts.push(pt(6.2 * a.cos(), 6.2 * a.sin()));
+        let pts: Vec<Pos2> = line
+            .iter()
+            .map(|&(x, y)| Pos2::new(origin.x + x * scale, origin.y + y * scale))
+            .collect();
+        // Round caps: filled circles at both ends (egui strokes are
+        // butt-capped); joins tessellate continuously.
+        if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+            if first != last {
+                p.circle_filled(*first, width / 2.0, color);
+                p.circle_filled(*last, width / 2.0, color);
             }
-            for i in (0..=n).rev() {
-                let a = 1.85 + (i as f32 / n as f32) * 4.35;
-                pts.push(Pos2::new(
-                    c.x + (2.9 + 4.7 * a.cos()) * s,
-                    c.y + (4.7 * a.sin()) * s,
-                ));
-            }
-            p.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
         }
-        Icon::ChevronLeft => {
-            line(p, pt(2.5, -5.0), pt(-2.5, 0.0), color);
-            line(p, pt(-2.5, 0.0), pt(2.5, 5.0), color);
-        }
-        Icon::ChevronRight => {
-            line(p, pt(-2.5, -5.0), pt(2.5, 0.0), color);
-            line(p, pt(2.5, 0.0), pt(-2.5, 5.0), color);
-        }
-        Icon::PanelLeft => {
-            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
-            p.rect_stroke(r, 2.0, stroke(color));
-            line(p, Pos2::new(r.left() + 4.4 * s, r.top()), Pos2::new(r.left() + 4.4 * s, r.bottom()), color);
-        }
-        Icon::X => {
-            line(p, pt(-4.0, -4.0), pt(4.0, 4.0), color);
-            line(p, pt(4.0, -4.0), pt(-4.0, 4.0), color);
-        }
-        Icon::Code => {
-            // </> — source view.
-            line(p, pt(-2.6, -4.6), pt(-6.2, 0.0), color);
-            line(p, pt(-6.2, 0.0), pt(-2.6, 4.6), color);
-            line(p, pt(2.6, -4.6), pt(6.2, 0.0), color);
-            line(p, pt(6.2, 0.0), pt(2.6, 4.6), color);
-            line(p, pt(1.4, -5.6), pt(-1.4, 5.6), color);
-        }
-        Icon::Split => {
-            // Two panes side by side — split view.
-            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
-            p.rect_stroke(r, 2.0, stroke(color));
-            line(p, Pos2::new(c.x, r.top()), Pos2::new(c.x, r.bottom()), color);
-            line(p, pt(-4.6, -2.6), pt(-1.8, -2.6), color);
-            line(p, pt(-4.6, 0.4), pt(-1.8, 0.4), color);
-            line(p, pt(1.8, -2.6), pt(4.6, -2.6), color);
-            line(p, pt(1.8, 0.4), pt(4.6, 0.4), color);
-        }
-        Icon::Eye => {
-            // Rendered / reading view.
-            let mut pts = Vec::new();
-            let n = 18;
-            for i in 0..=n {
-                let t = i as f32 / n as f32;
-                let x = -6.6 + 13.2 * t;
-                let y = -4.4 * (std::f32::consts::PI * t).sin();
-                pts.push(pt(x, y));
-            }
-            for i in (0..=n).rev() {
-                let t = i as f32 / n as f32;
-                let x = -6.6 + 13.2 * t;
-                let y = 4.4 * (std::f32::consts::PI * t).sin();
-                pts.push(pt(x, y));
-            }
-            p.add(Shape::closed_line(pts, stroke(color)));
-            p.circle_stroke(c, 2.5 * s, stroke(color));
-        }
-        Icon::Gear => {
-            // Settings cog: ring + eight short teeth.
-            p.circle_stroke(c, 2.6 * s, stroke(color));
-            for i in 0..8 {
-                let ang = i as f32 * std::f32::consts::PI / 4.0;
-                line(
-                    p,
-                    pt(4.2 * ang.cos(), 4.2 * ang.sin()),
-                    pt(6.2 * ang.cos(), 6.2 * ang.sin()),
-                    color,
-                );
-            }
-            // Ring connecting the teeth bases.
-            let mut pts = Vec::new();
-            let n = 24;
-            for i in 0..=n {
-                let ang = i as f32 / n as f32 * std::f32::consts::TAU;
-                pts.push(pt(4.2 * ang.cos(), 4.2 * ang.sin()));
-            }
-            p.add(Shape::line(pts, stroke(color)));
-        }
-        Icon::FolderPlus => {
-            // Folder outline with a small plus inside.
-            line(p, pt(-6.4, 5.6), pt(-6.4, -4.4), color);
-            line(p, pt(-6.4, -4.4), pt(-2.4, -4.4), color);
-            line(p, pt(-2.4, -4.4), pt(-0.8, -2.4), color);
-            line(p, pt(-0.8, -2.4), pt(6.4, -2.4), color);
-            line(p, pt(6.4, -2.4), pt(6.4, 5.6), color);
-            line(p, pt(6.4, 5.6), pt(-6.4, 5.6), color);
-            line(p, pt(0.0, 0.2), pt(0.0, 4.2), color);
-            line(p, pt(-2.0, 2.2), pt(2.0, 2.2), color);
-        }
-        Icon::Import => {
-            // Arrow down into a tray.
-            line(p, pt(0.0, -6.4), pt(0.0, 2.4), color);
-            line(p, pt(-3.2, -0.8), pt(0.0, 2.4), color);
-            line(p, pt(3.2, -0.8), pt(0.0, 2.4), color);
-            line(p, pt(-6.0, 2.8), pt(-6.0, 6.2), color);
-            line(p, pt(-6.0, 6.2), pt(6.0, 6.2), color);
-            line(p, pt(6.0, 6.2), pt(6.0, 2.8), color);
-        }
-        Icon::Help => {
-            // Question mark in a circle.
-            p.circle_stroke(c, 6.2 * s, stroke(color));
-            let mut pts = Vec::new();
-            let n = 10;
-            for i in 0..=n {
-                let a = std::f32::consts::PI * (0.95 - 1.15 * (i as f32 / n as f32));
-                pts.push(pt(2.3 * a.cos(), -2.2 + 2.3 * a.sin() * -1.0));
-            }
-            p.add(Shape::line(pts, stroke(color)));
-            line(p, pt(0.0, -0.2), pt(0.0, 1.6), color);
-            p.circle_filled(pt(0.0, 3.8), 0.9 * s, color);
-        }
-        Icon::Switch => {
-            // <> vault switcher chevrons.
-            line(p, pt(-1.6, -4.6), pt(-6.2, 0.0), color);
-            line(p, pt(-6.2, 0.0), pt(-1.6, 4.6), color);
-            line(p, pt(1.6, -4.6), pt(6.2, 0.0), color);
-            line(p, pt(6.2, 0.0), pt(1.6, 4.6), color);
-        }
-        Icon::Timer => {
-            // Stopwatch: ring, crown button, single hand.
-            p.circle_stroke(pt(0.0, 1.2), 5.4 * s, stroke(color));
-            line(p, pt(-2.2, -6.4), pt(2.2, -6.4), color);
-            line(p, pt(0.0, -6.4), pt(0.0, -4.2), color);
-            line(p, pt(0.0, 1.2), pt(0.0, -2.4), color);
-            line(p, pt(0.0, 1.2), pt(2.6, 2.8), color);
-        }
-        Icon::Detach => {
-            // Pop out: box with an arrow leaving the top-right corner.
-            line(p, pt(-6.0, -2.0), pt(-6.0, 6.0), color);
-            line(p, pt(-6.0, 6.0), pt(2.0, 6.0), color);
-            line(p, pt(2.0, 6.0), pt(2.0, -2.0), color);
-            line(p, pt(-6.0, -2.0), pt(-2.0, -2.0), color);
-            line(p, pt(-1.0, 3.0), pt(5.4, -3.4), color);
-            line(p, pt(1.8, -5.6), pt(6.2, -5.6), color);
-            line(p, pt(6.2, -5.6), pt(6.2, -1.2), color);
-        }
-        Icon::Dock => {
-            // Dock back: panel outline with a filled right column.
-            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
-            p.rect_stroke(r, 2.0, stroke(color));
-            let col = Rect::from_min_max(
-                egui::pos2(r.right() - 4.4 * s, r.top()),
-                r.max,
-            );
-            p.rect_filled(col, 2.0, color);
-        }
+        p.add(Shape::line(pts, stroke));
     }
 }
 
 pub fn chevron(p: &Painter, rect: Rect, color: Color32, down: bool) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) / 16.0;
-    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
-    if down {
-        line(p, pt(-4.0, -2.4), pt(0.0, 2.4), color);
-        line(p, pt(0.0, 2.4), pt(4.0, -2.4), color);
-    } else {
-        line(p, pt(-2.4, -4.0), pt(2.4, 0.0), color);
-        line(p, pt(2.4, 0.0), pt(-2.4, 4.0), color);
-    }
+    // Lucide chevrons sit inside padding in the 24 box; expand the
+    // small tree rect so the glyph reads at the old visual size.
+    let big = Rect::from_center_size(rect.center(), rect.size() * 1.6);
+    paint(
+        p,
+        if down {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        },
+        big,
+        color,
+    );
 }
 
 pub fn chevron_left(p: &Painter, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) / 16.0;
-    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * s, c.y + dy * s);
-    line(p, pt(2.4, -4.0), pt(-2.4, 0.0), color);
-    line(p, pt(-2.4, 0.0), pt(2.4, 4.0), color);
+    let big = Rect::from_center_size(rect.center(), rect.size() * 1.6);
+    paint(p, Icon::ChevronLeft, big, color);
+}
+
+// ---------------------------------------------------------------------
+// Minimal SVG geometry parser: path (M L H V C S Q T A Z, absolute and
+// relative), circle, rect (with rx), line, polyline, polygon.
+// Curves and arcs are flattened to polylines in 24-box coordinates.
+// ---------------------------------------------------------------------
+
+fn attr(tag: &str, name: &str) -> Option<f32> {
+    let pat = format!("{name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let end = tag[start..].find('"')? + start;
+    tag[start..end].trim().parse().ok()
+}
+
+fn attr_str<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pat = format!("{name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+fn parse_svg(svg: &str) -> Vec<Polyline> {
+    let mut out = Vec::new();
+    let mut rest = svg;
+    while let Some(lt) = rest.find('<') {
+        rest = &rest[lt..];
+        let Some(gt) = rest.find('>') else { break };
+        let tag = &rest[..gt];
+        if let Some(stripped) = tag.strip_prefix("<path") {
+            if let Some(d) = attr_str(stripped, "d") {
+                out.extend(parse_path(d));
+            }
+        } else if tag.starts_with("<circle") {
+            if let (Some(cx), Some(cy), Some(r)) =
+                (attr(tag, "cx"), attr(tag, "cy"), attr(tag, "r"))
+            {
+                out.push(circle_points(cx, cy, r, r));
+            }
+        } else if tag.starts_with("<rect") {
+            let (x, y) = (attr(tag, "x").unwrap_or(0.0), attr(tag, "y").unwrap_or(0.0));
+            if let (Some(w), Some(h)) = (attr(tag, "width"), attr(tag, "height")) {
+                out.push(rounded_rect(x, y, w, h, attr(tag, "rx").unwrap_or(0.0)));
+            }
+        } else if tag.starts_with("<line") {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                attr(tag, "x1"),
+                attr(tag, "y1"),
+                attr(tag, "x2"),
+                attr(tag, "y2"),
+            ) {
+                out.push(vec![(x1, y1), (x2, y2)]);
+            }
+        } else if tag.starts_with("<polyline") || tag.starts_with("<polygon") {
+            if let Some(points) = attr_str(tag, "points") {
+                let nums: Vec<f32> = points
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse().ok())
+                    .collect();
+                let mut line: Polyline =
+                    nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+                if tag.starts_with("<polygon") {
+                    if let Some(first) = line.first().copied() {
+                        line.push(first);
+                    }
+                }
+                if line.len() > 1 {
+                    out.push(line);
+                }
+            }
+        }
+        rest = &rest[gt + 1..];
+    }
+    out
+}
+
+fn circle_points(cx: f32, cy: f32, rx: f32, ry: f32) -> Polyline {
+    let n = 40;
+    (0..=n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            (cx + rx * a.cos(), cy + ry * a.sin())
+        })
+        .collect()
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Polyline {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    if r <= 0.0 {
+        return vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)];
+    }
+    let mut pts = Vec::new();
+    let corners = [
+        (x + w - r, y + r, -90.0f32),
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+        (x + r, y + r, 180.0),
+    ];
+    for (cx, cy, start_deg) in corners {
+        for i in 0..=6 {
+            let a = (start_deg + i as f32 * 15.0).to_radians();
+            pts.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    if let Some(first) = pts.first().copied() {
+        pts.push(first);
+    }
+    pts
+}
+
+struct Cursor<'a> {
+    chars: Vec<char>,
+    pos: usize,
+    _src: std::marker::PhantomData<&'a ()>,
+}
+
+impl Cursor<'_> {
+    fn skip_sep(&mut self) {
+        while self.pos < self.chars.len()
+            && (self.chars[self.pos].is_whitespace() || self.chars[self.pos] == ',')
+        {
+            self.pos += 1;
+        }
+    }
+    fn peek(&mut self) -> Option<char> {
+        self.skip_sep();
+        self.chars.get(self.pos).copied()
+    }
+    fn number(&mut self) -> Option<f32> {
+        self.skip_sep();
+        let start = self.pos;
+        if matches!(self.chars.get(self.pos), Some('+' | '-')) {
+            self.pos += 1;
+        }
+        let mut seen_digit = false;
+        let mut seen_dot = false;
+        while let Some(&c) = self.chars.get(self.pos) {
+            if c.is_ascii_digit() {
+                seen_digit = true;
+                self.pos += 1;
+            } else if c == '.' && !seen_dot {
+                seen_dot = true;
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if matches!(self.chars.get(self.pos), Some('e' | 'E')) {
+            let save = self.pos;
+            self.pos += 1;
+            if matches!(self.chars.get(self.pos), Some('+' | '-')) {
+                self.pos += 1;
+            }
+            if self.chars.get(self.pos).is_some_and(|c| c.is_ascii_digit()) {
+                while self.chars.get(self.pos).is_some_and(|c| c.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            } else {
+                self.pos = save;
+            }
+        }
+        if !seen_digit {
+            self.pos = start;
+            return None;
+        }
+        self.chars[start..self.pos]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .ok()
+    }
+    fn flag(&mut self) -> Option<bool> {
+        self.skip_sep();
+        match self.chars.get(self.pos) {
+            Some('0') => {
+                self.pos += 1;
+                Some(false)
+            }
+            Some('1') => {
+                self.pos += 1;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parse_path(d: &str) -> Vec<Polyline> {
+    let mut cur = Cursor {
+        chars: d.chars().collect(),
+        pos: 0,
+        _src: std::marker::PhantomData,
+    };
+    let mut out: Vec<Polyline> = Vec::new();
+    let mut line: Polyline = Vec::new();
+    let mut pos = (0.0f32, 0.0f32);
+    let mut start = pos;
+    let mut prev_cubic_ctrl: Option<(f32, f32)> = None;
+    let mut prev_quad_ctrl: Option<(f32, f32)> = None;
+    let mut cmd = 'M';
+
+    let flush = |line: &mut Polyline, out: &mut Vec<Polyline>| {
+        if !line.is_empty() {
+            out.push(std::mem::take(line));
+        }
+    };
+
+    while let Some(c) = cur.peek() {
+        if c.is_ascii_alphabetic() {
+            cmd = c;
+            cur.pos += 1;
+            if cmd == 'Z' || cmd == 'z' {
+                if !line.is_empty() {
+                    line.push(start);
+                    flush(&mut line, &mut out);
+                }
+                pos = start;
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+                continue;
+            }
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let base = if rel { pos } else { (0.0, 0.0) };
+        match cmd.to_ascii_uppercase() {
+            'M' => {
+                let (Some(x), Some(y)) = (cur.number(), cur.number()) else { break };
+                flush(&mut line, &mut out);
+                pos = (base.0 + x, base.1 + y);
+                start = pos;
+                line.push(pos);
+                // Subsequent coordinate pairs are implicit linetos.
+                cmd = if rel { 'l' } else { 'L' };
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+            }
+            'L' => {
+                let (Some(x), Some(y)) = (cur.number(), cur.number()) else { break };
+                pos = (base.0 + x, base.1 + y);
+                line.push(pos);
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+            }
+            'H' => {
+                let Some(x) = cur.number() else { break };
+                pos.0 = base.0 + x;
+                line.push(pos);
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+            }
+            'V' => {
+                let Some(y) = cur.number() else { break };
+                pos.1 = base.1 + y;
+                line.push(pos);
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+            }
+            'C' | 'S' => {
+                let (c1, c2, end) = if cmd.to_ascii_uppercase() == 'C' {
+                    let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
+                        cur.number(),
+                        cur.number(),
+                        cur.number(),
+                        cur.number(),
+                        cur.number(),
+                        cur.number(),
+                    ) else {
+                        break;
+                    };
+                    (
+                        (base.0 + x1, base.1 + y1),
+                        (base.0 + x2, base.1 + y2),
+                        (base.0 + x, base.1 + y),
+                    )
+                } else {
+                    let (Some(x2), Some(y2), Some(x), Some(y)) =
+                        (cur.number(), cur.number(), cur.number(), cur.number())
+                    else {
+                        break;
+                    };
+                    let c1 = match prev_cubic_ctrl {
+                        Some(pc) => (2.0 * pos.0 - pc.0, 2.0 * pos.1 - pc.1),
+                        None => pos,
+                    };
+                    (c1, (base.0 + x2, base.1 + y2), (base.0 + x, base.1 + y))
+                };
+                flatten_cubic(&mut line, pos, c1, c2, end);
+                prev_cubic_ctrl = Some(c2);
+                prev_quad_ctrl = None;
+                pos = end;
+            }
+            'Q' | 'T' => {
+                let (ctrl, end) = if cmd.to_ascii_uppercase() == 'Q' {
+                    let (Some(x1), Some(y1), Some(x), Some(y)) =
+                        (cur.number(), cur.number(), cur.number(), cur.number())
+                    else {
+                        break;
+                    };
+                    ((base.0 + x1, base.1 + y1), (base.0 + x, base.1 + y))
+                } else {
+                    let (Some(x), Some(y)) = (cur.number(), cur.number()) else { break };
+                    let ctrl = match prev_quad_ctrl {
+                        Some(pc) => (2.0 * pos.0 - pc.0, 2.0 * pos.1 - pc.1),
+                        None => pos,
+                    };
+                    (ctrl, (base.0 + x, base.1 + y))
+                };
+                flatten_quad(&mut line, pos, ctrl, end);
+                prev_quad_ctrl = Some(ctrl);
+                prev_cubic_ctrl = None;
+                pos = end;
+            }
+            'A' => {
+                let (Some(rx), Some(ry), Some(rot)) =
+                    (cur.number(), cur.number(), cur.number())
+                else {
+                    break;
+                };
+                let (Some(large), Some(sweep)) = (cur.flag(), cur.flag()) else { break };
+                let (Some(x), Some(y)) = (cur.number(), cur.number()) else { break };
+                let end = (base.0 + x, base.1 + y);
+                flatten_arc(&mut line, pos, rx, ry, rot, large, sweep, end);
+                prev_cubic_ctrl = None;
+                prev_quad_ctrl = None;
+                pos = end;
+            }
+            _ => break,
+        }
+    }
+    flush(&mut line, &mut out);
+    out
+}
+
+fn flatten_cubic(
+    line: &mut Polyline,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+) {
+    let n = 20;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let u = 1.0 - t;
+        let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+        line.push((
+            a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
+            a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
+        ));
+    }
+}
+
+fn flatten_quad(line: &mut Polyline, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)) {
+    let n = 14;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let u = 1.0 - t;
+        line.push((
+            u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0,
+            u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1,
+        ));
+    }
+}
+
+/// SVG elliptical arc (endpoint parametrisation) flattened.
+#[allow(clippy::too_many_arguments)]
+fn flatten_arc(
+    line: &mut Polyline,
+    from: (f32, f32),
+    rx_in: f32,
+    ry_in: f32,
+    rot_deg: f32,
+    large: bool,
+    sweep: bool,
+    to: (f32, f32),
+) {
+    if from == to {
+        return;
+    }
+    let (mut rx, mut ry) = (rx_in.abs(), ry_in.abs());
+    if rx == 0.0 || ry == 0.0 {
+        line.push(to);
+        return;
+    }
+    let phi = rot_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let dx = (from.0 - to.0) / 2.0;
+    let dy = (from.1 - to.1) / 2.0;
+    let x1p = cos_phi * dx + sin_phi * dy;
+    let y1p = -sin_phi * dx + cos_phi * dy;
+    // Scale radii up if too small to reach.
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut co = if den == 0.0 { 0.0 } else { (num / den).sqrt() };
+    if large == sweep {
+        co = -co;
+    }
+    let cxp = co * rx * y1p / ry;
+    let cyp = -co * ry * x1p / rx;
+    let cx = cos_phi * cxp - sin_phi * cyp + (from.0 + to.0) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (from.1 + to.1) / 2.0;
+
+    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| {
+        let dot = ux * vx + uy * vy;
+        let len = (ux * ux + uy * uy).sqrt() * (vx * vx + vy * vy).sqrt();
+        let mut a = (dot / len).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            a = -a;
+        }
+        a
+    };
+    let theta1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let mut dtheta = angle(
+        (x1p - cxp) / rx,
+        (y1p - cyp) / ry,
+        (-x1p - cxp) / rx,
+        (-y1p - cyp) / ry,
+    );
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f32::consts::TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += std::f32::consts::TAU;
+    }
+    let n = ((dtheta.abs() / (std::f32::consts::PI / 14.0)).ceil() as usize).clamp(4, 40);
+    for i in 1..=n {
+        let t = theta1 + dtheta * (i as f32 / n as f32);
+        let (sin_t, cos_t) = t.sin_cos();
+        line.push((
+            cx + rx * cos_t * cos_phi - ry * sin_t * sin_phi,
+            cy + rx * cos_t * sin_phi + ry * sin_t * cos_phi,
+        ));
+    }
+    if let Some(last) = line.last_mut() {
+        *last = to;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_lucide_icon_parses_to_geometry() {
+        for (icon, svg) in LUCIDE {
+            let geo = parse_svg(svg);
+            assert!(!geo.is_empty(), "icon {icon:?} produced no geometry");
+            for line in &geo {
+                for &(x, y) in line {
+                    assert!(
+                        (-1.0..=25.0).contains(&x) && (-1.0..=25.0).contains(&y),
+                        "icon {icon:?} point ({x},{y}) outside 24 box"
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Icon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Icon({})", *self as usize)
+    }
 }

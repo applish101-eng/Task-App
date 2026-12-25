@@ -139,6 +139,10 @@ pub struct SutraApp {
     pub editor_width: f32,
     /// Centre content left/right margin in px (Settings slider).
     pub centre_margin: f32,
+    /// Settings → Fonts role choices (persisted in ui.layout).
+    pub font_choices: crate::fonts::FontChoices,
+    /// Rebuild egui font definitions next frame (startup + change).
+    pub fonts_dirty: bool,
     pub settings_open: bool,
     /// Vault switcher popup (bottom of sidebar) open state.
     pub vault_menu_open: bool,
@@ -344,6 +348,8 @@ impl SutraApp {
             },
             editor_width: 720.0,
             centre_margin: 44.0,
+            font_choices: crate::fonts::FontChoices::default(),
+            fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             vault_menu_open: false,
             recent_vaults: Vec::new(),
@@ -819,6 +825,18 @@ impl SutraApp {
                 if let Some(m) = v["centre_margin"].as_f64() {
                     self.centre_margin = (m as f32).clamp(0.0, 96.0);
                 }
+                // Font role choices; missing keys keep Inter defaults.
+                for (key, slot) in [
+                    ("title", &mut self.font_choices.title),
+                    ("paragraph", &mut self.font_choices.paragraph),
+                    ("interface", &mut self.font_choices.interface),
+                    ("code", &mut self.font_choices.code),
+                ] {
+                    if let Some(f) = v["fonts"][key].as_str() {
+                        *slot = f.to_string();
+                    }
+                }
+                self.fonts_dirty = true;
                 if let Some(m) = v["cal_display"].as_u64() {
                     // QA hook SUTRA_CAL_DISPLAY wins over the saved value.
                     if std::env::var("SUTRA_CAL_DISPLAY").is_err() {
@@ -929,6 +947,12 @@ impl SutraApp {
             "cal_mode": self.cal_mode,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
+            "fonts": {
+                "title": self.font_choices.title,
+                "paragraph": self.font_choices.paragraph,
+                "interface": self.font_choices.interface,
+                "code": self.font_choices.code,
+            },
             "cal_display": self.cal_display,
             "panels": {
                 "stack": self.panel_stack.iter().map(|k| k.id()).collect::<Vec<_>>(),

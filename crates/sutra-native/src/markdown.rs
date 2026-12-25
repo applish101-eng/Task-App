@@ -502,11 +502,11 @@ fn render_runs(
                     // Real serif faces: bold/italic are font files,
                     // not egui's colour-only strong / faux italics.
                     let family = if run.bold || strong_base {
-                        "Serif-Bold"
+                        "Paragraph-Bold"
                     } else if run.italic {
-                        "Serif-Italic"
+                        "Paragraph-Italic"
                     } else {
-                        "Serif"
+                        "Paragraph"
                     };
                     rt = rt.family(egui::FontFamily::Name(family.into()));
                     if run.italic && (run.bold || strong_base) {
@@ -514,7 +514,7 @@ fn render_runs(
                     }
                 } else {
                     if run.bold || strong_base {
-                        rt = rt.family(egui::FontFamily::Name("Inter-Bold".into()));
+                        rt = rt.family(egui::FontFamily::Name("Title-Bold".into()));
                     }
                     if run.italic {
                         rt = rt.italics();
@@ -598,7 +598,7 @@ fn render_block(
                                 ui.label(
                                     RichText::new(format!("{n}."))
                                         .size(16.0)
-                                        .family(egui::FontFamily::Name("Serif".into()))
+                                        .family(egui::FontFamily::Name("Paragraph".into()))
                                         .color(pal.secondary),
                                 );
                             },
@@ -722,7 +722,7 @@ fn render_block(
                         .spacing([16.0, 6.0])
                         .show(ui, |ui| {
                             for cell in head {
-                                render_runs(ui, pal, cell, 13.5, pal.text, true, false);
+                                render_runs(ui, pal, cell, 13.5, pal.text, true, true);
                             }
                             ui.end_row();
                             for row in rows {
@@ -744,7 +744,7 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str) {
         ui.label(
             RichText::new("Nothing here yet — switch to Source and start writing.")
                 .size(15.0)
-                .family(egui::FontFamily::Name("Serif-Italic".into()))
+                .family(egui::FontFamily::Name("Paragraph-Italic".into()))
                 .color(pal.muted),
         );
         return;

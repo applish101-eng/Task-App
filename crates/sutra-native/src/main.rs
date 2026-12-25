@@ -14,6 +14,7 @@ mod calendar;
 mod calws;
 mod centre;
 mod components;
+mod fonts;
 mod icons;
 mod left;
 mod markdown;
@@ -41,6 +42,10 @@ impl eframe::App for SutraApp {
                 self.appearance = resolved;
                 self.dark = resolved.is_dark();
             }
+        }
+        if self.fonts_dirty {
+            ctx.set_fonts(fonts::build_definitions(&self.font_choices));
+            self.fonts_dirty = false;
         }
         theme::apply(ctx, self.appearance);
         if self.appearance == theme::Appearance::Glass {
@@ -140,63 +145,10 @@ impl eframe::App for SutraApp {
 }
 
 fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "Inter".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/Inter.ttf")),
-    );
-    fonts.font_data.insert(
-        "Inter-Bold".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/Inter-Bold.ttf")),
-    );
-    // egui's RichText::strong only changes colour, never weight — real
-    // bold (Markdown headings, **bold**) uses this family explicitly.
-    fonts.families.insert(
-        egui::FontFamily::Name("Inter-Bold".into()),
-        vec!["Inter-Bold".to_string(), "Inter".to_string(), "noto_devanagari".to_string()],
-    );
-    // Serif for rendered Markdown body text (Claude-style reading
-    // surface); Inter + Devanagari fall behind it for glyph coverage.
-    fonts.font_data.insert(
-        "Newsreader".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/Newsreader.ttf")),
-    );
-    fonts.font_data.insert(
-        "Newsreader-Italic".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/Newsreader-Italic.ttf")),
-    );
-    fonts.font_data.insert(
-        "Newsreader-Bold".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/Newsreader-Bold.ttf")),
-    );
-    for (family, font) in [
-        ("Serif", "Newsreader"),
-        ("Serif-Italic", "Newsreader-Italic"),
-        ("Serif-Bold", "Newsreader-Bold"),
-    ] {
-        fonts.families.insert(
-            egui::FontFamily::Name(family.into()),
-            vec![
-                font.to_string(),
-                "Inter".to_string(),
-                "noto_devanagari".to_string(),
-            ],
-        );
-    }
-    fonts.font_data.insert(
-        "noto_devanagari".to_string(),
-        egui::FontData::from_static(include_bytes!("../assets/NotoSansDevanagari-Regular.ttf")),
-    );
-    // Inter first for Latin UI text, Devanagari right behind it for Nepali,
-    // then egui's bundled fonts (incl. emoji) as further fallback.
-    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        family.insert(0, "noto_devanagari".to_string());
-        family.insert(0, "Inter".to_string());
-    }
-    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-        family.push("noto_devanagari".to_string());
-    }
-    ctx.set_fonts(fonts);
+    // Default: Inter everywhere (Code keeps egui's bundled mono).
+    // Persisted Settings choices apply on the first frame via
+    // `fonts_dirty` in update().
+    ctx.set_fonts(fonts::build_definitions(&fonts::FontChoices::default()));
 }
 
 fn main() -> eframe::Result<()> {

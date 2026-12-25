@@ -238,19 +238,19 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0)),
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
                 // max_rect is inside the frame margin; add it back so the
                 // persisted width is the panel's full width.
-                new_w = Some(ui.max_rect().width() + 16.0);
-                ui.add_space(2.0);
+                new_w = Some(ui.max_rect().width() + 24.0);
+                ui.add_space(4.0);
                 let active = self.active_view();
                 // Top icon row only (Obsidian-style): Home / Search /
                 // New note left, appearance + collapse right. Words
                 // live in tooltips. Vault name is bottom-left now.
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -305,7 +305,7 @@ impl SutraApp {
                         });
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(16.0);
 
                 // Reserve room for the bottom vault switcher row
                 // (sync/help/status text live in Settings now).
@@ -325,7 +325,7 @@ impl SutraApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        ui.spacing_mut().item_spacing.x = 4.0;
                                         if components::icon_button(
                                             ui,
                                             &pal,
@@ -394,7 +394,7 @@ impl SutraApp {
                                 );
                             }
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(18.0);
 
                         if !favorites.is_empty() {
                             components::section_label(ui, &pal, "Pinned");
@@ -412,7 +412,7 @@ impl SutraApp {
                                     it.go = Some(TabView::Page(fid.clone()));
                                 }
                             }
-                            ui.add_space(8.0);
+                            ui.add_space(18.0);
                         }
 
                     });
@@ -440,7 +440,7 @@ impl SutraApp {
                     // [<>] Vault name [status dot] ........ [gear]
                     // Sync + help live in Settings; status is the dot.
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         let switch_resp = components::icon_button(
                             ui,
                             &pal,
