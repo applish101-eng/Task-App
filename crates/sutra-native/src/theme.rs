@@ -1,31 +1,36 @@
-//! Sutra design system — one place for every colour and style rule.
+//! LifeOS design system — one place for every colour and style rule.
 //!
-//! Remade 2026-12-16 on the taste-skill system (Leonxlnx/taste-skill),
-//! translated from its web tokens to this native app:
-//! - One system: one button pair, one card recipe, one radius family,
-//!   one hairline, one type scale. No screen invents its own.
-//! - The interface stays 90–95% neutral. Colour belongs to the work
-//!   itself (event categories, task state) and to one accent — royal
-//!   blue #4169E1, Sutra's own — used for the primary action, focus,
-//!   links and small marks, never as large fills.
-//! - Never violet or lavender anywhere in the design's own colours.
+//! Restyled 2026-12-25 on the Claude desktop design language:
+//! - Warm grey ladder everywhere (yellow-brown lean), zero blue-grey
+//!   and zero royal blue anywhere in the UI.
+//! - One action colour: clay #d97757 — primary punctuation, links,
+//!   focus ring, selection, today marker, small marks. Never large
+//!   fills. Primary buttons are cream on dark, ink on light (the
+//!   Claude pattern), so clay stays punctuation.
+//! - Dark is the home appearance: canvas #1f1f1e, raised #2c2c2a,
+//!   recessed wells #171716, cream text, warm hairlines. Light is
+//!   ivory/cream/parchment with ink text. Glass is warm ivory
+//!   translucent over a painted warm backdrop (egui/glow has no
+//!   backdrop blur, so glass is approximated natively).
 //! - Sentence case everywhere; labels are quiet text, never tracked
 //!   capitals. Buttons are a verb and an object.
 //! - Hover answers the pointer quietly: buttons step on hover and
-//!   press on click, rows and cards lift by shadow, nothing tilts.
-//!
-//! Three appearances, one token set: Soft Light, Soft Dark, and
-//! Liquid Glass (translucent panels over a painted backdrop; egui/glow
-//! has no backdrop blur, so glass is approximated natively).
+//!   press on click, rows lift by tone, nothing tilts.
 
-use eframe::egui::{self, Color32, Rounding, FontFamily, FontId, Stroke, TextStyle};
+use eframe::egui::{self, Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x50, 0xC8);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0x23, 0x41, 0x9F);
-pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0x1C, 0x35, 0x84);
-pub const DANGER: Color32 = Color32::from_rgb(0xCB, 0x44, 0x44);
+/// Clay — the only action colour in the app.
+pub const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x57);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0xC6, 0x61, 0x3F);
+pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0xB5, 0x56, 0x3A);
+/// Muted warm danger (deeper red-clay, distinct from the accent).
+pub const DANGER: Color32 = Color32::from_rgb(0xC9, 0x55, 0x3E);
+/// Cream — text on clay fills (never pure white).
+pub const CREAM: Color32 = Color32::from_rgb(0xF8, 0xF8, 0xF6);
+/// Ink — light-theme primary fill and text.
+pub const INK: Color32 = Color32::from_rgb(0x14, 0x14, 0x13);
 
-/// Radius family (Polaris): controls 8, cards and panels 12.
+/// Radius family: controls 8, cards and panels 12.
 pub const R_SM: f32 = 8.0;
 pub const R_MD: f32 = 12.0;
 pub const R_LG: f32 = 12.0;
@@ -55,9 +60,9 @@ pub enum Appearance {
 impl Appearance {
     pub fn name(&self) -> &'static str {
         match self {
-            Appearance::Light => "Soft Light",
-            Appearance::Dark => "Soft Dark",
-            Appearance::Glass => "Liquid Glass",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+            Appearance::Glass => "Glass",
         }
     }
     pub fn is_dark(&self) -> bool {
@@ -72,16 +77,24 @@ pub struct Palette {
     pub workspace: Color32,
     pub surface: Color32,
     pub elevated: Color32,
+    /// Recessed well (code blocks, inset areas).
+    pub well: Color32,
     pub text: Color32,
     pub secondary: Color32,
     pub muted: Color32,
     pub border: Color32,
     pub accent: Color32,
+    /// Selected-row fill: raised warm tone, never a colour tint.
     pub accent_bg: Color32,
     pub hover: Color32,
     pub faint: Color32,
+    /// Primary button: cream on dark, ink on light (Claude pattern).
+    pub primary: Color32,
+    pub primary_hover: Color32,
+    pub primary_press: Color32,
+    pub on_primary: Color32,
     // Supporting tints for the work itself (event categories, task
-    // state) — never chrome, and never violet.
+    // state) — warm muted set, never chrome, never blue.
     pub aqua: Color32,
     pub mint: Color32,
     pub peach: Color32,
@@ -99,75 +112,93 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 pub fn palette_for(appearance: Appearance) -> Palette {
     match appearance {
         Appearance::Dark => Palette {
-            bg: Color32::from_rgb(0x16, 0x17, 0x1B),
-            sidebar: Color32::from_rgb(0x1B, 0x1C, 0x21),
-            workspace: Color32::from_rgb(0x1E, 0x1F, 0x24),
-            surface: Color32::from_rgb(0x25, 0x26, 0x2D),
-            elevated: Color32::from_rgb(0x2A, 0x2B, 0x33),
-            text: Color32::from_rgb(0xF2, 0xF2, 0xF4),
-            secondary: Color32::from_rgb(0xB4, 0xB7, 0xC0),
-            muted: Color32::from_rgb(0x8B, 0x8E, 0x98),
-            border: Color32::from_rgb(0x33, 0x34, 0x3C),
-            accent: Color32::from_rgb(0x7E, 0x9B, 0xFF),
-            accent_bg: Color32::from_rgb(0x27, 0x33, 0x5C),
-            hover: Color32::from_rgb(0x2C, 0x2D, 0x35),
-            faint: Color32::from_rgb(0x21, 0x22, 0x28),
-            aqua: rgba(0x3E, 0xAA, 0xA0, 22),
-            mint: rgba(0x3E, 0xB5, 0x8F, 22),
-            peach: rgba(0xE8, 0x9A, 0x5C, 23),
-            yellow: rgba(0xE3, 0xC1, 0x4F, 21),
-            pink: rgba(0xE8, 0x7C, 0x9E, 23),
-            sky: rgba(0x5C, 0xA8, 0xE8, 24),
+            // Claude dark: warm near-black canvas, raised warm grey
+            // surfaces, cream text, warm hairlines.
+            bg: Color32::from_rgb(0x1F, 0x1F, 0x1E),
+            sidebar: Color32::from_rgb(0x1F, 0x1F, 0x1E),
+            workspace: Color32::from_rgb(0x1F, 0x1F, 0x1E),
+            surface: Color32::from_rgb(0x2C, 0x2C, 0x2A),
+            elevated: Color32::from_rgb(0x2C, 0x2C, 0x2A),
+            well: Color32::from_rgb(0x17, 0x17, 0x16),
+            text: CREAM,
+            secondary: Color32::from_rgb(0xB0, 0xAE, 0xA5),
+            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
+            border: rgba(0xE4, 0xE4, 0xD7, 38),
+            accent: ACCENT,
+            accent_bg: Color32::from_rgb(0x30, 0x30, 0x2E),
+            hover: Color32::from_rgb(0x29, 0x29, 0x27),
+            faint: Color32::from_rgb(0x24, 0x24, 0x23),
+            primary: CREAM,
+            primary_hover: Color32::from_rgb(0xE8, 0xE6, 0xDC),
+            primary_press: Color32::from_rgb(0xD8, 0xD5, 0xC8),
+            on_primary: Color32::from_rgb(0x1F, 0x1F, 0x1E),
+            aqua: rgba(0x62, 0x99, 0x87, 30),   // mineral
+            mint: rgba(0x78, 0x8C, 0x5D, 30),   // olive
+            peach: rgba(0xEB, 0xC9, 0xB7, 26),  // peach
+            yellow: rgba(0xE3, 0xDA, 0xCC, 24), // oat
+            pink: rgba(0xD9, 0x77, 0x57, 30),   // clay tint
+            sky: rgba(0xCB, 0xCA, 0xDB, 24),    // heather
             glass: false,
             dark: true,
         },
         Appearance::Glass => Palette {
-            // Translucent surfaces over the painted backdrop (see
-            // paint_glass_backdrop). Text and accent match Soft Light.
+            // Warm ivory translucent surfaces over the painted warm
+            // backdrop (see paint_glass_backdrop). Text matches Light.
             bg: Color32::TRANSPARENT,
-            sidebar: rgba(0xFF, 0xFF, 0xFF, 100),
-            workspace: rgba(0xFF, 0xFF, 0xFF, 52),
-            surface: rgba(0xFF, 0xFF, 0xFF, 150),
-            elevated: rgba(0xFF, 0xFF, 0xFF, 226),
-            text: Color32::from_rgb(0x23, 0x26, 0x2B),
-            secondary: Color32::from_rgb(0x5F, 0x66, 0x72),
-            muted: Color32::from_rgb(0x8A, 0x91, 0x9C),
-            border: rgba(0x8C, 0x9B, 0xBE, 105),
-            accent: ACCENT,
-            accent_bg: rgba(0xE9, 0xEE, 0xFC, 200),
-            hover: rgba(0xFF, 0xFF, 0xFF, 110),
-            faint: rgba(0xF4, 0xF4, 0xF6, 140),
-            aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
-            mint: Color32::from_rgb(0xE4, 0xF5, 0xEE),
-            peach: Color32::from_rgb(0xFF, 0xF0, 0xE6),
-            yellow: Color32::from_rgb(0xFF, 0xF5, 0xD9),
-            pink: Color32::from_rgb(0xFC, 0xEA, 0xF0),
-            sky: Color32::from_rgb(0xE7, 0xF3, 0xFF),
+            sidebar: rgba(0xF5, 0xF4, 0xED, 120),
+            workspace: rgba(0xFA, 0xF9, 0xF5, 64),
+            surface: rgba(0xFF, 0xFE, 0xFA, 160),
+            elevated: rgba(0xFF, 0xFE, 0xFA, 232),
+            well: rgba(0xF0, 0xEE, 0xE6, 170),
+            text: INK,
+            secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
+            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
+            border: rgba(0x3D, 0x39, 0x29, 46),
+            accent: ACCENT_STRONG,
+            accent_bg: rgba(0xE8, 0xE6, 0xDC, 210),
+            hover: rgba(0xFF, 0xFE, 0xFA, 120),
+            faint: rgba(0xF0, 0xEE, 0xE6, 150),
+            primary: INK,
+            primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
+            primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
+            on_primary: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            aqua: Color32::from_rgb(0xE2, 0xEC, 0xE7),
+            mint: Color32::from_rgb(0xE9, 0xED, 0xDD),
+            peach: Color32::from_rgb(0xF7, 0xE8, 0xDD),
+            yellow: Color32::from_rgb(0xF3, 0xEC, 0xDD),
+            pink: Color32::from_rgb(0xF9, 0xE6, 0xDC),
+            sky: Color32::from_rgb(0xE9, 0xE8, 0xF0),
             glass: true,
             dark: false,
         },
         Appearance::Light => Palette {
-            // Polaris tokens: grey canvas, white surfaces, hairlines,
-            // royal blue rationed to primary/links/focus/selection.
-            bg: Color32::from_rgb(0xF1, 0xF2, 0xF4),
-            sidebar: Color32::from_rgb(0xF1, 0xF2, 0xF4),
-            workspace: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            // Claude light: ivory canvas, cream sidebar, parchment
+            // wells, ink text, clay punctuation.
+            bg: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            sidebar: Color32::from_rgb(0xF5, 0xF4, 0xED),
+            workspace: Color32::from_rgb(0xFA, 0xF9, 0xF5),
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            text: Color32::from_rgb(0x23, 0x26, 0x2B),
-            secondary: Color32::from_rgb(0x5F, 0x66, 0x72),
-            muted: Color32::from_rgb(0x8A, 0x91, 0x9C),
-            border: Color32::from_rgb(0xE2, 0xE5, 0xEA),
-            accent: ACCENT,
-            accent_bg: Color32::from_rgb(0xE9, 0xEE, 0xFC),
-            hover: Color32::from_rgb(0xE9, 0xEB, 0xEF),
-            faint: Color32::from_rgb(0xF7, 0xF8, 0xFA),
-            aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
-            mint: Color32::from_rgb(0xE4, 0xF5, 0xEE),
-            peach: Color32::from_rgb(0xFF, 0xF0, 0xE6),
-            yellow: Color32::from_rgb(0xFF, 0xF5, 0xD9),
-            pink: Color32::from_rgb(0xFC, 0xEA, 0xF0),
-            sky: Color32::from_rgb(0xE7, 0xF3, 0xFF),
+            well: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+            text: INK,
+            secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
+            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
+            border: rgba(0x14, 0x14, 0x13, 30),
+            // Deeper clay on ivory for link/accent readability.
+            accent: ACCENT_STRONG,
+            accent_bg: Color32::from_rgb(0xE8, 0xE6, 0xDC),
+            hover: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+            faint: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+            primary: INK,
+            primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
+            primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
+            on_primary: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            aqua: Color32::from_rgb(0xE2, 0xEC, 0xE7),   // cactus tint
+            mint: Color32::from_rgb(0xE9, 0xED, 0xDD),   // olive tint
+            peach: Color32::from_rgb(0xF7, 0xE8, 0xDD),  // peach tint
+            yellow: Color32::from_rgb(0xF3, 0xEC, 0xDD), // oat tint
+            pink: Color32::from_rgb(0xF9, 0xE6, 0xDC),   // clay tint
+            sky: Color32::from_rgb(0xE9, 0xE8, 0xF0),    // heather tint
             glass: false,
             dark: false,
         },
@@ -185,12 +216,12 @@ pub fn palette(dark: bool) -> Palette {
 pub fn appearance_of(ctx: &egui::Context) -> Appearance {
     ctx.data(|d| {
         d.get_temp::<Appearance>(egui::Id::new("sutra_appearance"))
-            .unwrap_or(Appearance::Light)
+            .unwrap_or(Appearance::Dark)
     })
 }
 
-/// Paint the Liquid Glass backdrop: a soft vertical gradient with a few
-/// large translucent colour fields. Drawn on the background layer, so
+/// Paint the Glass backdrop: a soft warm vertical gradient with a few
+/// large translucent warm fields. Drawn on the background layer, so
 /// the translucent panels above it read as frosted glass. A handful of
 /// shapes per frame — no measurable cost.
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -203,9 +234,9 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
     let painter = ctx.layer_painter(egui::LayerId::background());
     // Vertical gradient as horizontal bands of solid colour (plain
     // shapes render identically everywhere; a textured mesh does not).
-    let top = Color32::from_rgb(0x93, 0xBC, 0xFF);
-    let mid = Color32::from_rgb(0xD8, 0xE4, 0xF8);
-    let bottom = Color32::from_rgb(0xA3, 0xDA, 0xBC);
+    let top = Color32::from_rgb(0xE8, 0xE6, 0xDC); // oat
+    let mid = Color32::from_rgb(0xF5, 0xF4, 0xED); // cream
+    let bottom = Color32::from_rgb(0xEB, 0xC9, 0xB7); // peach
     let bands = 48;
     for i in 0..bands {
         let t0 = i as f32 / bands as f32;
@@ -221,21 +252,21 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
         );
         painter.rect_filled(band, 0.0, color);
     }
-    // Soft colour fields the "glass" refracts.
+    // Soft warm fields the "glass" refracts.
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.16, rect.top() + rect.height() * 0.12),
         rect.width() * 0.30,
-        rgba(0x2B, 0x50, 0xC8, 110),
+        rgba(0xD9, 0x77, 0x57, 80), // clay
     );
     painter.circle_filled(
         egui::pos2(rect.left() + rect.width() * 0.10, rect.bottom() - rect.height() * 0.10),
         rect.width() * 0.26,
-        rgba(0x3E, 0xAA, 0xA0, 120),
+        rgba(0x62, 0x99, 0x87, 90), // mineral
     );
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.30, rect.bottom() - rect.height() * 0.04),
         rect.width() * 0.20,
-        rgba(0xE8, 0x9A, 0x5C, 96),
+        rgba(0xEB, 0xC9, 0xB7, 110), // peach
     );
 }
 
@@ -252,14 +283,19 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     // glass mode that must stay translucent or every scroll region
     // turns opaque white.
     v.extreme_bg_color = if p.glass {
-        rgba(0xFF, 0xFF, 0xFF, 110)
+        rgba(0xFA, 0xF9, 0xF5, 110)
     } else {
         p.surface
     };
     v.faint_bg_color = p.faint;
     v.override_text_color = Some(p.text);
-    v.selection.bg_fill = p.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    // Text selection: warm clay wash, cream/ink text stays readable.
+    v.selection.bg_fill = if dark {
+        rgba(0xD9, 0x77, 0x57, 76)
+    } else {
+        rgba(0xD9, 0x77, 0x57, 64)
+    };
+    v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.border);
     v.window_rounding = Rounding::same(R_LG);
@@ -277,7 +313,7 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
     v.widgets.hovered.rounding = R;
     v.widgets.hovered.fg_stroke = Stroke::new(1.5, p.text);
-    // Active/pressed: accent-tinted.
+    // Active/pressed: raised warm fill, clay focus stroke.
     v.widgets.active.bg_fill = p.accent_bg;
     v.widgets.active.weak_bg_fill = p.accent_bg;
     v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);

@@ -36,7 +36,6 @@ struct Intents {
     vault_delete: Option<String>,
     vault_commit_rename: bool,
     open_today: bool,
-    new_note_primary: bool,
 }
 
 /// Render vault tree entries recursively (28 px rows, indent per level).
@@ -91,7 +90,7 @@ fn render_vault_entries(
                 ui.painter(),
                 Icon::Page,
                 icon_rect,
-                if is_open { pal.accent } else { pal.secondary },
+                if is_open { pal.text } else { pal.secondary },
             );
         }
         let text_x = if is_folder { x0 + 18.0 } else { x0 + 38.0 };
@@ -116,7 +115,7 @@ fn render_vault_entries(
                 Align2::LEFT_CENTER,
                 &name,
                 FontId::proportional(13.5),
-                if is_open { pal.accent } else { pal.secondary },
+                if is_open { pal.text } else { pal.secondary },
             );
             if resp.clicked() {
                 if is_folder {
@@ -168,18 +167,6 @@ fn render_vault_entries(
     }
 }
 
-fn logo_mark(ui: &mut egui::Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 6.0, theme::ACCENT);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "L",
-        FontId::proportional(size * 0.62),
-        egui::Color32::WHITE,
-    );
-}
-
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
@@ -221,20 +208,11 @@ impl SutraApp {
                 // max_rect is inside the frame margin; add it back so the
                 // persisted width is the panel's full width.
                 new_w = Some(ui.max_rect().width() + 16.0);
-                ui.add_space(6.0);
+                ui.add_space(2.0);
+                // No logo, no app name — the taskbar carries identity.
+                // Sidebar starts quietly: appearance + collapse icons,
+                // then Search and the spine.
                 ui.horizontal(|ui| {
-                    logo_mark(ui, 26.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("LifeOS").size(14.5).strong().color(pal.text));
-                        let subtitle = vault_name
-                            .clone()
-                            .unwrap_or_else(|| self.workspace_name.clone());
-                        ui.label(
-                            RichText::new(subtitle)
-                                .size(11.5)
-                                .color(pal.secondary),
-                        );
-                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
                             toggle_left = true;
@@ -268,24 +246,11 @@ impl SutraApp {
                         });
                     });
                 });
-                ui.add_space(8.0);
-                {
-                    let y = ui.cursor().top();
-                    let r = ui.max_rect();
-                    ui.painter().hline(
-                        r.left()..=r.right(),
-                        y,
-                        egui::Stroke::new(1.0, pal.border),
-                    );
-                }
-                ui.add_space(8.0);
+                ui.add_space(4.0);
 
                 let active = self.active_view();
-                // Capacities spine: New, Search, then fixed-order views.
-                if components::primary_button_full(ui, "+  New note").clicked() {
-                    it.new_note_primary = true;
-                }
-                ui.add_space(6.0);
+                // Spine: Search, then fixed-order views. New note lives
+                // as a small + in the Vault header (and Ctrl+N).
                 if components::nav_row_hint(
                     ui,
                     &pal,
@@ -341,6 +306,16 @@ impl SutraApp {
                                         .clicked()
                                         {
                                             it.vault_refresh = true;
+                                        }
+                                        if components::icon_button(
+                                            ui,
+                                            &pal,
+                                            Icon::Plus,
+                                            "New note (Ctrl+N)",
+                                        )
+                                        .clicked()
+                                        {
+                                            it.vault_new_note = Some(String::new());
                                         }
                                     },
                                 );
@@ -500,7 +475,7 @@ impl SutraApp {
                                 ui.painter(),
                                 Icon::Page,
                                 icon_rect,
-                                if is_open { pal.accent } else { pal.secondary },
+                                if is_open { pal.text } else { pal.secondary },
                             );
                             let is_renaming =
                                 matches!(&rename_buf, Some((rid, _)) if rid == id);
@@ -523,7 +498,7 @@ impl SutraApp {
                                     Align2::LEFT_CENTER,
                                     &title,
                                     FontId::proportional(13.5),
-                                    if is_open { pal.accent } else { pal.secondary },
+                                    if is_open { pal.text } else { pal.secondary },
                                 );
                                 if self.is_favorite(id) {
                                     let star_rect = Rect::from_min_size(
@@ -766,13 +741,6 @@ impl SutraApp {
         if it.open_today {
             self.open_today();
         }
-        if it.new_note_primary {
-            if self.vault.is_some() {
-                self.vault_new_note("");
-            } else {
-                self.create_page_and_open("Untitled");
-            }
-        }
         if let Some(view) = it.go {
             self.open_view(view);
         }
@@ -831,8 +799,6 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
-                    logo_mark(ui, 26.0);
-                    ui.add_space(6.0);
                     if components::icon_button(ui, &pal, Icon::PanelLeft, "Open sidebar (Ctrl+B)").clicked() {
                         self.left_open = true;
                         self.layout_dirty = true;

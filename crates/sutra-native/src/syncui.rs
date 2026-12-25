@@ -185,7 +185,7 @@ impl SutraApp {
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let btn = components::primary_button(ui, if self.sync_running { "Syncing…" } else { "Sync now" });
+                        let btn = components::primary_button(ui, &pal, if self.sync_running { "Syncing…" } else { "Sync now" });
                         if btn.clicked() && !self.sync_running {
                             do_sync = true;
                         }

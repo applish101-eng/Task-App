@@ -222,7 +222,7 @@ pub fn show(
                         egui::Align2::CENTER_CENTER,
                         day.to_string(),
                         egui::FontId::proportional(14.5),
-                        egui::Color32::WHITE,
+                        crate::theme::CREAM,
                     );
                 } else {
                     p.text(
@@ -404,7 +404,7 @@ pub fn compact(
                     ui.painter().rect_filled(rect, 6.0, pal.hover);
                 }
                 let color = if is_selected {
-                    egui::Color32::WHITE
+                    crate::theme::CREAM
                 } else if is_today {
                     pal.accent
                 } else {
@@ -421,7 +421,7 @@ pub fn compact(
                     ui.painter().circle_filled(
                         egui::pos2(rect.center().x, rect.bottom() - 3.5),
                         1.8,
-                        if is_selected { egui::Color32::WHITE } else { pal.accent },
+                        if is_selected { crate::theme::CREAM } else { pal.accent },
                     );
                 }
                 if resp.clicked() {

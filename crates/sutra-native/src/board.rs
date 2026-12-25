@@ -50,11 +50,11 @@ pub fn due_label(iso: &str) -> Option<String> {
 
 pub fn priority_dot(p: &str) -> Color32 {
     match p {
-        "urgent" => Color32::from_rgb(214, 92, 92),
-        "high" => Color32::from_rgb(224, 148, 74),
-        "medium" => Color32::from_rgb(178, 148, 52),
-        "low" => Color32::from_rgb(96, 138, 196),
-        _ => Color32::from_rgb(150, 158, 175),
+        "urgent" => Color32::from_rgb(201, 85, 62),
+        "high" => Color32::from_rgb(217, 119, 87),
+        "medium" => Color32::from_rgb(176, 154, 106),
+        "low" => Color32::from_rgb(98, 153, 135),
+        _ => Color32::from_rgb(135, 134, 127),
     }
 }
 
@@ -69,24 +69,23 @@ pub fn priority_tint(pal: &Palette, p: &str) -> Color32 {
 }
 
 /// A column's identity is a small dot, nothing more: the column
-/// itself is one neutral ground for every column (the taste system —
-/// colour belongs to the work and to small marks, never to chrome,
-/// and never violet).
+/// itself is one neutral ground for every column (colour belongs to
+/// the work and to small marks, never to chrome, and never blue).
 pub fn column_tint(pal: &Palette, name: &str, index: usize) -> (Color32, Color32) {
     let dot = match name {
-        "Backlog" => Color32::from_rgb(70, 130, 200),
-        "To Do" => Color32::from_rgb(38, 150, 140),
-        "In Progress" => Color32::from_rgb(178, 148, 52),
-        "In Review" => Color32::from_rgb(214, 92, 130),
-        "Done" => Color32::from_rgb(46, 160, 110),
+        "Backlog" => Color32::from_rgb(169, 168, 192),
+        "To Do" => Color32::from_rgb(98, 153, 135),
+        "In Progress" => Color32::from_rgb(194, 161, 92),
+        "In Review" => Color32::from_rgb(217, 154, 118),
+        "Done" => Color32::from_rgb(120, 140, 93),
         _ => {
             let cycle = [
-                Color32::from_rgb(38, 150, 140),
-                Color32::from_rgb(70, 130, 200),
-                Color32::from_rgb(178, 148, 52),
-                Color32::from_rgb(214, 92, 130),
-                Color32::from_rgb(46, 160, 110),
-                Color32::from_rgb(224, 148, 74),
+                Color32::from_rgb(98, 153, 135),  // mineral
+                Color32::from_rgb(169, 168, 192), // heather
+                Color32::from_rgb(194, 161, 92),  // tan
+                Color32::from_rgb(217, 154, 118), // peach-dark
+                Color32::from_rgb(120, 140, 93),  // olive
+                Color32::from_rgb(217, 119, 87),  // clay
             ];
             cycle[index % cycle.len()]
         }
@@ -138,7 +137,7 @@ pub fn task_card_face(
             offset: egui::vec2(0.0, 1.0),
             blur: 5.0,
             spread: 0.0,
-            color: Color32::from_rgba_unmultiplied(30, 40, 80, 20),
+            color: Color32::from_rgba_unmultiplied(40, 32, 24, 20),
         }
     };
     egui::Frame::none()
@@ -202,9 +201,9 @@ pub fn task_card_face(
                             });
                             let (fill, fg): (Color32, Color32) = if done {
                                 (pal.mint, if pal.dark {
-                                    Color32::from_rgb(96, 205, 155)
+                                    Color32::from_rgb(168, 191, 143)
                                 } else {
-                                    Color32::from_rgb(28, 125, 82)
+                                    Color32::from_rgb(76, 96, 56)
                                 })
                             } else {
                                 match d_days {
@@ -212,13 +211,13 @@ pub fn task_card_face(
                                         (pal.pink, theme::DANGER)
                                     }
                                     Some(d) if d < t_days => {
-                                        (theme::DANGER, Color32::WHITE)
+                                        (theme::DANGER, theme::CREAM)
                                     }
                                     Some(d) if d - t_days <= 1 => {
                                         (pal.yellow, if pal.dark {
-                                            Color32::from_rgb(224, 186, 96)
+                                            Color32::from_rgb(227, 201, 143)
                                         } else {
-                                            Color32::from_rgb(146, 110, 20)
+                                            Color32::from_rgb(138, 109, 47)
                                         })
                                     }
                                     _ => (pal.faint, pal.secondary),
@@ -325,7 +324,7 @@ impl SutraApp {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, "New card").clicked() {
+                if components::primary_button(ui, &pal, "New card").clicked() {
                     create_new = true;
                 }
                 // Priority filter: cycles All → Urgent → High → … → None.
@@ -990,7 +989,7 @@ impl SutraApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::primary_button(ui, "Save").clicked() {
+                        if components::primary_button(ui, &pal, "Save").clicked() {
                             do_save = true;
                         }
                         if components::secondary_button(ui, &pal, "Cancel").clicked() {

@@ -130,7 +130,7 @@ impl SutraApp {
                                 egui::TextEdit::singleline(&mut self.quick_task)
                                     .hint_text("Add a task for this date…"),
                             );
-                            if components::primary_button(ui, "Add").clicked()
+                            if components::primary_button(ui, &pal, "Add").clicked()
                                 || (resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                             {
@@ -182,7 +182,7 @@ impl SutraApp {
                                 .add_sized(
                                     [w, 32.0],
                                     egui::Button::new(
-                                        RichText::new("Pause").color(egui::Color32::WHITE),
+                                        RichText::new("Pause").color(crate::theme::CREAM),
                                     )
                                     .fill(theme::ACCENT)
                                     .stroke(Stroke::NONE)
@@ -196,7 +196,7 @@ impl SutraApp {
                             .add_sized(
                                 [w, 32.0],
                                 egui::Button::new(
-                                    RichText::new("Start focus").color(egui::Color32::WHITE),
+                                    RichText::new("Start focus").color(crate::theme::CREAM),
                                 )
                                 .fill(theme::ACCENT)
                                 .stroke(Stroke::NONE)

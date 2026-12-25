@@ -36,12 +36,16 @@ impl eframe::App for SutraApp {
         }
 
         // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right
-        // sidebar, Ctrl+E editor Source/Rendered toggle.
-        let (toggle_left, toggle_right, toggle_mode) = ctx.input(|i| {
+        // sidebar, Ctrl+E editor Source/Rendered toggle, Ctrl+N new note.
+        let (toggle_left, toggle_right, toggle_mode, new_note) = ctx.input(|i| {
             let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
             let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
-            (b && !i.modifiers.shift, b && i.modifiers.shift, e)
+            let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
+            (b && !i.modifiers.shift, b && i.modifiers.shift, e, n)
         });
+        if new_note {
+            self.new_note();
+        }
         if toggle_mode {
             self.toggle_editor_mode();
         }
@@ -116,6 +120,34 @@ fn setup_fonts(ctx: &egui::Context) {
         egui::FontFamily::Name("Inter-Bold".into()),
         vec!["Inter-Bold".to_string(), "Inter".to_string(), "noto_devanagari".to_string()],
     );
+    // Serif for rendered Markdown body text (Claude-style reading
+    // surface); Inter + Devanagari fall behind it for glyph coverage.
+    fonts.font_data.insert(
+        "Newsreader".to_string(),
+        egui::FontData::from_static(include_bytes!("../assets/Newsreader.ttf")),
+    );
+    fonts.font_data.insert(
+        "Newsreader-Italic".to_string(),
+        egui::FontData::from_static(include_bytes!("../assets/Newsreader-Italic.ttf")),
+    );
+    fonts.font_data.insert(
+        "Newsreader-Bold".to_string(),
+        egui::FontData::from_static(include_bytes!("../assets/Newsreader-Bold.ttf")),
+    );
+    for (family, font) in [
+        ("Serif", "Newsreader"),
+        ("Serif-Italic", "Newsreader-Italic"),
+        ("Serif-Bold", "Newsreader-Bold"),
+    ] {
+        fonts.families.insert(
+            egui::FontFamily::Name(family.into()),
+            vec![
+                font.to_string(),
+                "Inter".to_string(),
+                "noto_devanagari".to_string(),
+            ],
+        );
+    }
     fonts.font_data.insert(
         "noto_devanagari".to_string(),
         egui::FontData::from_static(include_bytes!("../assets/NotoSansDevanagari-Regular.ttf")),
@@ -145,7 +177,13 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
-            Ok(Box::new(SutraApp::new()))
+            // Fresh state follows the OS theme (dark when unknown);
+            // a persisted appearance choice overrides this in-app.
+            let system_dark = cc
+                .egui_ctx
+                .system_theme()
+                .map(|t| t == egui::Theme::Dark);
+            Ok(Box::new(SutraApp::new(system_dark)))
         }),
     )
 }

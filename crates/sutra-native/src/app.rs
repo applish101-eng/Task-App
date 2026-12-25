@@ -205,7 +205,10 @@ fn tab_from_str(s: &str) -> Option<TabView> {
 }
 
 impl SutraApp {
-    pub fn new() -> Self {
+    /// `system_dark`: OS theme at startup (None = unknown). Fresh
+    /// state follows the system, resolving to Dark when unknown;
+    /// a persisted appearance choice always wins over this default.
+    pub fn new(system_dark: Option<bool>) -> Self {
         let today = today_ad();
         let selected_bs = ad_to_bs(today).unwrap_or(BsDate { year: 2082, month: 1, day: 1 });
         let mut app = SutraApp {
@@ -248,13 +251,17 @@ impl SutraApp {
             right_open: true,
             left_width: 232.0,
             right_width: 272.0,
-            dark: std::env::var("SUTRA_DARK").is_ok_and(|v| v == "1"),
+            dark: true,
             appearance: match std::env::var("SUTRA_THEME").as_deref() {
                 Ok("dark") => Appearance::Dark,
                 Ok("glass") => Appearance::Glass,
                 Ok("light") => Appearance::Light,
                 _ if std::env::var("SUTRA_DARK").is_ok_and(|v| v == "1") => Appearance::Dark,
-                _ => Appearance::Light,
+                // Follow the system preference; dark when unknown.
+                _ => match system_dark {
+                    Some(false) => Appearance::Light,
+                    _ => Appearance::Dark,
+                },
             },
             layout_dirty: false,
             cal_mode: 0,
@@ -335,6 +342,7 @@ impl SutraApp {
             sync_auto_last_ms: None,
             sync_auto_error: None,
         };
+        app.dark = app.appearance.is_dark();
         app.open_db();
         app
     }
@@ -650,7 +658,8 @@ impl SutraApp {
                     Some("glass") => Appearance::Glass,
                     Some("light") => Appearance::Light,
                     _ if self.dark => Appearance::Dark,
-                    _ => Appearance::Light,
+                    // No saved choice: keep the follow-system default.
+                    _ => self.appearance,
                 };
                 self.dark = self.appearance.is_dark();
                 if let Some(m) = v["board_mode"].as_u64() {
@@ -1579,6 +1588,16 @@ impl SutraApp {
     }
 
     /// Vault-relative path of today's daily note.
+    /// Ctrl+N / Vault + : new note in the vault root, or a new page
+    /// when no vault is open.
+    pub fn new_note(&mut self) {
+        if self.vault.is_some() {
+            self.vault_new_note("");
+        } else {
+            self.create_page_and_open("Untitled");
+        }
+    }
+
     pub fn today_rel(&self) -> String {
         let today = today_ad();
         format!(

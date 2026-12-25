@@ -163,7 +163,7 @@ impl SutraApp {
                 }
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    if components::primary_button(ui, "New page").clicked() {
+                    if components::primary_button(ui, &pal, "New page").clicked() {
                         self.create_page_and_open("Untitled");
                     }
                     if components::secondary_button(ui, &pal, "Open tasks").clicked() {
@@ -251,7 +251,7 @@ impl SutraApp {
                     } else {
                         let body_resp = ui.add(
                             egui::TextEdit::multiline(&mut self.body_buf)
-                                .font(egui::FontId::proportional(15.0))
+                                .font(egui::FontId::monospace(13.5))
                                 .frame(false)
                                 .hint_text("Start writing…")
                                 .desired_width(f32::INFINITY)
@@ -331,7 +331,7 @@ impl SutraApp {
                     } else {
                         let body_resp = ui.add(
                             egui::TextEdit::multiline(&mut self.body_buf)
-                                .font(egui::FontId::proportional(15.0))
+                                .font(egui::FontId::monospace(13.5))
                                 .frame(false)
                                 .hint_text("Start writing…")
                                 .desired_width(f32::INFINITY)
@@ -390,7 +390,7 @@ impl SutraApp {
                         egui::TextEdit::singleline(&mut self.new_task)
                             .hint_text("Add a task and press Enter…"),
                     );
-                    if components::primary_button(ui, "Add task").clicked() {
+                    if components::primary_button(ui, &pal, "Add task").clicked() {
                         add = true;
                     }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -481,7 +481,7 @@ impl SutraApp {
                         egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text("Search pages and content…"),
                     );
-                    if components::primary_button(ui, "Search").clicked() {
+                    if components::primary_button(ui, &pal, "Search").clicked() {
                         run = true;
                     }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

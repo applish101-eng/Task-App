@@ -264,7 +264,7 @@ impl SutraApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, "Add event").clicked() {
+                if components::primary_button(ui, &pal, "Add event").clicked() {
                     let day = if self.cal_mode == 2 { self.cal_anchor } else { today_ad() };
                     self.open_event_new(day, Some(540));
                 }
@@ -470,7 +470,7 @@ impl SutraApp {
                             ""
                         };
                         let num_g = ui.fonts(|f| {
-                            f.layout_no_wrap(num.clone(), egui::FontId::proportional(size), egui::Color32::WHITE)
+                            f.layout_no_wrap(num.clone(), egui::FontId::proportional(size), crate::theme::CREAM)
                         });
                         let mon_g = if month.is_empty() {
                             None
@@ -489,7 +489,7 @@ impl SutraApp {
                             size * 0.92,
                             pal.accent,
                         );
-                        p.galley(egui::pos2(start_x, rect.top() + 15.0), num_g, egui::Color32::WHITE);
+                        p.galley(egui::pos2(start_x, rect.top() + 15.0), num_g, crate::theme::CREAM);
                         if let Some(g) = mon_g {
                             p.galley(
                                 egui::pos2(start_x + num_w + 4.0, rect.top() + 15.0),
@@ -763,7 +763,7 @@ impl SutraApp {
                         egui::Align2::CENTER_CENTER,
                         fmt_minutes(now_min as i64),
                         egui::FontId::proportional(9.0),
-                        egui::Color32::WHITE,
+                        crate::theme::CREAM,
                     );
                 }
                 // Timed events.
@@ -1199,7 +1199,7 @@ impl SutraApp {
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if components::primary_button(ui, "Save").clicked() {
+                            if components::primary_button(ui, &pal, "Save").clicked() {
                                 do_save = true;
                             }
                             if components::secondary_button(ui, &pal, "Cancel").clicked() {

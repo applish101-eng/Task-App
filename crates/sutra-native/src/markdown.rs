@@ -452,9 +452,11 @@ fn render_runs(
     size: f32,
     base_color: egui::Color32,
     strong_base: bool,
+    serif: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, (size * 0.45).max(4.0));
+        // Claude reading rhythm: ~1.65 line height on serif body.
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, (size * 0.38).max(4.0));
         for run in runs {
             if let Some((alt, path)) = &run.image {
                 let label = if alt.trim().is_empty() {
@@ -477,14 +479,12 @@ fn render_runs(
                 continue;
             }
             if run.code {
-                let mut rt = RichText::new(&run.text)
-                    .size(size - 1.5)
+                let code_bg = if pal.dark { pal.surface } else { pal.faint };
+                let rt = RichText::new(&run.text)
+                    .size((size - 2.5).max(12.0))
                     .monospace()
-                    .background_color(pal.faint)
+                    .background_color(code_bg)
                     .color(pal.text);
-                if run.bold || strong_base {
-                    rt = rt.family(egui::FontFamily::Name("Inter-Bold".into()));
-                }
                 ui.label(rt);
                 continue;
             }
@@ -498,11 +498,27 @@ fn render_runs(
                     base_color
                 };
                 let mut rt = RichText::new(word).size(size).color(color);
-                if run.bold || strong_base {
-                    rt = rt.family(egui::FontFamily::Name("Inter-Bold".into()));
-                }
-                if run.italic {
-                    rt = rt.italics();
+                if serif {
+                    // Real serif faces: bold/italic are font files,
+                    // not egui's colour-only strong / faux italics.
+                    let family = if run.bold || strong_base {
+                        "Serif-Bold"
+                    } else if run.italic {
+                        "Serif-Italic"
+                    } else {
+                        "Serif"
+                    };
+                    rt = rt.family(egui::FontFamily::Name(family.into()));
+                    if run.italic && (run.bold || strong_base) {
+                        rt = rt.italics();
+                    }
+                } else {
+                    if run.bold || strong_base {
+                        rt = rt.family(egui::FontFamily::Name("Inter-Bold".into()));
+                    }
+                    if run.italic {
+                        rt = rt.italics();
+                    }
                 }
                 if run.strike {
                     rt = rt.strikethrough();
@@ -525,25 +541,36 @@ fn render_runs(
     });
 }
 
-fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut usize) {
+fn render_block(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    block: &Block,
+    counter: &mut usize,
+    base_color: egui::Color32,
+) {
     match block {
         Block::Heading(level, runs) => {
             let size = match level {
-                1 => 28.0,
-                2 => 22.0,
-                3 => 18.0,
+                1 => 26.0,
+                2 => 21.0,
+                3 => 17.0,
                 _ => 15.0,
             };
-            ui.add_space(if *level <= 2 { 16.0 } else { 12.0 });
-            render_runs(ui, pal, runs, size, pal.text, true);
-            ui.add_space(6.0);
+            ui.add_space(match level {
+                1 => 24.0,
+                2 => 20.0,
+                3 => 16.0,
+                _ => 12.0,
+            });
+            render_runs(ui, pal, runs, size, pal.text, true, false);
+            ui.add_space(8.0);
         }
         Block::Para(runs) => {
             if runs.iter().all(|r| r.text.trim().is_empty() && r.image.is_none()) {
                 ui.add_space(8.0);
             } else {
-                render_runs(ui, pal, runs, 15.0, pal.text, false);
-                ui.add_space(8.0);
+                render_runs(ui, pal, runs, 16.0, base_color, false, true);
+                ui.add_space(10.0);
             }
         }
         Block::Item {
@@ -556,21 +583,22 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
                 match marker {
                     Marker::Bullet => {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(18.0, 22.0),
+                            egui::vec2(18.0, 26.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                ui.label(RichText::new("•").size(15.0).color(pal.muted));
+                                ui.label(RichText::new("•").size(13.0).color(pal.muted));
                             },
                         );
                     }
                     Marker::Number(n) => {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(22.0, 22.0),
+                            egui::vec2(22.0, 26.0),
                             egui::Layout::top_down(egui::Align::RIGHT),
                             |ui| {
                                 ui.label(
                                     RichText::new(format!("{n}."))
-                                        .size(15.0)
+                                        .size(16.0)
+                                        .family(egui::FontFamily::Name("Serif".into()))
                                         .color(pal.secondary),
                                 );
                             },
@@ -579,17 +607,17 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
                     }
                     Marker::Task(done) => {
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(18.0, 22.0),
+                            egui::vec2(18.0, 26.0),
                             egui::Sense::hover(),
                         );
                         let box_rect = egui::Rect::from_center_size(
-                            egui::pos2(rect.center().x, rect.top() + 11.0),
+                            egui::pos2(rect.center().x, rect.top() + 13.0),
                             egui::vec2(15.0, 15.0),
                         );
                         if *done {
                             ui.painter().rect_filled(box_rect, 4.0, pal.accent);
                             let p = ui.painter();
-                            let s = egui::Stroke::new(1.8, egui::Color32::WHITE);
+                            let s = egui::Stroke::new(1.8, crate::theme::CREAM);
                             p.line_segment(
                                 [
                                     box_rect.left_top() + egui::vec2(3.5, 7.5),
@@ -617,12 +645,12 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
                     let color = if matches!(marker, Marker::Task(true)) {
                         pal.muted
                     } else {
-                        pal.text
+                        base_color
                     };
-                    render_runs(ui, pal, runs, 15.0, color, false);
+                    render_runs(ui, pal, runs, 16.0, color, false, true);
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
         Block::Quote(inner) => {
             ui.add_space(4.0);
@@ -635,7 +663,7 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
                 })
                 .show(ui, |ui| {
                     for b in inner {
-                        render_block(ui, pal, b, counter);
+                        render_block(ui, pal, b, counter, pal.secondary);
                     }
                 });
             let r = resp.response.rect;
@@ -645,7 +673,7 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
                     egui::pos2(r.left() + 3.0, r.bottom()),
                 ),
                 1.5,
-                pal.border,
+                egui::Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x57, 140),
             );
             ui.add_space(8.0);
         }
@@ -654,10 +682,10 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
             *counter += 1;
             let id = *counter;
             egui::Frame::none()
-                .fill(pal.faint)
+                .fill(pal.well)
                 .stroke(egui::Stroke::new(1.0, pal.border))
-                .rounding(8.0)
-                .inner_margin(egui::Margin::same(12.0))
+                .rounding(12.0)
+                .inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal()
@@ -687,19 +715,19 @@ fn render_block(ui: &mut egui::Ui, pal: &Palette, block: &Block, counter: &mut u
             let id = *counter;
             egui::Frame::none()
                 .stroke(egui::Stroke::new(1.0, pal.border))
-                .rounding(8.0)
+                .rounding(12.0)
                 .inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     egui::Grid::new(("md_table", id))
                         .spacing([16.0, 6.0])
                         .show(ui, |ui| {
                             for cell in head {
-                                render_runs(ui, pal, cell, 13.5, pal.text, true);
+                                render_runs(ui, pal, cell, 13.5, pal.text, true, false);
                             }
                             ui.end_row();
                             for row in rows {
                                 for cell in row {
-                                    render_runs(ui, pal, cell, 13.5, pal.secondary, false);
+                                    render_runs(ui, pal, cell, 13.5, pal.secondary, false, false);
                                 }
                                 ui.end_row();
                             }
@@ -715,7 +743,8 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     if text.trim().is_empty() {
         ui.label(
             RichText::new("Nothing here yet — switch to Source and start writing.")
-                .size(14.0)
+                .size(15.0)
+                .family(egui::FontFamily::Name("Serif-Italic".into()))
                 .color(pal.muted),
         );
         return;
@@ -723,7 +752,7 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     let blocks = parse(text);
     let mut counter = 0usize;
     for block in &blocks {
-        render_block(ui, pal, block, &mut counter);
+        render_block(ui, pal, block, &mut counter, pal.text);
     }
     ui.add_space(24.0);
 }

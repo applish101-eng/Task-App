@@ -9,7 +9,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui};
 
 use crate::icons::{self, Icon};
-use crate::theme::{Palette, ACCENT, ACCENT_PRESS, ACCENT_STRONG, R_MD, R_SM, T_BODY, T_LABEL};
+use crate::theme::{Palette, R_MD, R_SM, T_BODY, T_LABEL};
 
 /// A quiet sentence-case label above a group — never tracked capitals.
 pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
@@ -24,8 +24,8 @@ pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
 
 fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
     if active {
-        // Selected tint + accent icon/text (Polaris selection), never
-        // a filled block of blue.
+        // Selected row: raised warm fill + cream text (Claude style),
+        // never a colour block.
         ui.painter().rect_filled(rect, R_SM, pal.accent_bg);
     } else if hovered {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
@@ -39,8 +39,8 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
     let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
-    icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
-    let text_color = if active { pal.accent } else { pal.secondary };
+    icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
+    let text_color = if active { pal.text } else { pal.secondary };
     p.text(
         rect.min + egui::vec2(29.0, 14.0),
         Align2::LEFT_CENTER,
@@ -103,21 +103,22 @@ fn painted_button(
     resp
 }
 
-pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+pub fn primary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let (fill, hover, press) = (pal.primary, pal.primary_hover, pal.primary_press);
     painted_button(
         ui,
         label,
         |hovered, pressed| {
             if pressed {
-                ACCENT_PRESS
+                press
             } else if hovered {
-                ACCENT_STRONG
+                hover
             } else {
-                ACCENT
+                fill
             }
         },
         None,
-        Color32::WHITE,
+        pal.on_primary,
     )
 }
 
@@ -298,7 +299,7 @@ pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
             color: if pal.dark {
                 Color32::from_rgba_unmultiplied(0, 0, 0, 70)
             } else {
-                Color32::from_rgba_unmultiplied(30, 32, 40, 16)
+                Color32::from_rgba_unmultiplied(40, 32, 24, 16)
             },
         })
         .inner_margin(egui::Margin::same(12.0))
@@ -336,13 +337,13 @@ pub fn nav_row_hint(
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
     let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
-    icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
+    icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
     p.text(
         rect.min + egui::vec2(29.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(T_BODY),
-        if active { pal.accent } else { pal.secondary },
+        if active { pal.text } else { pal.secondary },
     );
     p.text(
         rect.right_center() - egui::vec2(8.0, 0.0),
@@ -350,29 +351,6 @@ pub fn nav_row_hint(
         hint,
         FontId::proportional(11.5),
         pal.muted,
-    );
-    resp
-}
-
-/// Full-width primary button (the sidebar "+ New" action).
-pub fn primary_button_full(ui: &mut Ui, label: &str) -> Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
-    let fill = if resp.is_pointer_button_down_on() {
-        ACCENT_PRESS
-    } else if resp.hovered() {
-        ACCENT_STRONG
-    } else {
-        ACCENT
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, R_SM, fill);
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(13.0),
-        Color32::WHITE,
     );
     resp
 }
