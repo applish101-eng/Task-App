@@ -24,7 +24,7 @@ pub const SYNC_PORT: u16 = 47474;
 pub fn device_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Sutra device".to_string())
+        .unwrap_or_else(|_| "LifeOS device".to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -371,7 +371,7 @@ pub fn sync_with_address(
     let peer_hello = read_msg(&mut reader).map_err(|e| {
         if is_closed(&e) {
             "the other device closed the connection before sync could start — \
-             make sure Sutra is open on it and the address is right".to_string()
+             make sure LifeOS is open on it and the address is right".to_string()
         } else {
             e
         }
@@ -588,7 +588,7 @@ pub fn run_server(db: Arc<Db>, shared: Arc<SyncShared>) {
     let listener = match TcpListener::bind(("0.0.0.0", SYNC_PORT)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("Sutra sync: cannot bind port {SYNC_PORT}: {e}");
+            eprintln!("LifeOS sync: cannot bind port {SYNC_PORT}: {e}");
             return;
         }
     };

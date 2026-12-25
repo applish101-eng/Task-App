@@ -22,6 +22,7 @@ mod schedule;
 mod syncnet;
 mod syncui;
 mod theme;
+mod vault;
 
 use app::SutraApp;
 use eframe::egui;
@@ -118,13 +119,13 @@ fn setup_fonts(ctx: &egui::Context) {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Sutra")
+            .with_title("LifeOS")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([360.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Sutra",
+        "LifeOS",
         options,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);

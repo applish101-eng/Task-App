@@ -110,7 +110,7 @@ impl SutraApp {
                     });
                 });
                 ui.label(
-                    RichText::new("Your data syncs directly between your own devices — encrypted, no Sutra server in between.")
+                    RichText::new("Your data syncs directly between your own devices — encrypted, no LifeOS server in between.")
                         .size(12.0)
                         .color(pal.secondary),
                 );

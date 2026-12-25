@@ -1,0 +1,566 @@
+//! Markdown vault: plain `.md` files on disk are the record for notes.
+//! SQLite stays the engine for tasks/board/calendar and an index/cache;
+//! deleting the database (or this app) never traps the notes.
+//!
+//! Rules enforced here:
+//! - writes are atomic (temp file in the same folder + rename),
+//! - nothing is ever overwritten silently (imports and creates take a
+//!   numeric suffix on collision; the editor checks mtime before save),
+//! - delete means move into `vault/.trash/`, never a hard delete,
+//! - hidden folders (`.lifeos`, `.trash`, `.git`, …) stay out of the tree.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use sutra_db::Db;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VaultEntry {
+    Folder {
+        name: String,
+        /// Vault-relative path, `/`-separated on every platform.
+        rel_path: String,
+        children: Vec<VaultEntry>,
+    },
+    Note {
+        /// File stem (no `.md`).
+        name: String,
+        rel_path: String,
+    },
+}
+
+impl VaultEntry {
+    pub fn rel_path(&self) -> &str {
+        match self {
+            VaultEntry::Folder { rel_path, .. } => rel_path,
+            VaultEntry::Note { rel_path, .. } => rel_path,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Vault {
+    pub root: PathBuf,
+}
+
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// Make a title safe as a file/folder name on Windows and everywhere else.
+pub fn sanitize_filename(title: &str) -> String {
+    let mut out: String = title
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if (c as u32) < 0x20 => '-',
+            c => c,
+        })
+        .collect();
+    out = out.trim().trim_matches('.').trim().to_string();
+    if out.chars().count() > 80 {
+        out = out.chars().take(80).collect::<String>().trim_end().to_string();
+    }
+    if out.is_empty() {
+        "Untitled".to_string()
+    } else {
+        out
+    }
+}
+
+impl Vault {
+    pub fn new(root: PathBuf) -> Vault {
+        Vault { root }
+    }
+
+    pub fn exists(&self) -> bool {
+        self.root.is_dir()
+    }
+
+    pub fn display_name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.display().to_string())
+    }
+
+    fn abs(&self, rel_path: &str) -> PathBuf {
+        let mut p = self.root.clone();
+        for part in rel_path.split('/').filter(|s| !s.is_empty()) {
+            p.push(part);
+        }
+        p
+    }
+
+    pub fn note_exists(&self, rel_path: &str) -> bool {
+        self.abs(rel_path).is_file()
+    }
+
+    /// Folder tree of the vault: folders first, then notes, each sorted
+    /// by name (case-insensitive). Hidden folders and non-Markdown files
+    /// are skipped; `assets/` shows as a folder like any other.
+    pub fn scan(&self) -> Vec<VaultEntry> {
+        self.scan_dir(&self.root, "")
+    }
+
+    fn scan_dir(&self, dir: &Path, rel_prefix: &str) -> Vec<VaultEntry> {
+        let mut folders: Vec<VaultEntry> = Vec::new();
+        let mut notes: Vec<VaultEntry> = Vec::new();
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_hidden(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = if rel_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if path.is_dir() {
+                let children = self.scan_dir(&path, &rel);
+                folders.push(VaultEntry::Folder { name, rel_path: rel, children });
+            } else if path.is_file() && is_markdown(&path) {
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| name.clone());
+                notes.push(VaultEntry::Note { name: stem, rel_path: rel });
+            }
+        }
+        let key = |e: &VaultEntry| match e {
+            VaultEntry::Folder { name, .. } => name.to_lowercase(),
+            VaultEntry::Note { name, .. } => name.to_lowercase(),
+        };
+        folders.sort_by_key(key);
+        notes.sort_by_key(key);
+        folders.extend(notes);
+        folders
+    }
+
+    /// Read a note's text and modification time. Lossy UTF-8: a note
+    /// with odd bytes still opens instead of erroring.
+    pub fn read_note(&self, rel_path: &str) -> std::io::Result<(String, Option<SystemTime>)> {
+        let path = self.abs(rel_path);
+        let bytes = std::fs::read(&path)?;
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), mtime))
+    }
+
+    pub fn note_mtime(&self, rel_path: &str) -> Option<SystemTime> {
+        std::fs::metadata(self.abs(rel_path))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
+    /// Atomic write: temp file in the same folder, flushed, then renamed
+    /// over the target — a crash mid-save never leaves a torn note.
+    pub fn write_note_atomic(&self, rel_path: &str, text: &str) -> std::io::Result<()> {
+        let path = self.abs(rel_path);
+        let parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.root.clone());
+        std::fs::create_dir_all(&parent)?;
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = parent.join(format!(".lifeos-tmp-{}-{stamp}", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    /// First free `stem.ext` in a folder, taking " 2", " 3", … on
+    /// collision. `ext` includes the dot, or is empty for folders.
+    fn unique_rel(&self, folder_rel: &str, stem: &str, ext: &str) -> String {
+        let mut candidate = format!("{stem}{ext}");
+        let mut n = 2;
+        while self.abs(&join_rel(folder_rel, &candidate)).exists() {
+            candidate = format!("{stem} {n}{ext}");
+            n += 1;
+        }
+        join_rel(folder_rel, &candidate)
+    }
+
+    /// Create a note with a `# Title` heading. Returns its rel path.
+    pub fn create_note(&self, folder_rel: &str, title: &str) -> std::io::Result<String> {
+        let stem = sanitize_filename(title);
+        let rel = self.unique_rel(folder_rel, &stem, ".md");
+        self.write_note_atomic(&rel, &format!("# {stem}\n\n"))?;
+        Ok(rel)
+    }
+
+    pub fn create_folder(&self, parent_rel: &str, name: &str) -> std::io::Result<String> {
+        let stem = sanitize_filename(name);
+        let rel = self.unique_rel(parent_rel, &stem, "");
+        std::fs::create_dir_all(self.abs(&rel))?;
+        Ok(rel)
+    }
+
+    /// Rename a note or folder in place (same parent). Notes keep `.md`.
+    /// Returns the new rel path.
+    pub fn rename(&self, rel_path: &str, new_name: &str) -> std::io::Result<String> {
+        let (parent_rel, _) = split_rel(rel_path);
+        let is_note = self.abs(rel_path).is_file();
+        let stem = sanitize_filename(new_name);
+        let ext = if is_note { ".md" } else { "" };
+        let target_rel = join_rel(parent_rel, &format!("{stem}{ext}"));
+        if target_rel == rel_path {
+            return Ok(rel_path.to_string());
+        }
+        let new_rel = self.unique_rel(parent_rel, &stem, ext);
+        std::fs::rename(self.abs(rel_path), self.abs(&new_rel))?;
+        Ok(new_rel)
+    }
+
+    /// Move a note or folder into `vault/.trash/` — recoverable, never
+    /// a hard delete.
+    pub fn delete_to_trash(&self, rel_path: &str) -> std::io::Result<()> {
+        let trash = self.root.join(".trash");
+        std::fs::create_dir_all(&trash)?;
+        let name = rel_path.rsplit('/').next().unwrap_or(rel_path).to_string();
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+            _ => (name.clone(), String::new()),
+        };
+        let dest_rel = self.unique_rel(".trash", &stem, &ext);
+        std::fs::rename(self.abs(rel_path), self.abs(&dest_rel))
+    }
+
+    /// Filename + content substring search, case-insensitive, capped.
+    /// Returns (rel_path, snippet line) pairs.
+    pub fn search(&self, query: &str) -> Vec<(String, String)> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        self.search_dir(&self.root, "", &q, &mut out);
+        out.truncate(50);
+        out
+    }
+
+    fn search_dir(&self, dir: &Path, rel_prefix: &str, q: &str, out: &mut Vec<(String, String)>) {
+        if out.len() >= 50 {
+            return;
+        }
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+        for entry in entries {
+            if out.len() >= 50 {
+                return;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_hidden(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = if rel_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if path.is_dir() {
+                self.search_dir(&path, &rel, q, out);
+            } else if path.is_file() && is_markdown(&path) {
+                let name_hit = name.to_lowercase().contains(q);
+                let text = std::fs::read(&path)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                let line_hit = text
+                    .lines()
+                    .find(|l| l.to_lowercase().contains(q))
+                    .map(|l| l.trim().chars().take(120).collect::<String>());
+                if name_hit || line_hit.is_some() {
+                    out.push((rel, line_hit.unwrap_or_default()));
+                }
+            }
+        }
+    }
+
+    /// Create the Career OS structure. Existing files are never touched;
+    /// only missing folders/templates are added.
+    pub fn seed_career_os(&self) -> std::io::Result<()> {
+        for dir in [
+            "00-Map",
+            "01-Skills",
+            "02-Projects",
+            "03-Learning",
+            "04-Jobs",
+            "05-Decisions",
+            "06-Weekly",
+            "assets",
+            ".lifeos",
+        ] {
+            std::fs::create_dir_all(self.root.join(dir))?;
+        }
+        let templates: &[(&str, &str)] = &[
+            ("00-Map/Career-Map.md", include_str!("../assets/career-map-seed.md")),
+            (
+                "01-Skills/Skills.md",
+                "# Skills\n\nWhat I can do, how well, and what to learn next.\n\n## Strong\n\n- \n\n## Learning\n\n- \n\n## Gaps\n\n- \n",
+            ),
+            (
+                "02-Projects/Projects.md",
+                "# Projects\n\nOne note per project in this folder: what it is, my role, links, screenshots in `../assets/`.\n\n- \n",
+            ),
+            (
+                "03-Learning/Learning.md",
+                "# Learning\n\nNotes from courses, articles and practice. One note per topic.\n\n- \n",
+            ),
+            (
+                "04-Jobs/Jobs.md",
+                "# Jobs\n\nRoles I am watching or applied to: company, role, link, date, status, next step.\n\n| Company | Role | Applied | Status | Next step |\n|---|---|---|---|---|\n|  |  |  |  |  |\n",
+            ),
+            (
+                "05-Decisions/Decisions.md",
+                "# Decisions\n\nBig calls and why I made them, newest first.\n\n## \n\n- Decision:\n- Why:\n- Date:\n",
+            ),
+            (
+                "06-Weekly/Weekly.md",
+                "# Weekly\n\nOne note per week in this folder (for example `2026-W52.md`): done, learned, next week.\n",
+            ),
+        ];
+        for (rel, text) in templates {
+            if !self.abs(rel).exists() {
+                self.write_note_atomic(rel, text)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Export every SQLite page to a `.md` file: ancestor titles become
+    /// folders, the page title becomes the filename, block text becomes
+    /// the body. Collisions take a numeric suffix — existing files are
+    /// never overwritten. Returns how many notes were written.
+    pub fn import_pages(&self, db: &Db, workspace_id: &str) -> Result<usize, String> {
+        let pages = db
+            .list_pages_full(workspace_id)
+            .map_err(|e| format!("Could not read pages: {e}"))?;
+        let titles: HashMap<&str, &str> =
+            pages.iter().map(|p| (p.id.as_str(), p.title.as_str())).collect();
+        let parents: HashMap<&str, Option<&str>> =
+            pages.iter().map(|p| (p.id.as_str(), p.parent_id.as_deref())).collect();
+
+        let folder_of = |page_id: &str| -> String {
+            let mut chain: Vec<String> = Vec::new();
+            let mut cur = parents.get(page_id).copied().flatten();
+            let mut guard = 0;
+            while let Some(pid) = cur {
+                guard += 1;
+                if guard > 32 {
+                    break;
+                }
+                let title = titles.get(pid).copied().unwrap_or("Untitled");
+                chain.push(sanitize_filename(if title.is_empty() { "Untitled" } else { title }));
+                cur = parents.get(pid).copied().flatten();
+            }
+            chain.reverse();
+            chain.join("/")
+        };
+
+        let mut written = 0;
+        for page in &pages {
+            let title = if page.title.trim().is_empty() {
+                "Untitled".to_string()
+            } else {
+                page.title.clone()
+            };
+            let stem = sanitize_filename(&title);
+            let rel = self.unique_rel(&folder_of(&page.id), &stem, ".md");
+            let body = db
+                .get_page_blocks(&page.id)
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|b| sutra_db::extract_text(&b.content_json))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            let text = if body.trim().is_empty() {
+                format!("# {title}\n")
+            } else if body.trim_start().starts_with('#') {
+                format!("{body}\n")
+            } else {
+                format!("# {title}\n\n{body}\n")
+            };
+            self.write_note_atomic(&rel, &text)
+                .map_err(|e| format!("Could not write {rel}: {e}"))?;
+            written += 1;
+        }
+        Ok(written)
+    }
+}
+
+fn join_rel(folder_rel: &str, name: &str) -> String {
+    if folder_rel.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder_rel}/{name}")
+    }
+}
+
+fn split_rel(rel_path: &str) -> (&str, &str) {
+    match rel_path.rfind('/') {
+        Some(i) => (&rel_path[..i], &rel_path[i + 1..]),
+        None => ("", rel_path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_vault() -> Vault {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!(
+            "sutra-vault-test-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create temp vault");
+        Vault::new(root)
+    }
+
+    #[test]
+    fn sanitize_strips_windows_illegal_chars() {
+        assert_eq!(sanitize_filename("a/b\\c:d*e?f\"g<h>i|j"), "a-b-c-d-e-f-g-h-i-j");
+        assert_eq!(sanitize_filename("  ...  "), "Untitled");
+        assert_eq!(sanitize_filename(""), "Untitled");
+        assert_eq!(sanitize_filename("Career Map"), "Career Map");
+    }
+
+    #[test]
+    fn write_read_and_scan_round_trip() {
+        let v = temp_vault();
+        v.write_note_atomic("00-Map/Career-Map.md", "# Map\nhello\n").unwrap();
+        v.write_note_atomic("notes.txt", "not markdown").unwrap();
+        v.write_note_atomic(".lifeos/index.md", "hidden").unwrap();
+        std::fs::create_dir_all(v.root.join("assets")).unwrap();
+
+        let (text, mtime) = v.read_note("00-Map/Career-Map.md").unwrap();
+        assert_eq!(text, "# Map\nhello\n");
+        assert!(mtime.is_some());
+
+        let tree = v.scan();
+        // Folders first (00-Map, assets), .txt and .lifeos excluded.
+        assert_eq!(tree.len(), 2);
+        match &tree[0] {
+            VaultEntry::Folder { name, children, .. } => {
+                assert_eq!(name, "00-Map");
+                assert_eq!(children.len(), 1);
+                assert_eq!(children[0].rel_path(), "00-Map/Career-Map.md");
+            }
+            other => panic!("expected folder, got {other:?}"),
+        }
+        assert_eq!(tree[1].rel_path(), "assets");
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    #[test]
+    fn create_note_suffixes_on_collision_and_search_finds_content() {
+        let v = temp_vault();
+        let a = v.create_note("", "Ideas").unwrap();
+        let b = v.create_note("", "Ideas").unwrap();
+        assert_eq!(a, "Ideas.md");
+        assert_eq!(b, "Ideas 2.md");
+        v.write_note_atomic("01-Skills/Skills.md", "# Skills\nFigma design systems\n")
+            .unwrap();
+        let hits = v.search("figma");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "01-Skills/Skills.md");
+        assert!(hits[0].1.contains("Figma"));
+        assert_eq!(v.search("ideas").len(), 2);
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    #[test]
+    fn rename_and_delete_to_trash() {
+        let v = temp_vault();
+        let rel = v.create_note("02-Projects", "ITTI").unwrap();
+        let renamed = v.rename(&rel, "ITTI website").unwrap();
+        assert_eq!(renamed, "02-Projects/ITTI website.md");
+        assert!(v.note_exists(&renamed));
+        v.delete_to_trash(&renamed).unwrap();
+        assert!(!v.note_exists(&renamed));
+        assert!(v.root.join(".trash/ITTI website.md").is_file());
+        // Second delete of the same name suffixes inside .trash.
+        let rel2 = v.create_note("", "ITTI website").unwrap();
+        v.delete_to_trash(&rel2).unwrap();
+        assert!(v.root.join(".trash/ITTI website 2.md").is_file());
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    #[test]
+    fn seed_creates_structure_without_overwriting() {
+        let v = temp_vault();
+        v.seed_career_os().unwrap();
+        assert!(v.note_exists("00-Map/Career-Map.md"));
+        assert!(v.note_exists("04-Jobs/Jobs.md"));
+        assert!(v.root.join("assets").is_dir());
+        assert!(v.root.join(".lifeos").is_dir());
+        let (map, _) = v.read_note("00-Map/Career-Map.md").unwrap();
+        assert!(!map.trim().is_empty());
+        // Edit, re-seed: the edit survives.
+        v.write_note_atomic("00-Map/Career-Map.md", "my edit\n").unwrap();
+        v.seed_career_os().unwrap();
+        let (map2, _) = v.read_note("00-Map/Career-Map.md").unwrap();
+        assert_eq!(map2, "my edit\n");
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    #[test]
+    fn import_pages_nests_and_never_overwrites() {
+        let v = temp_vault();
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        let ws = db.get_or_create_default_workspace("Personal").unwrap();
+        let parent = db.create_page(&ws, None, "Projects").unwrap();
+        let child = db.create_page(&ws, Some(&parent), "ITTI: website").unwrap();
+        let blocks = vec![sutra_db::BlockIn {
+            id: "b1".into(),
+            block_type: "text".into(),
+            content_json: "{\"text\":\"Hello vault\"}".into(),
+            sort_key: "0000".into(),
+        }];
+        db.save_page_blocks(&child, &blocks).unwrap();
+
+        // Pre-existing file with the child's target name must survive.
+        v.write_note_atomic("Projects/ITTI- website.md", "keep me\n").unwrap();
+
+        let n = v.import_pages(&db, &ws).unwrap();
+        assert_eq!(n, 2);
+        assert!(v.note_exists("Projects.md"));
+        let (kept, _) = v.read_note("Projects/ITTI- website.md").unwrap();
+        assert_eq!(kept, "keep me\n");
+        let (imported, _) = v.read_note("Projects/ITTI- website 2.md").unwrap();
+        assert!(imported.contains("# ITTI: website"));
+        assert!(imported.contains("Hello vault"));
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+}

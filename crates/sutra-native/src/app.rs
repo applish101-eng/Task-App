@@ -16,6 +16,8 @@ use crate::theme::{self, Appearance, Palette};
 pub enum TabView {
     Home,
     Page(String),
+    /// A Markdown note in the vault, by vault-relative path.
+    Note(String),
     Tasks,
     Board,
     Calendar,
@@ -43,6 +45,15 @@ pub struct SutraApp {
     pub collapsed: std::collections::HashSet<String>,
     pub renaming: Option<(String, String)>,
     pub pending_delete: Option<String>,
+
+    // Markdown vault (plain .md files are the record for notes)
+    pub vault: Option<crate::vault::Vault>,
+    pub vault_tree: Vec<crate::vault::VaultEntry>,
+    pub vault_collapsed: std::collections::HashSet<String>,
+    pub vault_renaming: Option<(String, String)>, // (rel_path, edit buffer)
+    pub open_note: Option<String>,                // vault-relative path
+    pub note_mtime: Option<std::time::SystemTime>,
+    pub note_conflict: bool,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -76,6 +87,7 @@ pub struct SutraApp {
     pub new_task: String,
     pub search_query: String,
     pub search_results: Vec<(String, String, String)>,
+    pub search_vault_results: Vec<(String, String)>,
 
     // Kanban board (cards are placements of tasks — see sutra-db boards)
     pub board_id: Option<String>,
@@ -160,6 +172,7 @@ const FAVORITES_KEY: &str = "ui.favorites";
 const ARCHIVED_KEY: &str = "ui.archived";
 const COLLAPSED_KEY: &str = "ui.tree_collapsed";
 const TABS_KEY: &str = "ui.tabs";
+const VAULT_PATH_KEY: &str = "vault.path";
 
 fn tab_to_string(t: &TabView) -> String {
     match t {
@@ -169,6 +182,7 @@ fn tab_to_string(t: &TabView) -> String {
         TabView::Calendar => "calendar".into(),
         TabView::Search => "search".into(),
         TabView::Page(id) => format!("page:{id}"),
+        TabView::Note(rel) => format!("note:{rel}"),
     }
 }
 
@@ -179,7 +193,10 @@ fn tab_from_str(s: &str) -> Option<TabView> {
         "board" => Some(TabView::Board),
         "calendar" => Some(TabView::Calendar),
         "search" => Some(TabView::Search),
-        _ => s.strip_prefix("page:").map(|id| TabView::Page(id.to_string())),
+        _ => s
+            .strip_prefix("note:")
+            .map(|rel| TabView::Note(rel.to_string()))
+            .or_else(|| s.strip_prefix("page:").map(|id| TabView::Page(id.to_string()))),
     }
 }
 
@@ -204,6 +221,13 @@ impl SutraApp {
             collapsed: std::collections::HashSet::new(),
             renaming: None,
             pending_delete: None,
+            vault: None,
+            vault_tree: Vec::new(),
+            vault_collapsed: std::collections::HashSet::new(),
+            vault_renaming: None,
+            open_note: None,
+            note_mtime: None,
+            note_conflict: false,
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -257,6 +281,7 @@ impl SutraApp {
             new_task: String::new(),
             search_query: String::new(),
             search_results: Vec::new(),
+            search_vault_results: Vec::new(),
             board_id: None,
             board_columns: Vec::new(),
             board_cards: Vec::new(),
@@ -578,8 +603,8 @@ impl SutraApp {
 
     fn seed_welcome(&self) {
         let Some(db) = &self.db else { return };
-        if let Ok(page_id) = db.create_page(&self.workspace_id, None, "Welcome to Sutra") {
-            let body = "Welcome to Sutra — your offline workspace.\n\
+        if let Ok(page_id) = db.create_page(&self.workspace_id, None, "Welcome to LifeOS") {
+            let body = "Welcome to LifeOS — your offline workspace.\n\
                         सुत्रमा स्वागत छ । यो तपाईंको अफलाइन कार्यक्षेत्र हो ।\n\
                         \n\
                         Everything you write is stored in a local SQLite database on this computer. \
@@ -641,6 +666,18 @@ impl SutraApp {
         self.favorites = read_list(FAVORITES_KEY);
         self.archived = read_list(ARCHIVED_KEY);
         self.collapsed = read_list(COLLAPSED_KEY).into_iter().collect();
+        if let Ok(Some(raw)) = db.get_setting(VAULT_PATH_KEY) {
+            // Stored as a plain path; tolerate a JSON-quoted value too.
+            let path = raw.trim().trim_matches('"').to_string();
+            if !path.is_empty() {
+                let vault = crate::vault::Vault::new(PathBuf::from(&path));
+                if vault.exists() {
+                    self.vault_tree = vault.scan();
+                    self.vault = Some(vault);
+                }
+                // Missing folder: keep the setting, treat as unset for now.
+            }
+        }
         if let Ok(Some(json)) = db.get_setting(TABS_KEY) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
                 let tabs: Vec<TabView> = v["tabs"]
@@ -703,6 +740,10 @@ impl SutraApp {
         };
         tabs.retain(|t| match t {
             TabView::Page(id) => self.pages.iter().any(|p| &p.id == id),
+            TabView::Note(rel) => self
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.note_exists(rel)),
             _ => true,
         });
         if !matches!(tabs.first(), Some(TabView::Home)) {
@@ -713,9 +754,13 @@ impl SutraApp {
         }
         self.tabs = tabs;
         self.active_tab = active.min(self.tabs.len() - 1);
-        if let TabView::Page(id) = self.active_view() {
-            self.load_page(&id);
-            self.touch_recent(&id);
+        match self.active_view() {
+            TabView::Page(id) => {
+                self.load_page(&id);
+                self.touch_recent(&id);
+            }
+            TabView::Note(rel) => self.load_note(&rel),
+            _ => {}
         }
     }
 
@@ -877,9 +922,34 @@ impl SutraApp {
             self.save_current();
         }
         self.active_tab = pos;
-        if let TabView::Page(id) = self.tabs[pos].clone() {
-            self.load_page(&id);
-            self.touch_recent(&id);
+        match self.tabs[pos].clone() {
+            TabView::Page(id) => {
+                self.load_page(&id);
+                self.touch_recent(&id);
+            }
+            TabView::Note(rel) => self.load_note(&rel),
+            _ => {}
+        }
+    }
+
+    /// Point the shared editor buffer at whatever the active tab is.
+    fn sync_editor_to_active(&mut self) {
+        match self.active_view() {
+            TabView::Page(id) => {
+                if self.open_page_id.as_deref() != Some(id.as_str()) {
+                    self.load_page(&id);
+                }
+            }
+            TabView::Note(rel) => {
+                if self.open_note.as_deref() != Some(rel.as_str()) {
+                    self.load_note(&rel);
+                }
+            }
+            _ => {
+                self.open_page_id = None;
+                self.open_note = None;
+                self.dirty = false;
+            }
         }
     }
 
@@ -887,10 +957,18 @@ impl SutraApp {
         if pos >= self.tabs.len() || self.tabs[pos] == TabView::Home {
             return;
         }
-        if let TabView::Page(id) = self.tabs[pos].clone() {
-            if self.open_page_id.as_deref() == Some(id.as_str()) && self.dirty {
-                self.save_current();
+        match self.tabs[pos].clone() {
+            TabView::Page(id) => {
+                if self.open_page_id.as_deref() == Some(id.as_str()) && self.dirty {
+                    self.save_current();
+                }
             }
+            TabView::Note(rel) => {
+                if self.open_note.as_deref() == Some(rel.as_str()) && self.dirty {
+                    self.save_current();
+                }
+            }
+            _ => {}
         }
         self.tabs.remove(pos);
         self.layout_dirty = true;
@@ -899,15 +977,7 @@ impl SutraApp {
         } else if pos < self.active_tab {
             self.active_tab -= 1;
         }
-        // If the new active tab is a page, make the editor follow it.
-        if let TabView::Page(id) = self.active_view() {
-            if self.open_page_id.as_deref() != Some(id.as_str()) {
-                self.load_page(&id);
-            }
-        } else {
-            self.open_page_id = None;
-            self.dirty = false;
-        }
+        self.sync_editor_to_active();
     }
 
     fn touch_recent(&mut self, page_id: &str) {
@@ -931,6 +1001,8 @@ impl SutraApp {
     }
 
     pub fn load_page(&mut self, page_id: &str) {
+        self.open_note = None;
+        self.note_conflict = false;
         self.open_page_id = Some(page_id.to_string());
         self.title_buf = self
             .pages
@@ -959,6 +1031,10 @@ impl SutraApp {
     }
 
     pub fn save_current(&mut self) {
+        if self.open_note.is_some() {
+            self.save_note();
+            return;
+        }
         let Some(page_id) = self.open_page_id.clone() else {
             return;
         };
@@ -1215,12 +1291,7 @@ impl SutraApp {
             } else if pos < self.active_tab {
                 self.active_tab -= 1;
             }
-            if let TabView::Page(nid) = self.active_view() {
-                self.load_page(&nid);
-            } else {
-                self.open_page_id = None;
-                self.dirty = false;
-            }
+            self.sync_editor_to_active();
         }
         self.favorites.retain(|f| f != id);
         self.archived.retain(|a| a != id);
@@ -1295,6 +1366,228 @@ impl SutraApp {
                     self.title_buf = title;
                 }
                 self.reload_pages();
+            }
+        }
+    }
+
+    // ---------- Markdown vault ----------
+
+    pub fn rescan_vault(&mut self) {
+        if let Some(vault) = &self.vault {
+            self.vault_tree = vault.scan();
+        } else {
+            self.vault_tree = Vec::new();
+        }
+    }
+
+    fn set_vault(&mut self, root: PathBuf) {
+        if let Some(db) = &self.db {
+            let _ = db.set_setting(VAULT_PATH_KEY, &root.display().to_string());
+        }
+        self.vault = Some(crate::vault::Vault::new(root));
+        self.rescan_vault();
+    }
+
+    /// Native folder picker (rfd). Blocking modal; user-initiated only.
+    pub fn open_vault_picker(&mut self) {
+        let start = self
+            .vault
+            .as_ref()
+            .map(|v| v.root.clone())
+            .or_else(dirs::document_dir)
+            .or_else(dirs::home_dir);
+        let mut dialog = rfd::FileDialog::new().set_title("Open vault folder");
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_folder() {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.set_vault(path);
+            self.status = format!("Vault open: {name}");
+        }
+    }
+
+    /// Create (or open) ~/Documents/LifeOS Vault with the Career OS seed.
+    /// Seeding never overwrites existing files.
+    pub fn create_career_os_vault(&mut self) {
+        let base = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let root = base.join("LifeOS Vault");
+        let vault = crate::vault::Vault::new(root.clone());
+        match std::fs::create_dir_all(&root).and_then(|_| vault.seed_career_os()) {
+            Ok(()) => {
+                self.set_vault(root);
+                self.status = "Career OS vault ready".to_string();
+                self.open_view(TabView::Note("00-Map/Career-Map.md".to_string()));
+            }
+            Err(e) => {
+                self.status = format!("Could not create the vault: {e}");
+            }
+        }
+    }
+
+    pub fn vault_new_note(&mut self, folder_rel: &str) {
+        let Some(vault) = self.vault.clone() else { return };
+        match vault.create_note(folder_rel, "Untitled") {
+            Ok(rel) => {
+                self.vault_collapsed.remove(folder_rel);
+                self.rescan_vault();
+                self.open_view(TabView::Note(rel.clone()));
+                let stem = rel
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&rel)
+                    .trim_end_matches(".md")
+                    .to_string();
+                self.vault_renaming = Some((rel, stem));
+            }
+            Err(e) => self.status = format!("Could not create note: {e}"),
+        }
+    }
+
+    pub fn vault_new_folder(&mut self, parent_rel: &str) {
+        let Some(vault) = self.vault.clone() else { return };
+        match vault.create_folder(parent_rel, "New folder") {
+            Ok(rel) => {
+                self.vault_collapsed.remove(parent_rel);
+                self.rescan_vault();
+                let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                self.vault_renaming = Some((rel, name));
+            }
+            Err(e) => self.status = format!("Could not create folder: {e}"),
+        }
+    }
+
+    pub fn vault_import_pages(&mut self) {
+        let (Some(vault), Some(db)) = (self.vault.clone(), self.db.clone()) else {
+            return;
+        };
+        match vault.import_pages(&db, &self.workspace_id) {
+            Ok(n) => {
+                self.rescan_vault();
+                self.status = format!("Imported {n} page(s) into the vault");
+            }
+            Err(e) => self.status = format!("Import failed: {e}"),
+        }
+    }
+
+    /// Commit an inline tree rename; open tabs and the editor follow.
+    pub fn vault_commit_rename(&mut self) {
+        let Some((rel, raw)) = self.vault_renaming.take() else {
+            return;
+        };
+        let new_name = raw.trim().trim_end_matches(".md").to_string();
+        if new_name.is_empty() {
+            return;
+        }
+        let Some(vault) = self.vault.clone() else { return };
+        match vault.rename(&rel, &new_name) {
+            Ok(new_rel) => {
+                if new_rel != rel {
+                    for tab in self.tabs.iter_mut() {
+                        if let TabView::Note(r) = tab {
+                            if *r == rel {
+                                *r = new_rel.clone();
+                            } else if let Some(rest) = r.strip_prefix(&format!("{rel}/")) {
+                                *r = format!("{new_rel}/{rest}");
+                            }
+                        }
+                    }
+                    if let Some(open) = &self.open_note {
+                        if *open == rel {
+                            self.open_note = Some(new_rel.clone());
+                        } else if let Some(rest) = open.strip_prefix(&format!("{rel}/")) {
+                            self.open_note = Some(format!("{new_rel}/{rest}"));
+                        }
+                    }
+                    self.layout_dirty = true;
+                }
+                self.rescan_vault();
+            }
+            Err(e) => self.status = format!("Rename failed: {e}"),
+        }
+    }
+
+    /// Delete = move into vault/.trash (recoverable). Closes affected tabs.
+    pub fn vault_delete(&mut self, rel: &str) {
+        let Some(vault) = self.vault.clone() else { return };
+        // Persist pending edits first so the trashed copy is current.
+        if self.dirty
+            && self
+                .open_note
+                .as_deref()
+                .is_some_and(|o| o == rel || o.starts_with(&format!("{rel}/")))
+        {
+            self.save_current();
+        }
+        match vault.delete_to_trash(rel) {
+            Ok(()) => {
+                self.tabs.retain(|t| match t {
+                    TabView::Note(r) => r != rel && !r.starts_with(&format!("{rel}/")),
+                    _ => true,
+                });
+                if self.tabs.is_empty() {
+                    self.tabs.push(TabView::Home);
+                }
+                if self.active_tab >= self.tabs.len() {
+                    self.active_tab = self.tabs.len() - 1;
+                }
+                self.layout_dirty = true;
+                self.rescan_vault();
+                self.sync_editor_to_active();
+                self.status = "Moved to vault .trash".to_string();
+            }
+            Err(e) => self.status = format!("Delete failed: {e}"),
+        }
+    }
+
+    pub fn load_note(&mut self, rel_path: &str) {
+        self.open_page_id = None;
+        self.open_note = Some(rel_path.to_string());
+        self.note_conflict = false;
+        self.body_buf = String::new();
+        self.note_mtime = None;
+        if let Some(vault) = &self.vault {
+            match vault.read_note(rel_path) {
+                Ok((text, mtime)) => {
+                    self.body_buf = text;
+                    self.note_mtime = mtime;
+                    self.status = "All changes saved".to_string();
+                }
+                Err(e) => {
+                    self.status = format!("Could not open note: {e}");
+                }
+            }
+        }
+        self.dirty = false;
+    }
+
+    /// Autosave a note — but never over an external edit: if the file
+    /// changed on disk since load, stop and ask for a reload instead.
+    pub fn save_note(&mut self) {
+        let (Some(rel), Some(vault)) = (self.open_note.clone(), self.vault.clone()) else {
+            return;
+        };
+        let disk_mtime = vault.note_mtime(&rel);
+        if disk_mtime.is_some() && disk_mtime != self.note_mtime {
+            self.note_conflict = true;
+            self.status =
+                "Changed on disk — reload to see the other version".to_string();
+            return;
+        }
+        match vault.write_note_atomic(&rel, &self.body_buf) {
+            Ok(()) => {
+                self.note_mtime = vault.note_mtime(&rel);
+                self.note_conflict = false;
+                self.dirty = false;
+                self.status = "All changes saved".to_string();
+            }
+            Err(e) => {
+                self.status = format!("Save failed: {e}");
             }
         }
     }

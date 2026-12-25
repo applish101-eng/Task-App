@@ -49,7 +49,7 @@ impl SutraApp {
                     ui.add_space(16.0);
                     ui.heading("Database problem");
                     ui.label(err.clone());
-                    ui.label("Your data has not been touched. Fix the problem and restart Sutra.");
+                    ui.label("Your data has not been touched. Fix the problem and restart LifeOS.");
                     return;
                 }
 
@@ -62,6 +62,7 @@ impl SutraApp {
                 match self.active_view() {
                     TabView::Home => self.home_view(ui),
                     TabView::Page(_) => self.page_view(ui),
+                    TabView::Note(_) => self.note_view(ui),
                     TabView::Tasks => self.tasks_view(ui),
                     TabView::Board => self.board_view(ui),
                     TabView::Calendar => {
@@ -279,6 +280,80 @@ impl SutraApp {
         }
     }
 
+    fn note_view(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let Some(rel) = self.open_note.clone() else {
+            ui.label("This note is no longer available.");
+            return;
+        };
+        if self.active_view() != TabView::Note(rel.clone()) {
+            return;
+        }
+        let file_name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+        let stem = file_name.trim_end_matches(".md").to_string();
+        let mut reload = false;
+        components::canvas(ui, 860.0, |ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&rel).size(12.0).color(pal.muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if self.note_conflict {
+                        if components::secondary_button(ui, &pal, "Reload").clicked() {
+                            reload = true;
+                        }
+                        ui.label(
+                            RichText::new("Changed on disk — reload to see the other version")
+                                .size(12.0)
+                                .color(crate::theme::DANGER),
+                        );
+                    } else if self.dirty {
+                        ui.label(
+                            RichText::new("Unsaved changes…").size(12.0).color(pal.muted),
+                        );
+                    } else {
+                        ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(pal.faint)
+                .rounding(crate::theme::R_MD)
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                    crate::icons::paint(ui.painter(), crate::icons::Icon::Page, rect, pal.secondary);
+                });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(&stem)
+                    .size(crate::theme::T_HEADING)
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let body_resp = ui.add(
+                    egui::TextEdit::multiline(&mut self.body_buf)
+                        .frame(false)
+                        .hint_text("Start writing…")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(28),
+                );
+                if body_resp.changed() {
+                    self.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                }
+            });
+        });
+        if reload {
+            self.load_note(&rel);
+        }
+    }
+
     fn tasks_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -421,8 +496,38 @@ impl SutraApp {
                             self.search_results = results;
                         }
                     }
+                    self.search_vault_results = match &self.vault {
+                        Some(vault) => vault.search(self.search_query.trim()),
+                        None => Vec::new(),
+                    };
                 }
                 ui.add_space(14.0);
+                let mut open_note: Option<String> = None;
+                if !self.search_vault_results.is_empty() {
+                    components::section_label(ui, &pal, "Vault notes");
+                    for (rel, snippet) in &self.search_vault_results {
+                        let stem = rel
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(rel)
+                            .trim_end_matches(".md");
+                        if components::nav_row(ui, &pal, Icon::Page, stem, false).clicked() {
+                            open_note = Some(rel.clone());
+                        }
+                        if !snippet.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(29.0);
+                                ui.label(
+                                    RichText::new(snippet).size(12.0).color(pal.muted),
+                                );
+                            });
+                        }
+                    }
+                    ui.add_space(10.0);
+                }
+                if !self.search_results.is_empty() {
+                    components::section_label(ui, &pal, "Pages and tasks");
+                }
                 let mut open: Option<String> = None;
                 for (etype, eid, title) in &self.search_results {
                     if etype == "page" {
@@ -436,12 +541,15 @@ impl SutraApp {
                         });
                     }
                 }
-                if self.search_results.is_empty() {
+                if self.search_results.is_empty() && self.search_vault_results.is_empty() {
                     ui.label(
-                        RichText::new("No results yet — try a word from a page title or body.")
+                        RichText::new("No results yet — try a word from a note, page title or body.")
                             .size(13.0)
                             .color(pal.muted),
                     );
+                }
+                if let Some(rel) = open_note {
+                    self.open_view(TabView::Note(rel));
                 }
                 if let Some(id) = open {
                     self.open_view(TabView::Page(id));

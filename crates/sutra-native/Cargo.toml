@@ -17,3 +17,6 @@ dirs = "6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "x509-parser"] }
 sha2 = "0.10"
+
+# Vault: native folder picker (Windows-first, no WebView).
+rfd = "0.15"

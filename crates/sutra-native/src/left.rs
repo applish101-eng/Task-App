@@ -24,6 +24,146 @@ struct Intents {
     ask_delete: Option<String>,
     toggle_collapse: Option<String>,
     commit_rename: bool,
+    // Vault
+    vault_open_picker: bool,
+    vault_create_career: bool,
+    vault_new_note: Option<String>,   // folder rel path ("" = root)
+    vault_new_folder: Option<String>, // parent rel path
+    vault_import: bool,
+    vault_refresh: bool,
+    vault_toggle: Option<String>,
+    vault_start_rename: Option<String>,
+    vault_delete: Option<String>,
+    vault_commit_rename: bool,
+}
+
+/// Render vault tree entries recursively (28 px rows, indent per level).
+#[allow(clippy::too_many_arguments)]
+fn render_vault_entries(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    entries: &[crate::vault::VaultEntry],
+    depth: usize,
+    active_rel: Option<&str>,
+    collapsed: &std::collections::HashSet<String>,
+    rename_buf: &mut Option<(String, String)>,
+    it: &mut Intents,
+) {
+    for entry in entries {
+        let rel = entry.rel_path().to_string();
+        let (name, is_folder, children) = match entry {
+            crate::vault::VaultEntry::Folder { name, children, .. } => {
+                (name.clone(), true, Some(children))
+            }
+            crate::vault::VaultEntry::Note { name, .. } => (name.clone(), false, None),
+        };
+        let is_open = !is_folder && active_rel == Some(rel.as_str());
+        let is_collapsed = collapsed.contains(&rel);
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 28.0),
+            egui::Sense::click(),
+        );
+        let fill = if is_open {
+            pal.accent_bg
+        } else if resp.hovered() {
+            pal.hover
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, 6.0, fill);
+        }
+        let x0 = rect.left() + depth as f32 * 12.0;
+        if is_folder {
+            let chev_rect = Rect::from_min_size(
+                egui::pos2(x0, rect.top() + 6.0),
+                egui::vec2(16.0, 16.0),
+            );
+            icons::chevron(ui.painter(), chev_rect, pal.muted, !is_collapsed);
+        } else {
+            let icon_rect = Rect::from_min_size(
+                egui::pos2(x0 + 18.0, rect.top() + 6.0),
+                egui::vec2(16.0, 16.0),
+            );
+            icons::paint(
+                ui.painter(),
+                Icon::Page,
+                icon_rect,
+                if is_open { pal.accent } else { pal.secondary },
+            );
+        }
+        let text_x = if is_folder { x0 + 18.0 } else { x0 + 38.0 };
+        let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
+        if is_renaming {
+            if let Some((_, buf)) = rename_buf.as_mut() {
+                let edit_rect = Rect::from_min_size(
+                    egui::pos2(text_x, rect.top() + 2.0),
+                    egui::vec2((rect.right() - text_x - 2.0).max(40.0), 24.0),
+                );
+                let resp2 = ui.put(
+                    edit_rect,
+                    egui::TextEdit::singleline(buf).desired_width(edit_rect.width()),
+                );
+                if resp2.lost_focus() {
+                    it.vault_commit_rename = true;
+                }
+            }
+        } else {
+            ui.painter().text(
+                egui::pos2(text_x, rect.center().y),
+                Align2::LEFT_CENTER,
+                &name,
+                FontId::proportional(13.5),
+                if is_open { pal.text } else { pal.secondary },
+            );
+            if resp.clicked() {
+                if is_folder {
+                    it.vault_toggle = Some(rel.clone());
+                } else {
+                    it.go = Some(TabView::Note(rel.clone()));
+                }
+            }
+            let relc = rel.clone();
+            resp.context_menu(|ui| {
+                if is_folder {
+                    if ui.button("New note inside").clicked() {
+                        it.vault_new_note = Some(relc.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("New folder inside").clicked() {
+                        it.vault_new_folder = Some(relc.clone());
+                        ui.close_menu();
+                    }
+                } else if ui.button("Open").clicked() {
+                    it.go = Some(TabView::Note(relc.clone()));
+                    ui.close_menu();
+                }
+                if ui.button("Rename").clicked() {
+                    it.vault_start_rename = Some(relc.clone());
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Delete (move to .trash)").clicked() {
+                    it.vault_delete = Some(relc.clone());
+                    ui.close_menu();
+                }
+            });
+        }
+        if is_folder && !is_collapsed {
+            if let Some(children) = children {
+                render_vault_entries(
+                    ui,
+                    pal,
+                    children,
+                    depth + 1,
+                    active_rel,
+                    collapsed,
+                    rename_buf,
+                    it,
+                );
+            }
+        }
+    }
 }
 
 fn logo_mark(ui: &mut egui::Ui, size: f32) {
@@ -32,7 +172,7 @@ fn logo_mark(ui: &mut egui::Ui, size: f32) {
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        "S",
+        "L",
         FontId::proportional(size * 0.62),
         egui::Color32::WHITE,
     );
@@ -54,6 +194,10 @@ impl SutraApp {
             .map(|id| (id.clone(), self.page_title(id)))
             .collect();
         let mut rename_buf: Option<(String, String)> = self.renaming.clone();
+        let mut vault_rename_buf: Option<(String, String)> = self.vault_renaming.clone();
+        let vault_tree = self.vault_tree.clone();
+        let vault_collapsed = self.vault_collapsed.clone();
+        let vault_name = self.vault.as_ref().map(|v| v.display_name());
 
         let mut it = Intents::default();
         let mut new_w: Option<f32> = None;
@@ -79,7 +223,7 @@ impl SutraApp {
                 ui.horizontal(|ui| {
                     logo_mark(ui, 26.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("SUTRA").size(14.5).strong().color(pal.text));
+                        ui.label(RichText::new("LifeOS").size(14.5).strong().color(pal.text));
                         ui.label(
                             RichText::new(&self.workspace_name)
                                 .size(11.5)
@@ -177,17 +321,8 @@ impl SutraApp {
                     ui.add_space(8.0);
                 }
 
-                components::section_label(ui, &pal, "Private");
-                if components::action_row(ui, &pal, "New page").clicked() {
-                    it.create = Some("Untitled");
-                }
-                if components::action_row(ui, &pal, "New note").clicked() {
-                    it.create = Some("Untitled note");
-                }
-                ui.add_space(4.0);
-
                 let list_height = if archived_pages.is_empty() {
-                    ui.available_height() - 30.0
+                    (ui.available_height() - 30.0).max(80.0)
                 } else {
                     (ui.available_height() - 92.0).max(80.0)
                 };
@@ -195,6 +330,108 @@ impl SutraApp {
                     .max_height(list_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        // ---- Vault: plain .md files, the record for notes ----
+                        ui.horizontal(|ui| {
+                            components::section_label(ui, &pal, "Vault");
+                            if vault_name.is_some() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if components::icon_button(
+                                            ui,
+                                            &pal,
+                                            Icon::Sync,
+                                            "Refresh vault tree",
+                                        )
+                                        .clicked()
+                                        {
+                                            it.vault_refresh = true;
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                        match &vault_name {
+                            None => {
+                                if components::action_row(ui, &pal, "Open vault folder")
+                                    .clicked()
+                                {
+                                    it.vault_open_picker = true;
+                                }
+                                if components::action_row(ui, &pal, "Create Career OS vault")
+                                    .clicked()
+                                {
+                                    it.vault_create_career = true;
+                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Notes as plain .md files you own, in a folder you pick.",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.muted),
+                                );
+                            }
+                            Some(name) => {
+                                ui.label(
+                                    RichText::new(name).size(12.0).color(pal.muted),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    if components::secondary_button(ui, &pal, "New note")
+                                        .clicked()
+                                    {
+                                        it.vault_new_note = Some(String::new());
+                                    }
+                                    if components::secondary_button(ui, &pal, "New folder")
+                                        .clicked()
+                                    {
+                                        it.vault_new_folder = Some(String::new());
+                                    }
+                                    if components::secondary_button(ui, &pal, "Import pages")
+                                        .clicked()
+                                    {
+                                        it.vault_import = true;
+                                    }
+                                    if components::secondary_button(ui, &pal, "Open other")
+                                        .clicked()
+                                    {
+                                        it.vault_open_picker = true;
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                let active_rel = match &active {
+                                    TabView::Note(rel) => Some(rel.as_str()),
+                                    _ => None,
+                                };
+                                if vault_tree.is_empty() {
+                                    ui.label(
+                                        RichText::new("No notes in this vault yet.")
+                                            .size(12.5)
+                                            .color(pal.muted),
+                                    );
+                                }
+                                render_vault_entries(
+                                    ui,
+                                    &pal,
+                                    &vault_tree,
+                                    0,
+                                    active_rel,
+                                    &vault_collapsed,
+                                    &mut vault_rename_buf,
+                                    &mut it,
+                                );
+                            }
+                        }
+                        ui.add_space(8.0);
+
+                        components::section_label(ui, &pal, "Private");
+                        if components::action_row(ui, &pal, "New page").clicked() {
+                            it.create = Some("Untitled");
+                        }
+                        if components::action_row(ui, &pal, "New note").clicked() {
+                            it.create = Some("Untitled note");
+                        }
+                        ui.add_space(4.0);
+
                         for (id, depth, has_children, is_collapsed) in &rows {
                             let title = self.page_title(id);
                             let is_open = matches!(&active, TabView::Page(p) if p == id);
@@ -463,6 +700,47 @@ impl SutraApp {
         }
         if let Some(id) = it.ask_delete {
             self.pending_delete = Some(id);
+        }
+        // ---- vault intents ----
+        if it.vault_open_picker {
+            self.open_vault_picker();
+        }
+        if it.vault_create_career {
+            self.create_career_os_vault();
+        }
+        if it.vault_refresh {
+            self.rescan_vault();
+        }
+        if it.vault_import {
+            self.vault_import_pages();
+        }
+        if let Some(folder) = it.vault_new_note {
+            self.vault_new_note(&folder);
+        }
+        if let Some(parent) = it.vault_new_folder {
+            self.vault_new_folder(&parent);
+        }
+        if let Some(rel) = it.vault_toggle {
+            if !self.vault_collapsed.remove(&rel) {
+                self.vault_collapsed.insert(rel);
+            }
+        }
+        if let Some(rel) = it.vault_start_rename {
+            let stem = rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(&rel)
+                .trim_end_matches(".md")
+                .to_string();
+            self.vault_renaming = Some((rel, stem));
+        } else if it.vault_commit_rename {
+            self.vault_renaming = vault_rename_buf;
+            self.vault_commit_rename();
+        } else if vault_rename_buf != self.vault_renaming {
+            self.vault_renaming = vault_rename_buf;
+        }
+        if let Some(rel) = it.vault_delete {
+            self.vault_delete(&rel);
         }
         if let Some(view) = it.go {
             self.open_view(view);
