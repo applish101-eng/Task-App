@@ -20,3 +20,6 @@ sha2 = "0.10"
 
 # Vault: native folder picker (Windows-first, no WebView).
 rfd = "0.15"
+
+# Markdown rendered view (Source/Rendered toggle).
+pulldown-cmark = { version = "0.12", default-features = false }

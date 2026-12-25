@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
-use sutra_core::calendar::{ad_to_bs, bs_to_ad, AdDate, BsDate};
+use sutra_core::calendar::{ad_to_bs, bs_to_ad, format_bs_en, AdDate, BsDate};
 use eframe::egui;
 use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOut, EventRow, PageRow, PeerOut, TaskOut};
 
@@ -54,6 +54,10 @@ pub struct SutraApp {
     pub open_note: Option<String>,                // vault-relative path
     pub note_mtime: Option<std::time::SystemTime>,
     pub note_conflict: bool,
+    // Editor Source/Rendered mode per note/page ("note:<rel>" /
+    // "page:<id>" -> rendered). Default rendered; Ctrl+E toggles.
+    pub editor_modes: std::collections::HashMap<String, bool>,
+    pub editor_default_rendered: bool,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -228,6 +232,11 @@ impl SutraApp {
             open_note: None,
             note_mtime: None,
             note_conflict: false,
+            editor_modes: std::collections::HashMap::new(),
+            // QA hook: SUTRA_EDITOR_MODE=source starts in Source mode.
+            editor_default_rendered: std::env::var("SUTRA_EDITOR_MODE")
+                .map(|v| v != "source")
+                .unwrap_or(true),
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -1543,6 +1552,63 @@ impl SutraApp {
             }
             Err(e) => self.status = format!("Delete failed: {e}"),
         }
+    }
+
+    // ---------- editor mode + daily note ----------
+
+    pub fn editor_rendered(&self, key: &str) -> bool {
+        self.editor_modes
+            .get(key)
+            .copied()
+            .unwrap_or(self.editor_default_rendered)
+    }
+
+    pub fn set_editor_rendered(&mut self, key: &str, rendered: bool) {
+        self.editor_modes.insert(key.to_string(), rendered);
+    }
+
+    /// Ctrl+E: flip Source/Rendered for the active note or page.
+    pub fn toggle_editor_mode(&mut self) {
+        let key = match self.active_view() {
+            TabView::Note(rel) => format!("note:{rel}"),
+            TabView::Page(id) => format!("page:{id}"),
+            _ => return,
+        };
+        let now = self.editor_rendered(&key);
+        self.set_editor_rendered(&key, !now);
+    }
+
+    /// Vault-relative path of today's daily note.
+    pub fn today_rel(&self) -> String {
+        let today = today_ad();
+        format!(
+            "Daily/{:04}-{:02}-{:02}.md",
+            today.year, today.month, today.day
+        )
+    }
+
+    /// Capacities-style front door: open (creating if needed) today's
+    /// daily note in the vault; without a vault, go Home.
+    pub fn open_today(&mut self) {
+        let Some(vault) = self.vault.clone() else {
+            self.open_view(TabView::Home);
+            return;
+        };
+        let rel = self.today_rel();
+        if !vault.note_exists(&rel) {
+            let today = today_ad();
+            let bs = ad_to_bs(today).map(format_bs_en).unwrap_or_default();
+            let seed = format!(
+                "# {bs} · {:04}-{:02}-{:02}\n\n",
+                today.year, today.month, today.day
+            );
+            if let Err(e) = vault.write_note_atomic(&rel, &seed) {
+                self.status = format!("Could not create today's note: {e}");
+                return;
+            }
+            self.rescan_vault();
+        }
+        self.open_view(TabView::Note(rel));
     }
 
     pub fn load_note(&mut self, rel_path: &str) {

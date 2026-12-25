@@ -35,6 +35,8 @@ struct Intents {
     vault_start_rename: Option<String>,
     vault_delete: Option<String>,
     vault_commit_rename: bool,
+    open_today: bool,
+    new_note_primary: bool,
 }
 
 /// Render vault tree entries recursively (28 px rows, indent per level).
@@ -114,7 +116,7 @@ fn render_vault_entries(
                 Align2::LEFT_CENTER,
                 &name,
                 FontId::proportional(13.5),
-                if is_open { pal.text } else { pal.secondary },
+                if is_open { pal.accent } else { pal.secondary },
             );
             if resp.clicked() {
                 if is_folder {
@@ -224,8 +226,11 @@ impl SutraApp {
                     logo_mark(ui, 26.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("LifeOS").size(14.5).strong().color(pal.text));
+                        let subtitle = vault_name
+                            .clone()
+                            .unwrap_or_else(|| self.workspace_name.clone());
                         ui.label(
-                            RichText::new(&self.workspace_name)
+                            RichText::new(subtitle)
                                 .size(11.5)
                                 .color(pal.secondary),
                         );
@@ -276,55 +281,45 @@ impl SutraApp {
                 ui.add_space(8.0);
 
                 let active = self.active_view();
-                components::section_label(ui, &pal, "General");
-                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
-                    it.go = Some(TabView::Home);
+                // Capacities spine: New, Search, then fixed-order views.
+                if components::primary_button_full(ui, "+  New note").clicked() {
+                    it.new_note_primary = true;
                 }
-                if components::nav_row(ui, &pal, Icon::Search, "Search", active == TabView::Search).clicked() {
+                ui.add_space(6.0);
+                if components::nav_row_hint(
+                    ui,
+                    &pal,
+                    Icon::Search,
+                    "Search",
+                    "Ctrl+K",
+                    active == TabView::Search,
+                )
+                .clicked()
+                {
                     it.go = Some(TabView::Search);
+                }
+                let today_active = matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
+                if components::nav_row(ui, &pal, Icon::Clock, "Today", today_active).clicked() {
+                    it.open_today = true;
                 }
                 if components::nav_row(ui, &pal, Icon::Calendar, "Calendar", active == TabView::Calendar).clicked() {
                     it.go = Some(TabView::Calendar);
                 }
-                ui.add_space(8.0);
-                components::section_label(ui, &pal, "Productivity");
                 if components::nav_row(ui, &pal, Icon::Tasks, "Tasks", active == TabView::Tasks).clicked() {
                     it.go = Some(TabView::Tasks);
                 }
                 if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
                     it.go = Some(TabView::Board);
                 }
-                let sync_label = if !self.sync_conflicts.is_empty() {
-                    format!("Sync · {} to resolve", self.sync_conflicts.len())
-                } else if self.sync_auto_state == crate::autosync::AutoState::Syncing {
-                    "Sync · syncing…".to_string()
-                } else if self.sync_auto_pending > 0 {
-                    format!("Sync · {} waiting", self.sync_auto_pending)
-                } else if self.sync_auto_state == crate::autosync::AutoState::PeerDown {
-                    "Sync · peer offline".to_string()
-                } else {
-                    "Sync".to_string()
-                };
-                if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
-                    open_sync = true;
+                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
+                    it.go = Some(TabView::Home);
                 }
                 ui.add_space(8.0);
 
-                if !favorites.is_empty() {
-                    components::section_label(ui, &pal, "Favorites");
-                    for fid in &favorites {
-                        let is_active = matches!(&active, TabView::Page(p) if p == fid);
-                        if components::nav_row(ui, &pal, Icon::Star, &self.page_title(fid), is_active).clicked() {
-                            it.go = Some(TabView::Page(fid.clone()));
-                        }
-                    }
-                    ui.add_space(8.0);
-                }
-
                 let list_height = if archived_pages.is_empty() {
-                    (ui.available_height() - 30.0).max(80.0)
+                    (ui.available_height() - 62.0).max(80.0)
                 } else {
-                    (ui.available_height() - 92.0).max(80.0)
+                    (ui.available_height() - 124.0).max(80.0)
                 };
                 egui::ScrollArea::vertical()
                     .max_height(list_height)
@@ -371,16 +366,8 @@ impl SutraApp {
                                     .color(pal.muted),
                                 );
                             }
-                            Some(name) => {
-                                ui.label(
-                                    RichText::new(name).size(12.0).color(pal.muted),
-                                );
+                            Some(_name) => {
                                 ui.horizontal_wrapped(|ui| {
-                                    if components::secondary_button(ui, &pal, "New note")
-                                        .clicked()
-                                    {
-                                        it.vault_new_note = Some(String::new());
-                                    }
                                     if components::secondary_button(ui, &pal, "New folder")
                                         .clicked()
                                     {
@@ -422,6 +409,26 @@ impl SutraApp {
                             }
                         }
                         ui.add_space(8.0);
+
+                        if !favorites.is_empty() {
+                            components::section_label(ui, &pal, "Pinned");
+                            for fid in &favorites {
+                                let is_active =
+                                    matches!(&active, TabView::Page(p) if p == fid);
+                                if components::nav_row(
+                                    ui,
+                                    &pal,
+                                    Icon::Star,
+                                    &self.page_title(fid),
+                                    is_active,
+                                )
+                                .clicked()
+                                {
+                                    it.go = Some(TabView::Page(fid.clone()));
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
 
                         components::section_label(ui, &pal, "Private");
                         if components::action_row(ui, &pal, "New page").clicked() {
@@ -516,7 +523,7 @@ impl SutraApp {
                                     Align2::LEFT_CENTER,
                                     &title,
                                     FontId::proportional(13.5),
-                                    if is_open { pal.text } else { pal.secondary },
+                                    if is_open { pal.accent } else { pal.secondary },
                                 );
                                 if self.is_favorite(id) {
                                     let star_rect = Rect::from_min_size(
@@ -631,6 +638,20 @@ impl SutraApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(RichText::new(&self.status).size(11.5).color(pal.muted));
+                    let sync_label = if !self.sync_conflicts.is_empty() {
+                        format!("Sync · {} to resolve", self.sync_conflicts.len())
+                    } else if self.sync_auto_state == crate::autosync::AutoState::Syncing {
+                        "Sync · syncing…".to_string()
+                    } else if self.sync_auto_pending > 0 {
+                        format!("Sync · {} waiting", self.sync_auto_pending)
+                    } else if self.sync_auto_state == crate::autosync::AutoState::PeerDown {
+                        "Sync · peer offline".to_string()
+                    } else {
+                        "Sync".to_string()
+                    };
+                    if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
+                        open_sync = true;
+                    }
                 });
             });
 
@@ -742,6 +763,16 @@ impl SutraApp {
         if let Some(rel) = it.vault_delete {
             self.vault_delete(&rel);
         }
+        if it.open_today {
+            self.open_today();
+        }
+        if it.new_note_primary {
+            if self.vault.is_some() {
+                self.vault_new_note("");
+            } else {
+                self.create_page_and_open("Untitled");
+            }
+        }
         if let Some(view) = it.go {
             self.open_view(view);
         }
@@ -807,11 +838,17 @@ impl SutraApp {
                         self.layout_dirty = true;
                     }
                     ui.separator();
-                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
-                        go = Some(TabView::Home);
+                    if components::icon_button(ui, &pal, Icon::Plus, "New note").clicked() {
+                        create = true;
                     }
                     if components::icon_button(ui, &pal, Icon::Search, "Search").clicked() {
                         go = Some(TabView::Search);
+                    }
+                    if components::icon_button(ui, &pal, Icon::Clock, "Today").clicked() {
+                        self.open_today();
+                    }
+                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
+                        go = Some(TabView::Home);
                     }
                     if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
                         go = Some(TabView::Calendar);
@@ -826,13 +863,14 @@ impl SutraApp {
                         self.sync_open = true;
                         self.refresh_sync_lists();
                     }
-                    if components::icon_button(ui, &pal, Icon::Plus, "New page").clicked() {
-                        create = true;
-                    }
                 });
             });
         if create {
-            self.create_page_and_open("Untitled");
+            if self.vault.is_some() {
+                self.vault_new_note("");
+            } else {
+                self.create_page_and_open("Untitled");
+            }
         }
         if let Some(view) = go {
             self.open_view(view);

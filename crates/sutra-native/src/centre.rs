@@ -186,13 +186,39 @@ impl SutraApp {
         if self.active_view() != TabView::Page(page_id.clone()) {
             return;
         }
+        let mode_key = format!("page:{page_id}");
+        let rendered = self.editor_rendered(&mode_key);
         let mut open_parent: Option<String> = None;
-        components::canvas(ui, 860.0, |ui| {
+        let mut pick_mode: Option<bool> = None;
+        components::canvas(ui, 720.0, |ui| {
             ui.add_space(10.0);
-            // Save state lived on the old tab bar; it sits at the top of
-            // the page now (only shown for the page being edited).
+            // Header row: breadcrumb left, save status + mode pill right.
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                let parent = self
+                    .pages
+                    .iter()
+                    .find(|p| p.id == page_id)
+                    .and_then(|p| p.parent_id.clone());
+                if let Some(par) = parent {
+                    let par_title = self.page_title(&par);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(&par_title).size(12.0).color(pal.secondary),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        open_parent = Some(par);
+                    }
+                    ui.label(RichText::new("/").size(12.0).color(pal.muted));
+                }
+                ui.label(RichText::new("Page").size(12.0).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pick_mode = components::mode_pill(ui, &pal, rendered);
+                    ui.add_space(8.0);
                     if self.dirty {
                         ui.label(
                             RichText::new("Unsaved changes…").size(12.0).color(pal.muted),
@@ -202,53 +228,11 @@ impl SutraApp {
                     }
                 });
             });
-            ui.add_space(4.0);
-            // Breadcrumb when this page lives under another page.
-            let parent = self
-                .pages
-                .iter()
-                .find(|p| p.id == page_id)
-                .and_then(|p| p.parent_id.clone());
-            if let Some(par) = parent {
-                let par_title = self.page_title(&par);
-                let mut go_parent = false;
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(&par_title).size(12.5).color(pal.secondary),
-                            )
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
-                        .clicked()
-                    {
-                        go_parent = true;
-                    }
-                    ui.label(RichText::new("/").size(12.5).color(pal.muted));
-                    ui.label(
-                        RichText::new(&self.title_buf).size(12.5).color(pal.muted),
-                    );
-                });
-                if go_parent {
-                    open_parent = Some(par);
-                }
-                ui.add_space(6.0);
-            }
-            // Page icon tile.
-            egui::Frame::none()
-                .fill(pal.faint)
-                .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::same(10.0))
-                .show(ui, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                    crate::icons::paint(ui.painter(), crate::icons::Icon::Page, rect, pal.secondary);
-                });
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             let title_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.title_buf)
-                    .font(egui::TextStyle::Heading)
+                    .font(egui::FontId::new(28.0, egui::FontFamily::Name("Inter-Bold".into())))
+                    .text_color(pal.text)
                     .frame(false)
                     .hint_text("Untitled")
                     .desired_width(f32::INFINITY),
@@ -257,24 +241,32 @@ impl SutraApp {
                 self.dirty = true;
                 self.last_edit = Some(Instant::now());
             }
-            if self.dirty {
-                ui.label(RichText::new("Unsaved changes…").size(11.5).color(pal.muted));
-            }
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let body_resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.body_buf)
-                        .frame(false)
-                        .hint_text("Start writing…")
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(28),
-                );
-                if body_resp.changed() {
-                    self.dirty = true;
-                    self.last_edit = Some(Instant::now());
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("editor_scroll")
+                .show(ui, |ui| {
+                    if rendered {
+                        let text = self.body_buf.clone();
+                        crate::markdown::render(ui, &pal, &text);
+                    } else {
+                        let body_resp = ui.add(
+                            egui::TextEdit::multiline(&mut self.body_buf)
+                                .font(egui::FontId::proportional(15.0))
+                                .frame(false)
+                                .hint_text("Start writing…")
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(28),
+                        );
+                        if body_resp.changed() {
+                            self.dirty = true;
+                            self.last_edit = Some(Instant::now());
+                        }
+                    }
+                });
         });
+        if let Some(r) = pick_mode {
+            self.set_editor_rendered(&mode_key, r);
+        }
         if let Some(par) = open_parent {
             self.open_view(TabView::Page(par));
         }
@@ -291,14 +283,19 @@ impl SutraApp {
         }
         let file_name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
         let stem = file_name.trim_end_matches(".md").to_string();
+        let mode_key = format!("note:{rel}");
+        let rendered = self.editor_rendered(&mode_key);
         let mut reload = false;
-        components::canvas(ui, 860.0, |ui| {
+        let mut pick_mode: Option<bool> = None;
+        components::canvas(ui, 720.0, |ui| {
             ui.add_space(10.0);
+            // Header row: path breadcrumb left; save status, conflict
+            // Reload and the Source/Rendered pill top-right.
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&rel).size(12.0).color(pal.muted),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                ui.label(RichText::new(&rel).size(12.0).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pick_mode = components::mode_pill(ui, &pal, rendered);
+                    ui.add_space(8.0);
                     if self.note_conflict {
                         if components::secondary_button(ui, &pal, "Reload").clicked() {
                             reload = true;
@@ -317,38 +314,39 @@ impl SutraApp {
                     }
                 });
             });
-            ui.add_space(4.0);
-            egui::Frame::none()
-                .fill(pal.faint)
-                .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::same(10.0))
-                .show(ui, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                    crate::icons::paint(ui.painter(), crate::icons::Icon::Page, rect, pal.secondary);
-                });
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(&stem)
-                    .size(crate::theme::T_HEADING)
-                    .strong()
+                    .size(28.0)
+                    .family(egui::FontFamily::Name("Inter-Bold".into()))
                     .color(pal.text),
             );
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let body_resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.body_buf)
-                        .frame(false)
-                        .hint_text("Start writing…")
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(28),
-                );
-                if body_resp.changed() {
-                    self.dirty = true;
-                    self.last_edit = Some(Instant::now());
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("editor_scroll")
+                .show(ui, |ui| {
+                    if rendered {
+                        let text = self.body_buf.clone();
+                        crate::markdown::render(ui, &pal, &text);
+                    } else {
+                        let body_resp = ui.add(
+                            egui::TextEdit::multiline(&mut self.body_buf)
+                                .font(egui::FontId::proportional(15.0))
+                                .frame(false)
+                                .hint_text("Start writing…")
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(28),
+                        );
+                        if body_resp.changed() {
+                            self.dirty = true;
+                            self.last_edit = Some(Instant::now());
+                        }
+                    }
+                });
         });
+        if let Some(r) = pick_mode {
+            self.set_editor_rendered(&mode_key, r);
+        }
         if reload {
             self.load_note(&rel);
         }

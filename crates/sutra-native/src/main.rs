@@ -16,6 +16,7 @@ mod centre;
 mod components;
 mod icons;
 mod left;
+mod markdown;
 mod pomodoro;
 mod right;
 mod schedule;
@@ -34,11 +35,16 @@ impl eframe::App for SutraApp {
             theme::paint_glass_backdrop(ctx);
         }
 
-        // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right sidebar.
-        let (toggle_left, toggle_right) = ctx.input(|i| {
+        // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right
+        // sidebar, Ctrl+E editor Source/Rendered toggle.
+        let (toggle_left, toggle_right, toggle_mode) = ctx.input(|i| {
             let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
-            (b && !i.modifiers.shift, b && i.modifiers.shift)
+            let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
+            (b && !i.modifiers.shift, b && i.modifiers.shift, e)
         });
+        if toggle_mode {
+            self.toggle_editor_mode();
+        }
         if toggle_left {
             self.left_open = !self.left_open;
             self.layout_dirty = true;
@@ -99,6 +105,16 @@ fn setup_fonts(ctx: &egui::Context) {
     fonts.font_data.insert(
         "Inter".to_string(),
         egui::FontData::from_static(include_bytes!("../assets/Inter.ttf")),
+    );
+    fonts.font_data.insert(
+        "Inter-Bold".to_string(),
+        egui::FontData::from_static(include_bytes!("../assets/Inter-Bold.ttf")),
+    );
+    // egui's RichText::strong only changes colour, never weight — real
+    // bold (Markdown headings, **bold**) uses this family explicitly.
+    fonts.families.insert(
+        egui::FontFamily::Name("Inter-Bold".into()),
+        vec!["Inter-Bold".to_string(), "Inter".to_string(), "noto_devanagari".to_string()],
     );
     fonts.font_data.insert(
         "noto_devanagari".to_string(),

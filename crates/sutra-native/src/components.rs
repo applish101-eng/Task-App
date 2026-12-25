@@ -24,11 +24,9 @@ pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
 
 fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
     if active {
-        // The current place reads by contrast, not by a block of
-        // accent: elevated fill, one hairline, ink text, accent icon.
-        ui.painter().rect_filled(rect, R_SM, pal.elevated);
-        ui.painter()
-            .rect_stroke(rect, R_SM, Stroke::new(1.0, pal.border));
+        // Selected tint + accent icon/text (Polaris selection), never
+        // a filled block of blue.
+        ui.painter().rect_filled(rect, R_SM, pal.accent_bg);
     } else if hovered {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
     }
@@ -42,7 +40,7 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
     let p = ui.painter();
     let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
     icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
-    let text_color = if active { pal.text } else { pal.secondary };
+    let text_color = if active { pal.accent } else { pal.secondary };
     p.text(
         rect.min + egui::vec2(29.0, 14.0),
         Align2::LEFT_CENTER,
@@ -322,4 +320,111 @@ pub fn canvas(ui: &mut Ui, max_w: f32, body: impl FnOnce(&mut Ui)) {
     } else {
         body(ui);
     }
+}
+
+/// Nav row with a quiet right-aligned hint (e.g. a keyboard shortcut).
+pub fn nav_row_hint(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    hint: &str,
+    active: bool,
+) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+    paint_row_bg(ui, rect, pal, active, resp.hovered());
+    let p = ui.painter();
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
+    icons::paint(p, icon, icon_rect, if active { pal.accent } else { pal.secondary });
+    p.text(
+        rect.min + egui::vec2(29.0, 14.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(T_BODY),
+        if active { pal.accent } else { pal.secondary },
+    );
+    p.text(
+        rect.right_center() - egui::vec2(8.0, 0.0),
+        Align2::RIGHT_CENTER,
+        hint,
+        FontId::proportional(11.5),
+        pal.muted,
+    );
+    resp
+}
+
+/// Full-width primary button (the sidebar "+ New" action).
+pub fn primary_button_full(ui: &mut Ui, label: &str) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() {
+        ACCENT_PRESS
+    } else if resp.hovered() {
+        ACCENT_STRONG
+    } else {
+        ACCENT
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, R_SM, fill);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+    resp
+}
+
+/// Editor mode pill: [</> Source | Rendered]. Returns Some(rendered)
+/// when the user picks a side. Sits top-right of the editor header.
+pub fn mode_pill(ui: &mut Ui, pal: &Palette, rendered: bool) -> Option<bool> {
+    let labels = ["</> Source", "Rendered"];
+    let font = FontId::proportional(12.0);
+    let widths: Vec<f32> = labels
+        .iter()
+        .map(|l| {
+            ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), pal.text))
+                .size()
+                .x
+                + 20.0
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total, 28.0), Sense::click());
+    ui.painter().rect_filled(rect, R_SM, pal.faint);
+    ui.painter()
+        .rect_stroke(rect, R_SM, Stroke::new(1.0, pal.border));
+    let selected = if rendered { 1 } else { 0 };
+    let mut x = rect.left();
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            egui::pos2(x + 2.0, rect.top() + 2.0),
+            egui::vec2(widths[i] - 4.0, rect.height() - 4.0),
+        );
+        if i == selected {
+            ui.painter().rect_filled(seg, 6.0, pal.elevated);
+            ui.painter()
+                .rect_stroke(seg, 6.0, Stroke::new(1.0, pal.border));
+        }
+        ui.painter().text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            label,
+            font.clone(),
+            if i == selected { pal.text } else { pal.muted },
+        );
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if seg.expand(2.0).contains(pos) {
+                    clicked = Some(i == 1);
+                }
+            }
+        }
+        x += widths[i];
+    }
+    resp.on_hover_text("Ctrl+E toggles Source / Rendered");
+    clicked
 }

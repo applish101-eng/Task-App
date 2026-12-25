@@ -20,15 +20,14 @@
 
 use eframe::egui::{self, Color32, Rounding, FontFamily, FontId, Stroke, TextStyle};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x41, 0x69, 0xE1);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0x2F, 0x55, 0xC4);
-pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0x27, 0x47, 0xA8);
+pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x50, 0xC8);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0x23, 0x41, 0x9F);
+pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0x1C, 0x35, 0x84);
 pub const DANGER: Color32 = Color32::from_rgb(0xCB, 0x44, 0x44);
 
-/// Radius family ("soft" in the taste system, tuned for app density):
-/// controls 8, cards and panels 12, windows and frames 16.
-pub const R_SM: f32 = 6.0;
-pub const R_MD: f32 = 8.0;
+/// Radius family (Polaris): controls 8, cards and panels 12.
+pub const R_SM: f32 = 8.0;
+pub const R_MD: f32 = 12.0;
 pub const R_LG: f32 = 12.0;
 
 /// Spacing scale — every margin, gap and padding comes from here.
@@ -110,7 +109,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             muted: Color32::from_rgb(0x8B, 0x8E, 0x98),
             border: Color32::from_rgb(0x33, 0x34, 0x3C),
             accent: Color32::from_rgb(0x7E, 0x9B, 0xFF),
-            accent_bg: Color32::from_rgb(0x26, 0x33, 0x57),
+            accent_bg: Color32::from_rgb(0x27, 0x33, 0x5C),
             hover: Color32::from_rgb(0x2C, 0x2D, 0x35),
             faint: Color32::from_rgb(0x21, 0x22, 0x28),
             aqua: rgba(0x3E, 0xAA, 0xA0, 22),
@@ -130,12 +129,12 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             workspace: rgba(0xFF, 0xFF, 0xFF, 52),
             surface: rgba(0xFF, 0xFF, 0xFF, 150),
             elevated: rgba(0xFF, 0xFF, 0xFF, 226),
-            text: Color32::from_rgb(0x1E, 0x21, 0x28),
-            secondary: Color32::from_rgb(0x52, 0x57, 0x63),
-            muted: Color32::from_rgb(0x7C, 0x81, 0x8D),
+            text: Color32::from_rgb(0x23, 0x26, 0x2B),
+            secondary: Color32::from_rgb(0x5F, 0x66, 0x72),
+            muted: Color32::from_rgb(0x8A, 0x91, 0x9C),
             border: rgba(0x8C, 0x9B, 0xBE, 105),
             accent: ACCENT,
-            accent_bg: rgba(0xEA, 0xF0, 0xFF, 190),
+            accent_bg: rgba(0xE9, 0xEE, 0xFC, 200),
             hover: rgba(0xFF, 0xFF, 0xFF, 110),
             faint: rgba(0xF4, 0xF4, 0xF6, 140),
             aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
@@ -148,22 +147,21 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             dark: false,
         },
         Appearance::Light => Palette {
-            // Neutral grounds, one warm near-black ink, hairlines at
-            // roughly 12% of the ink. Colour is the work's, not the
-            // chrome's.
-            bg: Color32::from_rgb(0xF7, 0xF7, 0xF8),
-            sidebar: Color32::from_rgb(0xF0, 0xF0, 0xF2),
-            workspace: Color32::from_rgb(0xFC, 0xFC, 0xFD),
+            // Polaris tokens: grey canvas, white surfaces, hairlines,
+            // royal blue rationed to primary/links/focus/selection.
+            bg: Color32::from_rgb(0xF1, 0xF2, 0xF4),
+            sidebar: Color32::from_rgb(0xF1, 0xF2, 0xF4),
+            workspace: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            text: Color32::from_rgb(0x1E, 0x21, 0x28),
-            secondary: Color32::from_rgb(0x55, 0x5A, 0x66),
-            muted: Color32::from_rgb(0x84, 0x89, 0x94),
-            border: Color32::from_rgb(0xE3, 0xE4, 0xE8),
+            text: Color32::from_rgb(0x23, 0x26, 0x2B),
+            secondary: Color32::from_rgb(0x5F, 0x66, 0x72),
+            muted: Color32::from_rgb(0x8A, 0x91, 0x9C),
+            border: Color32::from_rgb(0xE2, 0xE5, 0xEA),
             accent: ACCENT,
-            accent_bg: Color32::from_rgb(0xEA, 0xF0, 0xFF),
-            hover: Color32::from_rgb(0xEB, 0xEB, 0xEE),
-            faint: Color32::from_rgb(0xF3, 0xF3, 0xF5),
+            accent_bg: Color32::from_rgb(0xE9, 0xEE, 0xFC),
+            hover: Color32::from_rgb(0xE9, 0xEB, 0xEF),
+            faint: Color32::from_rgb(0xF7, 0xF8, 0xFA),
             aqua: Color32::from_rgb(0xE0, 0xF2, 0xF0),
             mint: Color32::from_rgb(0xE4, 0xF5, 0xEE),
             peach: Color32::from_rgb(0xFF, 0xF0, 0xE6),
@@ -227,7 +225,7 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.16, rect.top() + rect.height() * 0.12),
         rect.width() * 0.30,
-        rgba(0x41, 0x69, 0xE1, 110),
+        rgba(0x2B, 0x50, 0xC8, 110),
     );
     painter.circle_filled(
         egui::pos2(rect.left() + rect.width() * 0.10, rect.bottom() - rect.height() * 0.10),
