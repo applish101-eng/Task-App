@@ -8,6 +8,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod background;
 mod autosync;
 mod board;
 mod calendar;
@@ -51,8 +52,11 @@ impl eframe::App for SutraApp {
             ctx.set_fonts(fonts::build_definitions(&self.font_choices));
             self.fonts_dirty = false;
         }
-        theme::apply(ctx, self.appearance);
-        if self.appearance == theme::Appearance::Glass {
+        self.bg.poll(ctx);
+        theme::apply(ctx, self.appearance, self.pal(), self.bg.active());
+        if self.bg.active() {
+            self.bg.paint(ctx);
+        } else if self.appearance == theme::Appearance::Glass {
             theme::paint_glass_backdrop(ctx);
         }
 

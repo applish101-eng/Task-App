@@ -26,3 +26,7 @@ pulldown-cmark = { version = "0.12", default-features = false }
 
 # System font enumeration for Settings font pickers.
 fontdb = "0.21"
+
+# Custom background: decode PNG/JPEG only (already in Cargo.lock
+# transitively via eframe; jpeg adds zune-jpeg).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

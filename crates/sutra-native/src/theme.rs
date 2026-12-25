@@ -231,6 +231,13 @@ pub fn appearance_of(ctx: &egui::Context) -> Appearance {
     })
 }
 
+/// The palette most recently applied (custom-background aware).
+/// Nested widgets use this so they match the panels exactly.
+pub fn palette_of(ctx: &egui::Context) -> Palette {
+    ctx.data(|d| d.get_temp::<Palette>(egui::Id::new("sutra_palette")))
+        .unwrap_or_else(|| palette_for(appearance_of(ctx)))
+}
+
 /// Paint the Glass backdrop: a soft warm vertical gradient with a few
 /// large translucent warm fields. Drawn on the background layer, so
 /// the translucent panels above it read as frosted glass. A handful of
@@ -283,17 +290,24 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
 
 const R: Rounding = Rounding::same(R_SM);
 
-pub fn apply(ctx: &egui::Context, appearance: Appearance) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("sutra_appearance"), appearance));
-    let p = palette_for(appearance);
-    let dark = appearance.is_dark();
+/// `custom_bg`: a custom background paints behind the panels, so
+/// panel/scroll fills go transparent and it shows through. Cards,
+/// popovers and inputs keep opaque surface/elevated/well fills.
+pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::new("sutra_appearance"), appearance);
+        d.insert_temp(egui::Id::new("sutra_palette"), p);
+    });
+    let dark = p.dark;
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.panel_fill = if p.glass { Color32::TRANSPARENT } else { p.bg };
+    v.panel_fill = if p.glass || custom_bg { Color32::TRANSPARENT } else { p.bg };
     v.window_fill = p.elevated;
     // egui's ScrollArea paints extreme_bg_color behind its content: in
     // glass mode that must stay translucent or every scroll region
-    // turns opaque white.
-    v.extreme_bg_color = if p.glass {
+    // turns opaque white; over a custom background it is clear.
+    v.extreme_bg_color = if custom_bg {
+        Color32::TRANSPARENT
+    } else if p.glass {
         rgba(0xFA, 0xF9, 0xF5, 110)
     } else {
         p.surface

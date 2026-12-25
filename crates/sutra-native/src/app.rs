@@ -223,6 +223,9 @@ pub struct SutraApp {
     /// Rebuild egui font definitions next frame (startup + change).
     pub fonts_dirty: bool,
     pub settings_open: bool,
+    /// QA: SUTRA_OPEN_SETTINGS=background scrolls Settings to the
+    /// Background section on first open.
+    pub settings_scroll_bg: bool,
     /// Vault switcher popup (bottom of sidebar) open state.
     pub vault_menu_open: bool,
     /// Recent vault roots, most recent first (persisted, max 6).
@@ -246,6 +249,9 @@ pub struct SutraApp {
     pub appearance: Appearance,
     /// Appearance follows the OS theme (Settings → System).
     pub follow_system: bool,
+    /// Custom background (Settings → Appearance → Background),
+    /// persisted per device in ui.layout, never synced.
+    pub bg: crate::background::BgState,
     pub layout_dirty: bool,
 
     // Right panel
@@ -430,6 +436,8 @@ impl SutraApp {
             font_choices: crate::fonts::FontChoices::default(),
             fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
+            settings_scroll_bg: std::env::var("SUTRA_OPEN_SETTINGS")
+                .is_ok_and(|v| v == "background"),
             vault_menu_open: false,
             recent_vaults: Vec::new(),
             open_page_id: None,
@@ -456,6 +464,34 @@ impl SutraApp {
                 },
             },
             follow_system: true,
+            // QA hooks: SUTRA_BG_IMAGE=<path> / SUTRA_BG_COLOR=#hex
+            // force a custom background; SUTRA_BG_BLUR / _DIM set
+            // the sliders. They win over the saved value.
+            bg: {
+                let mut bg = crate::background::BgState::default();
+                if let Ok(c) = std::env::var("SUTRA_BG_COLOR") {
+                    if let Some(rgb) = crate::background::parse_hex(&c) {
+                        bg.kind = crate::background::BgKind::Solid;
+                        bg.solid = rgb;
+                        bg.hex_buf = crate::background::format_hex(rgb);
+                    }
+                }
+                if let Ok(p) = std::env::var("SUTRA_BG_IMAGE") {
+                    bg.kind = crate::background::BgKind::Image;
+                    bg.qa_image = Some(PathBuf::from(p));
+                }
+                if let Ok(v) = std::env::var("SUTRA_BG_BLUR") {
+                    if let Ok(v) = v.parse::<f32>() {
+                        bg.blur = v.clamp(0.0, 40.0);
+                    }
+                }
+                if let Ok(v) = std::env::var("SUTRA_BG_DIM") {
+                    if let Ok(v) = v.parse::<f32>() {
+                        bg.dim = v.clamp(0.0, 90.0);
+                    }
+                }
+                bg
+            },
             layout_dirty: false,
             cal_mode: 0,
             cal_anchor: today,
@@ -934,6 +970,50 @@ impl SutraApp {
                         self.cal_display = (m as u8).min(2);
                     }
                 }
+                // Custom background (per device, not synced). QA
+                // hooks SUTRA_BG_* win over the saved value.
+                if std::env::var("SUTRA_BG_IMAGE").is_err()
+                    && std::env::var("SUTRA_BG_COLOR").is_err()
+                {
+                    let b = &v["background"];
+                    if let Some(kind) =
+                        b["kind"].as_str().and_then(crate::background::BgKind::from_name)
+                    {
+                        self.bg.kind = kind;
+                    }
+                    if let Some(rgb) =
+                        b["color"].as_str().and_then(crate::background::parse_hex)
+                    {
+                        self.bg.solid = rgb;
+                        self.bg.hex_buf = crate::background::format_hex(rgb);
+                    }
+                    if let Some(f) = b["image"].as_str() {
+                        if !f.is_empty() {
+                            self.bg.image_file = Some(f.to_string());
+                        }
+                    }
+                    if std::env::var("SUTRA_BG_BLUR").is_err() {
+                        if let Some(x) = b["blur"].as_f64() {
+                            self.bg.blur = (x as f32).clamp(0.0, 40.0);
+                        }
+                    }
+                    if std::env::var("SUTRA_BG_DIM").is_err() {
+                        if let Some(x) = b["dim"].as_f64() {
+                            self.bg.dim = (x as f32).clamp(0.0, 90.0);
+                        }
+                    }
+                    if self.bg.kind == crate::background::BgKind::Image {
+                        match self.bg.image_path() {
+                            Some(p) if p.exists() => self.bg.schedule_reprocess(),
+                            _ => {
+                                self.bg.message = Some(
+                                    "The background image is missing. Showing the theme background instead."
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
                 // Right-side panel stack + detached floating panels.
                 if let Some(arr) = v["panels"]["stack"].as_array() {
                     let mut stack: Vec<SidePanelKind> = Vec::new();
@@ -1046,6 +1126,13 @@ impl SutraApp {
                 "code": self.font_choices.code,
             },
             "cal_display": self.cal_display,
+            "background": {
+                "kind": self.bg.kind.name(),
+                "color": crate::background::format_hex(self.bg.solid),
+                "image": self.bg.image_file.clone().unwrap_or_default(),
+                "blur": self.bg.blur,
+                "dim": self.bg.dim,
+            },
             "panels": {
                 "stack": self.panel_stack.iter().map(|k| k.id()).collect::<Vec<_>>(),
                 "detached": self.panel_detached.iter().map(|(k, pos)| {
@@ -1166,9 +1253,10 @@ impl SutraApp {
         }
     }
 
-    /// The current palette for the selected appearance.
+    /// The current palette: appearance palette, or the measured
+    /// custom-background palette when one is painting.
     pub fn pal(&self) -> Palette {
-        theme::palette_for(self.appearance)
+        self.bg.palette(self.appearance)
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance) {
@@ -2216,6 +2304,7 @@ fn settings_slider(
     min: f32,
     max: f32,
     step: f32,
+    unit: &str,
 ) -> Option<f32> {
     ui.horizontal(|ui| {
         ui.label(
@@ -2225,7 +2314,7 @@ fn settings_slider(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                RichText::new(format!("{} px", value.round() as i32))
+                RichText::new(format!("{} {}", value.round() as i32, unit))
                     .size(tokens::TYPE_CAPTION.size)
                     .color(pal.secondary),
             );
@@ -2331,8 +2420,14 @@ impl SutraApp {
                     );
                 });
                 ui.add_space(tokens::S4);
-                egui::ScrollArea::vertical()
-                    .max_height(scroll_h)
+                let scroll = egui::ScrollArea::vertical().max_height(scroll_h);
+                let scroll = if self.settings_scroll_bg {
+                    self.settings_scroll_bg = false;
+                    scroll.vertical_scroll_offset(520.0)
+                } else {
+                    scroll
+                };
+                scroll
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         // 16px between content and scrollbar (§3):
@@ -2367,7 +2462,7 @@ impl SutraApp {
         // ---- Editor ----
         settings_heading(ui, pal, "Editor", true);
         if let Some(w) = settings_slider(
-            ui, pal, "Editor width", self.editor_width, 560.0, 1000.0, 10.0,
+            ui, pal, "Editor width", self.editor_width, 560.0, 1000.0, 10.0, "px",
         ) {
             self.editor_width = w;
             self.layout_dirty = true;
@@ -2375,7 +2470,7 @@ impl SutraApp {
         settings_helper(ui, pal, "Max width of the note column.");
         ui.add_space(tokens::S4);
         if let Some(m) = settings_slider(
-            ui, pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0,
+            ui, pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0, "px",
         ) {
             self.centre_margin = m;
             self.layout_dirty = true;
@@ -2462,6 +2557,179 @@ impl SutraApp {
                 1 => self.set_appearance(Appearance::Dark),
                 2 => self.set_appearance(Appearance::Light),
                 _ => self.set_appearance(Appearance::Glass),
+            }
+        }
+
+
+        // ---- Background (Phase 2): theme / solid / image ----
+        ui.add_space(tokens::S4);
+        ui.label(
+            RichText::new("Background")
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        ui.add_space(tokens::S2);
+        if let Some(idx) = components::segmented(
+            ui,
+            pal,
+            &["Theme default", "Solid colour", "Image"],
+            self.bg.kind.index(),
+        ) {
+            let kind = crate::background::BgKind::from_index(idx);
+            if kind != self.bg.kind {
+                self.bg.kind = kind;
+                if kind == crate::background::BgKind::Image {
+                    self.bg.schedule_reprocess();
+                }
+                self.layout_dirty = true;
+            }
+        }
+        match self.bg.kind {
+            crate::background::BgKind::Theme => {
+                settings_helper(ui, pal, "The appearance colour, as before.");
+            }
+            crate::background::BgKind::Solid => {
+                ui.add_space(tokens::S3);
+                ui.horizontal(|ui| {
+                    for (name, rgb) in crate::background::PRESETS {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(tokens::CONTROL_COMPACT_H, tokens::CONTROL_COMPACT_H),
+                            Sense::click(),
+                        );
+                        ui.painter().rect_filled(
+                            rect,
+                            tokens::RADIUS_CONTROL,
+                            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                        );
+                        let selected = self.bg.solid == rgb;
+                        ui.painter().rect_stroke(
+                            rect,
+                            tokens::RADIUS_CONTROL,
+                            Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 },
+                                if selected { pal.accent } else { pal.border }),
+                        );
+                        if resp.on_hover_text(name).clicked() {
+                            self.bg.solid = rgb;
+                            self.bg.hex_buf = crate::background::format_hex(rgb);
+                            self.bg.hex_error = false;
+                            self.layout_dirty = true;
+                        }
+                        ui.add_space(tokens::S1);
+                    }
+                });
+                ui.add_space(tokens::S3);
+                ui.horizontal(|ui| {
+                    let mut rgb = self.bg.solid;
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        self.bg.solid = rgb;
+                        self.bg.hex_buf = crate::background::format_hex(rgb);
+                        self.bg.hex_error = false;
+                        self.layout_dirty = true;
+                    }
+                    ui.add_space(tokens::S2);
+                    let resp = ui.add_sized(
+                        egui::vec2(104.0, tokens::CONTROL_COMPACT_H),
+                        egui::TextEdit::singleline(&mut self.bg.hex_buf)
+                            .font(egui::FontId::monospace(tokens::TYPE_UI.size)),
+                    );
+                    if resp.changed() {
+                        match crate::background::parse_hex(&self.bg.hex_buf) {
+                            Some(rgb) => {
+                                self.bg.solid = rgb;
+                                self.bg.hex_error = false;
+                                self.layout_dirty = true;
+                            }
+                            None => self.bg.hex_error = true,
+                        }
+                    }
+                    ui.label(
+                        RichText::new("Hex")
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    );
+                });
+                if self.bg.hex_error {
+                    settings_helper(ui, pal, "Use six hex digits, like #d97757.");
+                }
+            }
+            crate::background::BgKind::Image => {
+                ui.add_space(tokens::S3);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, pal, "Choose image").clicked() {
+                        if let Some(src) = rfd::FileDialog::new()
+                            .add_filter("Image", &["png", "jpg", "jpeg"])
+                            .pick_file()
+                        {
+                            match crate::background::BgState::import_image(&src) {
+                                Ok(name) => {
+                                    self.bg.image_file = Some(name);
+                                    self.bg.qa_image = None;
+                                    self.bg.message = None;
+                                    self.bg.schedule_reprocess();
+                                    self.layout_dirty = true;
+                                }
+                                Err(e) => self.bg.message = Some(e),
+                            }
+                        }
+                    }
+                    ui.add_space(tokens::S2);
+                    let label = match (&self.bg.qa_image, &self.bg.image_file) {
+                        (Some(p), _) => p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        (None, Some(f)) => f.clone(),
+                        _ => "No image chosen yet".to_string(),
+                    };
+                    ui.label(
+                        RichText::new(label)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    );
+                });
+                settings_helper(
+                    ui,
+                    pal,
+                    "PNG or JPEG. Copied into the LifeOS data folder, so it survives the original moving. Cover fit, centred, never stretched.",
+                );
+                ui.add_space(tokens::S3);
+                if let Some(b) = settings_slider(
+                    ui, pal, "Blur", self.bg.blur, 0.0, 40.0, 1.0, "px",
+                ) {
+                    self.bg.blur = b;
+                    self.bg.schedule_reprocess();
+                    self.layout_dirty = true;
+                }
+            }
+        }
+        if self.bg.kind != crate::background::BgKind::Theme {
+            ui.add_space(tokens::S3);
+            if let Some(d) = settings_slider(
+                ui, pal, "Dim", self.bg.dim, 0.0, 90.0, 1.0, "%",
+            ) {
+                self.bg.dim = d;
+                self.layout_dirty = true;
+            }
+            settings_helper(ui, pal, "Darkens (or lightens) the background so text stays readable.");
+            if let Some(read) = self.bg.readability() {
+                if read.raised {
+                    settings_helper(
+                        ui,
+                        pal,
+                        &format!(
+                            "Dim raised to {}% so body text stays at 4.5:1 contrast.",
+                            (read.effective_dim * 100.0).round() as i32
+                        ),
+                    );
+                }
+            }
+            if let Some(msg) = self.bg.message.clone() {
+                settings_helper(ui, pal, &msg);
+            }
+            ui.add_space(tokens::S3);
+            if components::secondary_button(ui, pal, "Reset to theme default").clicked() {
+                self.bg.reset();
+                self.layout_dirty = true;
             }
         }
 
