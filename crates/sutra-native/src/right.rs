@@ -153,10 +153,10 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
-                new_w = Some(ui.max_rect().width() + 24.0);
+                new_w = Some(ui.max_rect().width() + 2.0 * tokens::S3);
                 ui.add_space(4.0);
                 // Icon row: panel toggles, separator, centre openers.
                 ui.horizontal(|ui| {
@@ -361,7 +361,7 @@ impl SutraApp {
                             spread: 0.0,
                             color: egui::Color32::from_black_alpha(90),
                         })
-                        .inner_margin(egui::Margin::same(12.0)),
+                        .inner_margin(egui::Margin::same(tokens::S3)),
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width().max(232.0));
@@ -419,15 +419,15 @@ impl SutraApp {
         // the drop zone; restore the app visuals for panel content
         // (checkboxes, inputs) inside the card.
         *ui.style_mut() = (*ui.ctx().style()).clone();
-        let frame = if detached {
-            // The floating window paints a subtle surface fill
-            // (it floats over content and needs separation).
-            egui::Frame::none()
-        } else {
-            // No background, no border: stacked panel content sits
-            // directly on the dark canvas, separated by spacing.
-            egui::Frame::none().inner_margin(egui::Margin::symmetric(4.0, 4.0))
-        };
+        // One content inset for every panel, stacked or detached:
+        // outer frame S3 + card S1 on both sides, so Calendar,
+        // To Do, Today and Timer share identical left/right
+        // content edges and nothing clusters left (round 13).
+        // No background, no border in the stack; the detached
+        // window paints its own surface fill.
+        let _ = detached;
+        let frame =
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(tokens::S1, tokens::S1));
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -616,7 +616,7 @@ impl SutraApp {
                     );
                 }
                 ui.add_space(8.0);
-                if components::secondary_button(ui, pal, "Open today's note").clicked() {
+                if components::secondary_button_wide(ui, pal, "Open today's note").clicked() {
                     it.go_today_note = true;
                 }
             }
@@ -678,7 +678,7 @@ impl SutraApp {
                 if self.quick_add_open {
                     ui.add_space(4.0);
                     let resp = ui.add_sized(
-                        [ui.available_width(), 30.0],
+                        [ui.available_width(), tokens::CONTROL_H],
                         egui::TextEdit::singleline(&mut self.quick_task)
                             .hint_text("Task for this date — Enter to add"),
                     );

@@ -488,7 +488,12 @@ pub fn compact(
             .unwrap_or(0) as usize;
         (d, wd)
     };
-    let cell_w = ((ui.available_width() - 6.0 * tokens::S1) / 7.0).clamp(24.0, 36.0);
+    // Seven equal columns spanning the FULL panel content width
+    // (round 13): no max clamp — a clamp stranded dead space on
+    // the right whenever the panel was wider than ~290px. Cells
+    // only shrink below the 28px hit minimum in a very narrow
+    // detached panel, where equal columns still beat a gap.
+    let cell_w = (ui.available_width() - 6.0 * tokens::S1) / 7.0;
     let cell_h = if full_mode { 36.0 } else { tokens::S6 };
     let cell = egui::vec2(cell_w, cell_h);
     ui.horizontal(|ui| {

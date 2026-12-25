@@ -163,6 +163,33 @@ pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     )
 }
 
+/// Secondary button stretched to the full available width, so
+/// panel actions share the panel content edges (round 13).
+pub fn secondary_button_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tokens::CONTROL_H),
+        Sense::click(),
+    );
+    let fill = if resp.is_pointer_button_down_on() {
+        pal.faint
+    } else if resp.hovered() {
+        pal.hover
+    } else {
+        pal.surface
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+    p.rect_stroke(rect, tokens::RADIUS_CONTROL, Stroke::new(1.0, pal.border));
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        tokens::TYPE_UI.font_id(),
+        pal.text,
+    );
+    resp
+}
+
 /// Task row: 32px (skill §4 row), hover fill with 8px inner
 /// padding, 16px checkbox visual in a 28px hit area centred on
 /// the title's first line, meta right-aligned. With a `DueState`
