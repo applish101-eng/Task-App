@@ -51,7 +51,7 @@ pub enum TabView {
     Tasks,
     Board,
     Calendar,
-    Search,
+    // Search is an overlay palette (Ctrl+K), never a tab.
 }
 
 pub struct SutraApp {
@@ -91,8 +91,12 @@ pub struct SutraApp {
     /// Editor column max width in px (Settings slider, persisted).
     pub editor_width: f32,
     pub settings_open: bool,
-    /// Vault "+" menu (top of sidebar) open state.
+    /// Vault switcher popup (bottom of sidebar) open state.
     pub vault_menu_open: bool,
+    /// Recent vault roots, most recent first (persisted, max 6).
+    pub recent_vaults: Vec<String>,
+    /// Shortcuts help popup open state.
+    pub help_open: bool,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -134,6 +138,11 @@ pub struct SutraApp {
     pub search_query: String,
     pub search_results: Vec<(String, String, String)>,
     pub search_vault_results: Vec<(String, String)>,
+    /// Ctrl+K overlay palette state.
+    pub search_open: bool,
+    pub search_focus: bool,
+    pub search_selected: usize,
+    pub search_ran_for: String,
 
     // Kanban board (cards are placements of tasks — see sutra-db boards)
     pub board_id: Option<String>,
@@ -219,6 +228,7 @@ const ARCHIVED_KEY: &str = "ui.archived";
 const COLLAPSED_KEY: &str = "ui.tree_collapsed";
 const TABS_KEY: &str = "ui.tabs";
 const VAULT_PATH_KEY: &str = "vault.path";
+const RECENT_VAULTS_KEY: &str = "vault.recents";
 
 fn tab_to_string(t: &TabView) -> String {
     match t {
@@ -226,7 +236,6 @@ fn tab_to_string(t: &TabView) -> String {
         TabView::Tasks => "tasks".into(),
         TabView::Board => "board".into(),
         TabView::Calendar => "calendar".into(),
-        TabView::Search => "search".into(),
         TabView::Page(id) => format!("page:{id}"),
         TabView::Note(rel) => format!("note:{rel}"),
     }
@@ -238,7 +247,7 @@ fn tab_from_str(s: &str) -> Option<TabView> {
         "tasks" => Some(TabView::Tasks),
         "board" => Some(TabView::Board),
         "calendar" => Some(TabView::Calendar),
-        "search" => Some(TabView::Search),
+        // "search" tabs from older builds are dropped: overlay now.
         _ => s
             .strip_prefix("note:")
             .map(|rel| TabView::Note(rel.to_string()))
@@ -287,6 +296,8 @@ impl SutraApp {
             editor_width: 720.0,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             vault_menu_open: false,
+            recent_vaults: Vec::new(),
+            help_open: false,
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -350,9 +361,17 @@ impl SutraApp {
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
-            search_query: String::new(),
+            // QA hook: SUTRA_OPEN_SEARCH=1, or =<query> to prefill.
+            search_query: match std::env::var("SUTRA_OPEN_SEARCH") {
+                Ok(v) if v != "1" => v,
+                _ => String::new(),
+            },
             search_results: Vec::new(),
             search_vault_results: Vec::new(),
+            search_open: std::env::var("SUTRA_OPEN_SEARCH").is_ok(),
+            search_focus: true,
+            search_selected: 0,
+            search_ran_for: String::new(),
             board_id: None,
             board_columns: Vec::new(),
             board_cards: Vec::new(),
@@ -755,6 +774,7 @@ impl SutraApp {
         self.favorites = read_list(FAVORITES_KEY);
         self.archived = read_list(ARCHIVED_KEY);
         self.collapsed = read_list(COLLAPSED_KEY).into_iter().collect();
+        self.recent_vaults = read_list(RECENT_VAULTS_KEY);
         if let Ok(Some(raw)) = db.get_setting(VAULT_PATH_KEY) {
             // Stored as a plain path; tolerate a JSON-quoted value too.
             let path = raw.trim().trim_matches('"').to_string();
@@ -763,6 +783,10 @@ impl SutraApp {
                 if vault.exists() {
                     self.vault_tree = vault.scan();
                     self.vault = Some(vault);
+                    if !self.recent_vaults.contains(&path) {
+                        self.recent_vaults.insert(0, path);
+                        self.recent_vaults.truncate(6);
+                    }
                 }
                 // Missing folder: keep the setting, treat as unset for now.
             }
@@ -1477,11 +1501,89 @@ impl SutraApp {
     }
 
     fn set_vault(&mut self, root: PathBuf) {
+        let changed = self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.root != root);
+        if changed {
+            // Persist pending note edits into the old vault first,
+            // then close its note tabs (other tabs stay).
+            if self.dirty && self.open_note.is_some() {
+                self.save_current();
+            }
+            self.tabs.retain(|t| !matches!(t, TabView::Note(_)));
+            if self.tabs.is_empty() {
+                self.tabs.push(TabView::Home);
+            }
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+            self.layout_dirty = true;
+        }
         if let Some(db) = &self.db {
             let _ = db.set_setting(VAULT_PATH_KEY, &root.display().to_string());
         }
+        let root_str = root.display().to_string();
+        self.recent_vaults.retain(|p| p != &root_str);
+        self.recent_vaults.insert(0, root_str);
+        self.recent_vaults.truncate(6);
+        if let Some(db) = &self.db {
+            let json = serde_json::to_string(&self.recent_vaults)
+                .unwrap_or_else(|_| "[]".into());
+            let _ = db.set_setting(RECENT_VAULTS_KEY, &json);
+        }
         self.vault = Some(crate::vault::Vault::new(root));
         self.rescan_vault();
+        if changed {
+            self.sync_editor_to_active();
+        }
+    }
+
+    /// Switch to a recent vault from the bottom-left switcher.
+    pub fn switch_vault(&mut self, root: &str) {
+        let path = PathBuf::from(root);
+        if self.vault.as_ref().is_some_and(|v| v.root == path) {
+            return;
+        }
+        if !path.is_dir() {
+            self.status = format!("Vault folder missing: {root}");
+            return;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.to_string());
+        self.set_vault(path);
+        self.status = format!("Vault: {name}");
+    }
+
+    // ---------- search overlay (Ctrl+K) ----------
+
+    pub fn open_search(&mut self) {
+        self.search_open = true;
+        self.search_focus = true;
+        self.search_selected = 0;
+    }
+
+    /// Run vault + database search for the current query (palette).
+    pub fn run_search(&mut self) {
+        let q = self.search_query.trim().to_string();
+        self.search_ran_for = q.clone();
+        if q.is_empty() {
+            self.search_results = Vec::new();
+            self.search_vault_results = Vec::new();
+            return;
+        }
+        if let Some(db) = &self.db {
+            if let Ok(results) = db.search(&q) {
+                self.search_results = results;
+            }
+        }
+        self.search_vault_results = match &self.vault {
+            Some(vault) => vault.search(&q),
+            None => Vec::new(),
+        };
+        self.search_selected = 0;
     }
 
     /// Native folder picker (rfd). Blocking modal; user-initiated only.

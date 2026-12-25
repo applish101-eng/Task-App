@@ -66,7 +66,6 @@ impl SutraApp {
                     TabView::Calendar => {
                         self.calendar_view(ui);
                     }
-                    TabView::Search => self.search_view(ui),
                 }
             });
     }
@@ -77,7 +76,6 @@ impl SutraApp {
             TabView::Calendar => (Icon::Calendar, "Calendar".to_string()),
             TabView::Tasks => (Icon::Tasks, "Tasks".to_string()),
             TabView::Board => (Icon::Board, "Board".to_string()),
-            TabView::Search => (Icon::Search, "Search".to_string()),
             TabView::Page(id) => (Icon::Page, self.page_title(id)),
             TabView::Note(rel) => (
                 Icon::Page,
@@ -692,93 +690,282 @@ impl SutraApp {
         });
     }
 
-    fn search_view(&mut self, ui: &mut egui::Ui) {
+    /// Ctrl+K search palette: centred overlay, never a tab. Vault
+    /// notes (with snippets) + pages + tasks from the existing search
+    /// logic; arrows + Enter, Esc closes, click opens.
+    pub fn search_overlay(&mut self, ctx: &egui::Context) {
+        if !self.search_open {
+            return;
+        }
+        if self.search_query.trim() != self.search_ran_for {
+            self.run_search();
+        }
         let pal = self.pal();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            components::canvas(ui, 860.0, |ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new("Search").size(crate::theme::T_TITLE).strong().color(pal.text));
-                ui.add_space(12.0);
-                let mut run = false;
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 100.0).max(120.0);
-                    let resp = ui.add_sized(
-                        [w, 32.0],
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("Search pages and content…"),
-                    );
-                    if components::primary_button(ui, &pal, "Search").clicked() {
-                        run = true;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        run = true;
-                    }
-                });
-                if run && !self.search_query.trim().is_empty() {
-                    if let Some(db) = &self.db {
-                        if let Ok(results) = db.search(self.search_query.trim()) {
-                            self.search_results = results;
-                        }
-                    }
-                    self.search_vault_results = match &self.vault {
-                        Some(vault) => vault.search(self.search_query.trim()),
-                        None => Vec::new(),
-                    };
-                }
-                ui.add_space(14.0);
-                let mut open_note: Option<String> = None;
-                if !self.search_vault_results.is_empty() {
-                    components::section_label(ui, &pal, "Vault notes");
-                    for (rel, snippet) in &self.search_vault_results {
-                        let stem = rel
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(rel)
-                            .trim_end_matches(".md");
-                        if components::nav_row(ui, &pal, Icon::Page, stem, false).clicked() {
-                            open_note = Some(rel.clone());
-                        }
-                        if !snippet.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(29.0);
-                                ui.label(
-                                    RichText::new(snippet).size(12.0).color(pal.muted),
-                                );
-                            });
-                        }
-                    }
-                    ui.add_space(10.0);
-                }
-                if !self.search_results.is_empty() {
-                    components::section_label(ui, &pal, "Pages and tasks");
-                }
-                let mut open: Option<String> = None;
-                for (etype, eid, title) in &self.search_results {
-                    if etype == "page" {
-                        if components::nav_row(ui, &pal, Icon::Page, title, false).clicked() {
-                            open = Some(eid.clone());
-                        }
-                    } else {
+
+        // Flatten results: (kind, id/rel, title, detail).
+        #[derive(Clone)]
+        struct Hit {
+            kind: &'static str,
+            id: String,
+            title: String,
+            detail: String,
+        }
+        let mut hits: Vec<Hit> = Vec::new();
+        for (rel, snippet) in &self.search_vault_results {
+            let stem = rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel)
+                .trim_end_matches(".md")
+                .to_string();
+            hits.push(Hit {
+                kind: "Note",
+                id: rel.clone(),
+                title: stem,
+                detail: if snippet.is_empty() {
+                    rel.clone()
+                } else {
+                    snippet.clone()
+                },
+            });
+        }
+        for (etype, eid, title) in &self.search_results {
+            hits.push(Hit {
+                kind: if etype == "page" { "Page" } else { "Task" },
+                id: eid.clone(),
+                title: title.clone(),
+                detail: String::new(),
+            });
+        }
+        if self.search_selected >= hits.len() && !hits.is_empty() {
+            self.search_selected = hits.len() - 1;
+        }
+
+        // Keys first (consume so the editor behind never sees them).
+        let (down, up, enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if esc {
+            self.search_open = false;
+            return;
+        }
+        if down && !hits.is_empty() {
+            self.search_selected = (self.search_selected + 1).min(hits.len() - 1);
+        }
+        if up {
+            self.search_selected = self.search_selected.saturating_sub(1);
+        }
+        let mut open_hit: Option<Hit> = None;
+        if enter {
+            open_hit = hits.get(self.search_selected).cloned();
+        }
+
+        let screen = ctx.screen_rect();
+        let width = 560.0_f32.min(screen.width() - 32.0);
+        let pos = egui::pos2(
+            screen.center().x - width / 2.0,
+            screen.top() + 84.0,
+        );
+        let area = egui::Area::new(egui::Id::new("search_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .rounding(12.0)
+                    .inner_margin(egui::Margin::same(8.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 12.0),
+                        blur: 32.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width - 16.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(etype).size(11.5).color(pal.muted));
-                            ui.label(RichText::new(title).size(13.5).color(pal.text));
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(20.0, 28.0),
+                                Sense::hover(),
+                            );
+                            crate::icons::paint(
+                                ui.painter(),
+                                Icon::Search,
+                                egui::Rect::from_center_size(
+                                    icon_rect.center(),
+                                    egui::vec2(16.0, 16.0),
+                                ),
+                                pal.muted,
+                            );
+                            let resp = ui.add_sized(
+                                [ui.available_width(), 28.0],
+                                egui::TextEdit::singleline(&mut self.search_query)
+                                    .frame(false)
+                                    .hint_text("Search notes, pages, tasks…")
+                                    .font(FontId::proportional(15.0)),
+                            );
+                            if self.search_focus {
+                                resp.request_focus();
+                                self.search_focus = false;
+                            }
                         });
-                    }
+                        ui.separator();
+                        if self.search_query.trim().is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "Type to search the vault, pages and tasks. ↑↓ to move, Enter to open, Esc to close.",
+                                )
+                                .size(12.5)
+                                .color(pal.muted),
+                            );
+                        } else if hits.is_empty() {
+                            ui.label(
+                                RichText::new("No results.")
+                                    .size(13.0)
+                                    .color(pal.muted),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(380.0)
+                                .show(ui, |ui| {
+                                    for (i, hit) in hits.iter().enumerate() {
+                                        let selected = i == self.search_selected;
+                                        let h = if hit.detail.is_empty() {
+                                            32.0
+                                        } else {
+                                            48.0
+                                        };
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), h),
+                                            Sense::click(),
+                                        );
+                                        if selected {
+                                            ui.painter()
+                                                .rect_filled(rect, 8.0, pal.accent_bg);
+                                        } else if resp.hovered() {
+                                            ui.painter()
+                                                .rect_filled(rect, 8.0, pal.hover);
+                                        }
+                                        ui.painter().text(
+                                            egui::pos2(rect.left() + 10.0, rect.top() + 8.0),
+                                            Align2::LEFT_TOP,
+                                            &hit.title,
+                                            FontId::proportional(13.5),
+                                            pal.text,
+                                        );
+                                        if !hit.detail.is_empty() {
+                                            let detail: String =
+                                                hit.detail.chars().take(90).collect();
+                                            ui.painter().text(
+                                                egui::pos2(
+                                                    rect.left() + 10.0,
+                                                    rect.top() + 27.0,
+                                                ),
+                                                Align2::LEFT_TOP,
+                                                detail,
+                                                FontId::proportional(12.0),
+                                                pal.muted,
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            egui::pos2(rect.right() - 10.0, rect.top() + 9.0),
+                                            Align2::RIGHT_TOP,
+                                            hit.kind,
+                                            FontId::proportional(11.5),
+                                            pal.muted,
+                                        );
+                                        if resp.hovered() {
+                                            self.search_selected = i;
+                                        }
+                                        if resp.clicked() {
+                                            open_hit = Some(hit.clone());
+                                        }
+                                    }
+                                });
+                        }
+                    });
+            });
+
+        let pressed_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p))
+        });
+        if pressed_outside {
+            self.search_open = false;
+        }
+        if let Some(hit) = open_hit {
+            self.search_open = false;
+            match hit.kind {
+                "Note" => self.open_view(TabView::Note(hit.id)),
+                "Page" => self.open_view(TabView::Page(hit.id)),
+                _ => {
+                    self.open_view(TabView::Tasks);
+                    self.open_card_detail(&hit.id);
                 }
-                if self.search_results.is_empty() && self.search_vault_results.is_empty() {
-                    ui.label(
-                        RichText::new("No results yet — try a word from a note, page title or body.")
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                }
-                if let Some(rel) = open_note {
-                    self.open_view(TabView::Note(rel));
-                }
-                if let Some(id) = open {
-                    self.open_view(TabView::Page(id));
+            }
+        }
+    }
+
+    /// "?" shortcuts popup from the bottom-left switcher row.
+    pub fn help_popup(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let pal = self.pal();
+        let mut open = true;
+        egui::Window::new("Shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .rounding(12.0)
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                let rows = [
+                    ("Ctrl+H", "Home / dashboard"),
+                    ("Ctrl+K", "Search notes, pages, tasks"),
+                    ("Ctrl+N", "New note"),
+                    ("Ctrl+E", "Cycle Source / Split / Rendered"),
+                    ("Ctrl+B", "Toggle left sidebar"),
+                    ("Ctrl+Shift+B", "Toggle right panel"),
+                    ("↑ / ↓ + Enter", "Move and open in search"),
+                    ("Esc", "Close search / popups"),
+                ];
+                for (keys, what) in rows {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(keys)
+                                .size(12.5)
+                                .family(egui::FontFamily::Monospace)
+                                .color(pal.text),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(what).size(12.5).color(pal.secondary),
+                                );
+                            },
+                        );
+                    });
+                    ui.add_space(2.0);
                 }
             });
-        });
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.help_open = false;
+        }
     }
 }

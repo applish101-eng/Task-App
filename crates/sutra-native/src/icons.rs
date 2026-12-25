@@ -26,6 +26,10 @@ pub enum Icon {
     Split,
     Eye,
     Gear,
+    FolderPlus,
+    Import,
+    Help,
+    Switch,
 }
 
 fn stroke(color: Color32) -> Stroke {
@@ -237,6 +241,46 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 pts.push(pt(4.2 * ang.cos(), 4.2 * ang.sin()));
             }
             p.add(Shape::line(pts, stroke(color)));
+        }
+        Icon::FolderPlus => {
+            // Folder outline with a small plus inside.
+            line(p, pt(-6.4, 5.6), pt(-6.4, -4.4), color);
+            line(p, pt(-6.4, -4.4), pt(-2.4, -4.4), color);
+            line(p, pt(-2.4, -4.4), pt(-0.8, -2.4), color);
+            line(p, pt(-0.8, -2.4), pt(6.4, -2.4), color);
+            line(p, pt(6.4, -2.4), pt(6.4, 5.6), color);
+            line(p, pt(6.4, 5.6), pt(-6.4, 5.6), color);
+            line(p, pt(0.0, 0.2), pt(0.0, 4.2), color);
+            line(p, pt(-2.0, 2.2), pt(2.0, 2.2), color);
+        }
+        Icon::Import => {
+            // Arrow down into a tray.
+            line(p, pt(0.0, -6.4), pt(0.0, 2.4), color);
+            line(p, pt(-3.2, -0.8), pt(0.0, 2.4), color);
+            line(p, pt(3.2, -0.8), pt(0.0, 2.4), color);
+            line(p, pt(-6.0, 2.8), pt(-6.0, 6.2), color);
+            line(p, pt(-6.0, 6.2), pt(6.0, 6.2), color);
+            line(p, pt(6.0, 6.2), pt(6.0, 2.8), color);
+        }
+        Icon::Help => {
+            // Question mark in a circle.
+            p.circle_stroke(c, 6.2 * s, stroke(color));
+            let mut pts = Vec::new();
+            let n = 10;
+            for i in 0..=n {
+                let a = std::f32::consts::PI * (0.95 - 1.15 * (i as f32 / n as f32));
+                pts.push(pt(2.3 * a.cos(), -2.2 + 2.3 * a.sin() * -1.0));
+            }
+            p.add(Shape::line(pts, stroke(color)));
+            line(p, pt(0.0, -0.2), pt(0.0, 1.6), color);
+            p.circle_filled(pt(0.0, 3.8), 0.9 * s, color);
+        }
+        Icon::Switch => {
+            // <> vault switcher chevrons.
+            line(p, pt(-1.6, -4.6), pt(-6.2, 0.0), color);
+            line(p, pt(-6.2, 0.0), pt(-1.6, 4.6), color);
+            line(p, pt(1.6, -4.6), pt(6.2, 0.0), color);
+            line(p, pt(6.2, 0.0), pt(1.6, 4.6), color);
         }
     }
 }

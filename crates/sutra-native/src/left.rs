@@ -35,7 +35,46 @@ struct Intents {
     vault_start_rename: Option<String>,
     vault_delete: Option<String>,
     vault_commit_rename: bool,
-    open_today: bool,
+    new_note: bool,
+    open_search: bool,
+    switch_vault: Option<String>,
+    toggle_help: bool,
+}
+
+/// Plain text sidebar row (Obsidian-style): no icon, 28 px, text aligned
+/// with tree names. Used for Pinned pages.
+fn plain_text_row(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 28.0),
+        egui::Sense::click(),
+    );
+    let fill = if active {
+        pal.accent_bg
+    } else if resp.hovered() {
+        pal.hover
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    if fill != egui::Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 6.0, fill);
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.secondary
+        },
+    );
+    resp
 }
 
 /// Render vault tree entries recursively (28 px rows, indent per level).
@@ -75,25 +114,32 @@ fn render_vault_entries(
             ui.painter().rect_filled(rect, 6.0, fill);
         }
         let x0 = rect.left() + depth as f32 * 12.0;
-        if is_folder {
-            let chev_rect = Rect::from_min_size(
-                egui::pos2(x0, rect.top() + 6.0),
-                egui::vec2(16.0, 16.0),
-            );
-            icons::chevron(ui.painter(), chev_rect, pal.muted, !is_collapsed);
-        } else {
-            let icon_rect = Rect::from_min_size(
-                egui::pos2(x0 + 18.0, rect.top() + 6.0),
-                egui::vec2(16.0, 16.0),
-            );
-            icons::paint(
-                ui.painter(),
-                Icon::Page,
-                icon_rect,
-                if is_open { pal.text } else { pal.secondary },
+        // Obsidian-style tree: plain text rows, no file/folder icons.
+        // Folders get a small chevron in the reserved left column;
+        // note names align with folder names at the same depth.
+        if depth > 0 {
+            let guide_x = rect.left() + (depth - 1) as f32 * 12.0 + 8.0;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(guide_x, rect.top()),
+                    egui::pos2(guide_x, rect.bottom()),
+                ],
+                egui::Stroke::new(1.0, pal.border),
             );
         }
-        let text_x = if is_folder { x0 + 18.0 } else { x0 + 38.0 };
+        if is_folder {
+            let chev_rect = Rect::from_min_size(
+                egui::pos2(x0 + 2.0, rect.top() + 8.0),
+                egui::vec2(12.0, 12.0),
+            );
+            icons::chevron(
+                ui.painter(),
+                chev_rect,
+                if resp.hovered() { pal.secondary } else { pal.muted },
+                !is_collapsed,
+            );
+        }
+        let text_x = x0 + 18.0;
         let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
         if is_renaming {
             if let Some((_, buf)) = rename_buf.as_mut() {
@@ -114,8 +160,12 @@ fn render_vault_entries(
                 egui::pos2(text_x, rect.center().y),
                 Align2::LEFT_CENTER,
                 &name,
-                FontId::proportional(13.5),
-                if is_open { pal.text } else { pal.secondary },
+                FontId::proportional(13.0),
+                if is_open || resp.hovered() {
+                    pal.text
+                } else {
+                    pal.secondary
+                },
             );
             if resp.clicked() {
                 if is_folder {
@@ -195,9 +245,14 @@ impl SutraApp {
         let mut open_sync = false;
         let mut open_settings = false;
         let mut pick_appearance: Option<Appearance> = None;
-        // Vault "+" menu anchor (painted after the panel, as a popup).
-        let mut plus_rect: Option<Rect> = None;
-        let mut plus_clicked = false;
+        // Vault switcher popup anchor (bottom row, painted after panel).
+        let mut switcher_rect: Option<Rect> = None;
+        let mut switcher_clicked = false;
+        let recent_vaults = self.recent_vaults.clone();
+        let current_vault_root = self
+            .vault
+            .as_ref()
+            .map(|v| v.root.display().to_string());
 
         egui::SidePanel::left("left_panel")
             .resizable(true)
@@ -213,17 +268,33 @@ impl SutraApp {
                 // persisted width is the panel's full width.
                 new_w = Some(ui.max_rect().width() + 16.0);
                 ui.add_space(2.0);
-                // Top-left: the vault name and a single "+" for vault
-                // actions. Appearance + collapse stay small at the
-                // right. No logo, no app name — taskbar carries that.
+                let active = self.active_view();
+                // Top icon row only (Obsidian-style): Home / Search /
+                // New note left, appearance + collapse right. Words
+                // live in tooltips. Vault name is bottom-left now.
                 ui.horizontal(|ui| {
-                    let name = vault_name.as_deref().unwrap_or("No vault");
-                    ui.label(
-                        RichText::new(name)
-                            .size(14.0)
-                            .family(egui::FontFamily::Name("Inter-Bold".into()))
-                            .color(pal.text),
-                    );
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Home,
+                        "Home (Ctrl+H)",
+                        active == TabView::Home,
+                    )
+                    .clicked()
+                    {
+                        it.go = Some(TabView::Home);
+                    }
+                    if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)")
+                        .clicked()
+                    {
+                        it.open_search = true;
+                    }
+                    if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)")
+                        .clicked()
+                    {
+                        it.new_note = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
                             toggle_left = true;
@@ -255,53 +326,16 @@ impl SutraApp {
                                 }
                             }
                         });
-                        let plus_resp =
-                            components::icon_button(ui, &pal, Icon::Plus, "Vault actions");
-                        plus_rect = Some(plus_resp.rect);
-                        if plus_resp.clicked() {
-                            plus_clicked = true;
-                        }
                     });
                 });
-                ui.add_space(4.0);
-
-                let active = self.active_view();
-                // Spine: Home (dashboard) right under the vault name,
-                // then Search and the fixed-order views.
-                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
-                    it.go = Some(TabView::Home);
-                }
-                if components::nav_row_hint(
-                    ui,
-                    &pal,
-                    Icon::Search,
-                    "Search",
-                    "Ctrl+K",
-                    active == TabView::Search,
-                )
-                .clicked()
-                {
-                    it.go = Some(TabView::Search);
-                }
-                let today_active = matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
-                if components::nav_row(ui, &pal, Icon::Clock, "Today", today_active).clicked() {
-                    it.open_today = true;
-                }
-                if components::nav_row(ui, &pal, Icon::Calendar, "Calendar", active == TabView::Calendar).clicked() {
-                    it.go = Some(TabView::Calendar);
-                }
-                if components::nav_row(ui, &pal, Icon::Tasks, "Tasks", active == TabView::Tasks).clicked() {
-                    it.go = Some(TabView::Tasks);
-                }
-                if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
-                    it.go = Some(TabView::Board);
-                }
                 ui.add_space(8.0);
 
+                // Reserve room for the bottom block: Sync row +
+                // vault switcher row + status line.
                 let list_height = if archived_pages.is_empty() {
-                    (ui.available_height() - 62.0).max(80.0)
+                    (ui.available_height() - 104.0).max(80.0)
                 } else {
-                    (ui.available_height() - 124.0).max(80.0)
+                    (ui.available_height() - 166.0).max(80.0)
                 };
                 egui::ScrollArea::vertical()
                     .max_height(list_height)
@@ -314,6 +348,7 @@ impl SutraApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
                                         if components::icon_button(
                                             ui,
                                             &pal,
@@ -324,6 +359,26 @@ impl SutraApp {
                                         {
                                             it.vault_refresh = true;
                                         }
+                                        if components::icon_button(
+                                            ui,
+                                            &pal,
+                                            Icon::Import,
+                                            "Import pages into vault",
+                                        )
+                                        .clicked()
+                                        {
+                                            it.vault_import = true;
+                                        }
+                                        if components::icon_button(
+                                            ui,
+                                            &pal,
+                                            Icon::FolderPlus,
+                                            "New folder",
+                                        )
+                                        .clicked()
+                                        {
+                                            it.vault_new_folder = Some(String::new());
+                                        }
                                     },
                                 );
                             }
@@ -332,7 +387,7 @@ impl SutraApp {
                             None => {
                                 ui.label(
                                     RichText::new(
-                                        "Notes as plain .md files you own. Use + above to open or create a vault.",
+                                        "Notes as plain .md files you own. Use the vault switcher below to open or create a vault.",
                                     )
                                     .size(12.0)
                                     .color(pal.muted),
@@ -369,10 +424,9 @@ impl SutraApp {
                             for fid in &favorites {
                                 let is_active =
                                     matches!(&active, TabView::Page(p) if p == fid);
-                                if components::nav_row(
+                                if plain_text_row(
                                     ui,
                                     &pal,
-                                    Icon::Star,
                                     &self.page_title(fid),
                                     is_active,
                                 )
@@ -411,11 +465,21 @@ impl SutraApp {
                                 ui.painter().rect_filled(rect, 6.0, fill);
                             }
                             let x0 = rect.left() + *depth as f32 * 12.0;
+                            // Indent guide hairline under the parent chevron.
+                            if *depth > 0 {
+                                let guide_x =
+                                    rect.left() + (*depth - 1) as f32 * 12.0 + 8.0;
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(guide_x, rect.top()),
+                                        egui::pos2(guide_x, rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(1.0, pal.border),
+                                );
+                            }
                             // Hover action: quick "add subpage" plus at the
-                            // row's right edge (Notion-style), left of the
-                            // favorite star when present.
-                            let fav = self.is_favorite(id);
-                            let plus_x = if fav { rect.right() - 42.0 } else { rect.right() - 22.0 };
+                            // row's right edge (Notion-style).
+                            let plus_x = rect.right() - 22.0;
                             let plus_rect = Rect::from_min_size(
                                 egui::pos2(plus_x, rect.top() + 8.0),
                                 egui::vec2(12.0, 12.0),
@@ -431,38 +495,40 @@ impl SutraApp {
                             if resp.hovered() {
                                 icons::paint(ui.painter(), Icon::Plus, plus_rect, pal.muted);
                             }
-                            // Chevron (own click zone) for parents.
+                            // Chevron (own click zone) for parents. Plain
+                            // text rows otherwise — no page icon, no star
+                            // (Obsidian-style; favourite lives in the
+                            // context menu and the Pinned section).
                             if *has_children {
                                 let chev_rect = Rect::from_min_size(
-                                    egui::pos2(x0, rect.top() + 6.0),
-                                    egui::vec2(16.0, 16.0),
+                                    egui::pos2(x0 + 2.0, rect.top() + 8.0),
+                                    egui::vec2(12.0, 12.0),
                                 );
-                                icons::chevron(ui.painter(), chev_rect, pal.muted, !is_collapsed);
+                                icons::chevron(
+                                    ui.painter(),
+                                    chev_rect,
+                                    if resp.hovered() {
+                                        pal.secondary
+                                    } else {
+                                        pal.muted
+                                    },
+                                    !is_collapsed,
+                                );
                                 if resp.clicked() {
                                     if let Some(pos) = resp.interact_pointer_pos() {
-                                        if chev_rect.contains(pos) {
+                                        if chev_rect.expand(2.0).contains(pos) {
                                             it.toggle_collapse = Some(id.clone());
                                         }
                                     }
                                 }
                             }
-                            let icon_rect = Rect::from_min_size(
-                                egui::pos2(x0 + 18.0, rect.top() + 6.0),
-                                egui::vec2(16.0, 16.0),
-                            );
-                            icons::paint(
-                                ui.painter(),
-                                Icon::Page,
-                                icon_rect,
-                                if is_open { pal.text } else { pal.secondary },
-                            );
                             let is_renaming =
                                 matches!(&rename_buf, Some((rid, _)) if rid == id);
                             if is_renaming {
                                 let buf = &mut rename_buf.as_mut().unwrap().1;
                                 let edit_rect = Rect::from_min_size(
-                                    egui::pos2(x0 + 38.0, rect.top() + 2.0),
-                                    egui::vec2(rect.right() - (x0 + 40.0), 24.0),
+                                    egui::pos2(x0 + 18.0, rect.top() + 2.0),
+                                    egui::vec2(rect.right() - (x0 + 20.0), 24.0),
                                 );
                                 let resp2 = ui.put(
                                     edit_rect,
@@ -473,19 +539,16 @@ impl SutraApp {
                                 }
                             } else {
                                 ui.painter().text(
-                                    egui::pos2(x0 + 38.0, rect.center().y),
+                                    egui::pos2(x0 + 18.0, rect.center().y),
                                     Align2::LEFT_CENTER,
                                     &title,
-                                    FontId::proportional(13.5),
-                                    if is_open { pal.text } else { pal.secondary },
+                                    FontId::proportional(13.0),
+                                    if is_open || resp.hovered() {
+                                        pal.text
+                                    } else {
+                                        pal.secondary
+                                    },
                                 );
-                                if self.is_favorite(id) {
-                                    let star_rect = Rect::from_min_size(
-                                        egui::pos2(rect.right() - 20.0, rect.top() + 8.0),
-                                        egui::vec2(12.0, 12.0),
-                                    );
-                                    icons::paint(ui.painter(), Icon::Star, star_rect, pal.accent);
-                                }
                                 if plus_clicked {
                                     it.create_sub = Some(id.clone());
                                 } else if resp.clicked()
@@ -592,6 +655,53 @@ impl SutraApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(RichText::new(&self.status).size(11.5).color(pal.muted));
+                    // Vault switcher row (Obsidian bottom-left):
+                    // [<>] Vault name ........ [?] [gear]
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let switch_resp = components::icon_button(
+                            ui,
+                            &pal,
+                            Icon::Switch,
+                            "Switch vault",
+                        );
+                        switcher_rect = Some(switch_resp.rect);
+                        if switch_resp.clicked() {
+                            switcher_clicked = true;
+                        }
+                        let name = vault_name.as_deref().unwrap_or("No vault");
+                        let name_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(name).size(13.0).color(pal.text),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        if name_resp.clicked() {
+                            switcher_clicked = true;
+                            switcher_rect = Some(name_resp.rect);
+                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if components::icon_button(ui, &pal, Icon::Gear, "Settings")
+                                    .clicked()
+                                {
+                                    open_settings = true;
+                                }
+                                if components::icon_button(
+                                    ui,
+                                    &pal,
+                                    Icon::Help,
+                                    "Shortcuts",
+                                )
+                                .clicked()
+                                {
+                                    it.toggle_help = true;
+                                }
+                            },
+                        );
+                    });
                     let sync_label = if !self.sync_conflicts.is_empty() {
                         format!("Sync · {} to resolve", self.sync_conflicts.len())
                     } else if self.sync_auto_state == crate::autosync::AutoState::Syncing {
@@ -603,36 +713,29 @@ impl SutraApp {
                     } else {
                         "Sync".to_string()
                     };
-                    ui.horizontal(|ui| {
-                        let w = (ui.available_width() - 32.0).max(80.0);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(w, 28.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false)
-                                    .clicked()
-                                {
-                                    open_sync = true;
-                                }
-                            },
-                        );
-                        if components::icon_button(ui, &pal, Icon::Gear, "Settings").clicked() {
-                            open_settings = true;
-                        }
-                    });
+                    if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
+                        open_sync = true;
+                    }
                 });
             });
 
-        // Vault "+" popup menu, anchored under the + button.
-        if plus_clicked {
+        // Vault switcher popup, anchored above the bottom-left row:
+        // recent vaults (current marked), then open/create actions.
+        if switcher_clicked {
             self.vault_menu_open = !self.vault_menu_open;
         }
         if self.vault_menu_open {
-            if let Some(anchor) = plus_rect {
+            if let Some(anchor) = switcher_rect {
                 let mut close_menu = false;
-                let area = egui::Area::new(egui::Id::new("vault_plus_menu"))
+                // Popup height estimate for anchoring above the row.
+                let rows = recent_vaults.len().max(1) + 3;
+                let est_h = rows as f32 * 40.0 + 24.0;
+                let area = egui::Area::new(egui::Id::new("vault_switcher_menu"))
                     .order(egui::Order::Foreground)
-                    .fixed_pos(egui::pos2(anchor.left() - 170.0, anchor.bottom() + 4.0))
+                    .fixed_pos(egui::pos2(
+                        anchor.left(),
+                        (anchor.top() - est_h - 6.0).max(8.0),
+                    ))
                     .show(ctx, |ui| {
                         egui::Frame::none()
                             .fill(pal.elevated)
@@ -640,7 +743,57 @@ impl SutraApp {
                             .rounding(10.0)
                             .inner_margin(egui::Margin::same(6.0))
                             .show(ui, |ui| {
-                                ui.set_width(196.0);
+                                ui.set_width(240.0);
+                                if recent_vaults.is_empty() {
+                                    ui.label(
+                                        RichText::new("No vaults yet")
+                                            .size(12.5)
+                                            .color(pal.muted),
+                                    );
+                                }
+                                for path in &recent_vaults {
+                                    let name = std::path::Path::new(path)
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| path.clone());
+                                    let is_current =
+                                        current_vault_root.as_deref() == Some(path.as_str());
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 38.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if is_current {
+                                        ui.painter().rect_filled(rect, 6.0, pal.accent_bg);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 6.0, pal.hover);
+                                    }
+                                    ui.painter().text(
+                                        egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
+                                        Align2::LEFT_TOP,
+                                        if is_current {
+                                            format!("✓ {name}")
+                                        } else {
+                                            name
+                                        },
+                                        FontId::proportional(13.0),
+                                        pal.text,
+                                    );
+                                    let short: String =
+                                        path.chars().rev().take(38).collect::<String>()
+                                            .chars().rev().collect();
+                                    ui.painter().text(
+                                        egui::pos2(rect.left() + 8.0, rect.top() + 22.0),
+                                        Align2::LEFT_TOP,
+                                        short,
+                                        FontId::proportional(11.0),
+                                        pal.muted,
+                                    );
+                                    if resp.clicked() && !is_current {
+                                        it.switch_vault = Some(path.clone());
+                                        close_menu = true;
+                                    }
+                                }
+                                ui.separator();
                                 let item = |ui: &mut egui::Ui,
                                             icon: Icon,
                                             label: &str|
@@ -648,41 +801,16 @@ impl SutraApp {
                                     components::nav_row(ui, &pal, icon, label, false)
                                         .clicked()
                                 };
-                                if vault_name.is_some() {
-                                    if item(ui, Icon::Plus, "New note") {
-                                        it.vault_new_note = Some(String::new());
-                                        close_menu = true;
-                                    }
-                                    if item(ui, Icon::Board, "New folder") {
-                                        it.vault_new_folder = Some(String::new());
-                                        close_menu = true;
-                                    }
-                                    if item(ui, Icon::Page, "Import pages") {
-                                        it.vault_import = true;
-                                        close_menu = true;
-                                    }
-                                    if item(ui, Icon::Search, "Open other vault") {
-                                        it.vault_open_picker = true;
-                                        close_menu = true;
-                                    }
-                                    if item(ui, Icon::Home, "Create Career OS vault") {
-                                        it.vault_create_career = true;
-                                        close_menu = true;
-                                    }
-                                } else {
-                                    if item(ui, Icon::Search, "Open vault folder") {
-                                        it.vault_open_picker = true;
-                                        close_menu = true;
-                                    }
-                                    if item(ui, Icon::Home, "Create Career OS vault") {
-                                        it.vault_create_career = true;
-                                        close_menu = true;
-                                    }
+                                if item(ui, Icon::Search, "Open other vault…") {
+                                    it.vault_open_picker = true;
+                                    close_menu = true;
+                                }
+                                if item(ui, Icon::Home, "Create Career OS vault") {
+                                    it.vault_create_career = true;
+                                    close_menu = true;
                                 }
                             });
                     });
-                // Click outside (or Esc) dismisses; the + click itself
-                // is handled above and must not instantly re-close.
                 let pressed_outside = ctx.input(|i| {
                     i.pointer.any_pressed()
                         && i.pointer
@@ -706,6 +834,18 @@ impl SutraApp {
         // ---- apply intents ----
         if open_settings {
             self.settings_open = true;
+        }
+        if it.new_note {
+            self.new_note();
+        }
+        if it.open_search {
+            self.open_search();
+        }
+        if it.toggle_help {
+            self.help_open = !self.help_open;
+        }
+        if let Some(path) = it.switch_vault {
+            self.switch_vault(&path);
         }
         if let Some(w) = new_w {
             if (w - self.left_width).abs() > 2.0 {
@@ -814,9 +954,6 @@ impl SutraApp {
         if let Some(rel) = it.vault_delete {
             self.vault_delete(&rel);
         }
-        if it.open_today {
-            self.open_today();
-        }
         if let Some(view) = it.go {
             self.open_view(view);
         }
@@ -880,27 +1017,24 @@ impl SutraApp {
                         self.layout_dirty = true;
                     }
                     ui.separator();
-                    if components::icon_button(ui, &pal, Icon::Plus, "New note").clicked() {
-                        create = true;
-                    }
-                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Home,
+                        "Home (Ctrl+H)",
+                        self.active_view() == TabView::Home,
+                    )
+                    .clicked()
+                    {
                         go = Some(TabView::Home);
                     }
-                    if components::icon_button(ui, &pal, Icon::Search, "Search").clicked() {
-                        go = Some(TabView::Search);
+                    if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)").clicked() {
+                        self.open_search();
                     }
-                    if components::icon_button(ui, &pal, Icon::Clock, "Today").clicked() {
-                        self.open_today();
+                    if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)").clicked() {
+                        create = true;
                     }
-                    if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
-                        go = Some(TabView::Calendar);
-                    }
-                    if components::icon_button(ui, &pal, Icon::Tasks, "Tasks").clicked() {
-                        go = Some(TabView::Tasks);
-                    }
-                    if components::icon_button(ui, &pal, Icon::Board, "Board").clicked() {
-                        go = Some(TabView::Board);
-                    }
+                    // Today / Calendar / Tasks / Board: right panel icons.
                     if components::icon_button(ui, &pal, Icon::Sync, "Sync").clicked() {
                         self.sync_open = true;
                         self.refresh_sync_lists();

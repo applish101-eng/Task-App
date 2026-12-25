@@ -71,10 +71,31 @@ pub fn action_row(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
 
 /// Small square icon button with hover background.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
+    icon_button_active(ui, pal, icon, tooltip, false)
+}
+
+/// Icon button with an active state (raised warm fill + cream icon),
+/// for icon tab rows where the open view must read at a glance.
+pub fn icon_button_active(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    tooltip: &str,
+    active: bool,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    paint_row_bg(ui, rect, pal, false, resp.hovered());
+    paint_row_bg(ui, rect, pal, active, resp.hovered());
     let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
-    icons::paint(ui.painter(), icon, icon_rect, pal.secondary);
+    icons::paint(
+        ui.painter(),
+        icon,
+        icon_rect,
+        if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.secondary
+        },
+    );
     resp.on_hover_text(tooltip)
 }
 

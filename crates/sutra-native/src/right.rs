@@ -7,7 +7,7 @@
 use eframe::egui::{self, RichText, Stroke};
 use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
-use crate::app::SutraApp;
+use crate::app::{SutraApp, TabView};
 use crate::calendar;
 use crate::components;
 use crate::icons::Icon;
@@ -49,11 +49,17 @@ impl SutraApp {
         let mut sec_todo = self.sec_todo;
         let mut sec_timer = self.sec_timer;
 
+        let active = self.active_view();
+        let today_active =
+            matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
+
         let mut new_w: Option<f32> = None;
         let mut collapse = false;
         let mut toggles: Vec<(String, bool)> = Vec::new();
         let mut add_quick = false;
         let mut date_clicked: Option<BsDate> = None;
+        let mut go: Option<TabView> = None;
+        let mut go_today = false;
 
         egui::SidePanel::right("right_panel")
             .resizable(true)
@@ -69,14 +75,56 @@ impl SutraApp {
                 // persisted width is the panel's full width.
                 new_w = Some(ui.max_rect().width() + 20.0);
                 ui.add_space(6.0);
+                // Icon tab row: Today / Calendar / Tasks / Board live
+                // here now (moved from the left spine). Icons only,
+                // words in tooltips; active = view open in centre.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Today").size(16.0).strong().color(pal.text));
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if components::icon_button_active(ui, &pal, Icon::Clock, "Today", today_active)
+                        .clicked()
+                    {
+                        go_today = true;
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Calendar,
+                        "Calendar",
+                        active == TabView::Calendar,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Calendar);
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Tasks,
+                        "Tasks",
+                        active == TabView::Tasks,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Tasks);
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Board,
+                        "Board",
+                        active == TabView::Board,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Board);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse panel (Ctrl+Shift+B)").clicked() {
                             collapse = true;
                         }
                     });
                 });
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!("{} · {}", format_bs_en(self.selected_bs), weekday))
                         .size(14.0)
@@ -303,6 +351,12 @@ impl SutraApp {
             self.right_open = false;
             self.layout_dirty = true;
         }
+        if go_today {
+            self.open_today();
+        }
+        if let Some(view) = go {
+            self.open_view(view);
+        }
         if let Some(d) = date_clicked {
             self.selected_bs = d;
             self.right_cal.year = d.year;
@@ -332,7 +386,12 @@ impl SutraApp {
 
     pub fn show_right_rail(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
+        let active = self.active_view();
+        let today_active =
+            matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
         let mut open = false;
+        let mut go: Option<TabView> = None;
+        let mut go_today = false;
         egui::SidePanel::right("right_rail")
             .exact_width(44.0)
             .resizable(false)
@@ -344,18 +403,52 @@ impl SutraApp {
                         open = true;
                     }
                     ui.separator();
-                    if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
-                        open = true;
+                    // Same four view icons as the open panel, vertical.
+                    if components::icon_button_active(ui, &pal, Icon::Clock, "Today", today_active)
+                        .clicked()
+                    {
+                        go_today = true;
                     }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Calendar,
+                        "Calendar",
+                        active == TabView::Calendar,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Calendar);
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Tasks,
+                        "Tasks",
+                        active == TabView::Tasks,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Tasks);
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::Board,
+                        "Board",
+                        active == TabView::Board,
+                    )
+                    .clicked()
+                    {
+                        go = Some(TabView::Board);
+                    }
+                    ui.separator();
                     ui.label(
                         RichText::new(format_bs_en(self.selected_bs))
                             .size(10.5)
                             .color(pal.muted),
                     );
                     ui.separator();
-                    if components::icon_button(ui, &pal, Icon::Clock, "Focus timer").clicked() {
-                        open = true;
-                    }
                     ui.label(
                         RichText::new(self.pomodoro.display()).size(11.0).color(pal.secondary),
                     );
@@ -364,6 +457,12 @@ impl SutraApp {
         if open {
             self.right_open = true;
             self.layout_dirty = true;
+        }
+        if go_today {
+            self.open_today();
+        }
+        if let Some(view) = go {
+            self.open_view(view);
         }
     }
 }

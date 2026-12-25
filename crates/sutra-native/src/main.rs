@@ -47,14 +47,35 @@ impl eframe::App for SutraApp {
             theme::paint_glass_backdrop(ctx);
         }
 
-        // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right
-        // sidebar, Ctrl+E cycle editor views, Ctrl+N new note.
-        let (toggle_left, toggle_right, toggle_mode, new_note) = ctx.input(|i| {
-            let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
-            let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
-            let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
-            (b && !i.modifiers.shift, b && i.modifiers.shift, e, n)
-        });
+        // Keyboard shortcuts: Ctrl+H home, Ctrl+K search overlay,
+        // Ctrl+B left sidebar, Ctrl+Shift+B right sidebar,
+        // Ctrl+E cycle editor views, Ctrl+N new note.
+        let (toggle_left, toggle_right, toggle_mode, new_note, go_home, toggle_search) =
+            ctx.input(|i| {
+                let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
+                let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
+                let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
+                let h = i.key_pressed(egui::Key::H) && i.modifiers.ctrl;
+                let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
+                (
+                    b && !i.modifiers.shift,
+                    b && i.modifiers.shift,
+                    e,
+                    n,
+                    h,
+                    k,
+                )
+            });
+        if go_home {
+            self.open_view(app::TabView::Home);
+        }
+        if toggle_search {
+            if self.search_open {
+                self.search_open = false;
+            } else {
+                self.open_search();
+            }
+        }
         if new_note {
             self.new_note();
         }
@@ -110,6 +131,8 @@ impl eframe::App for SutraApp {
         }
         self.show_centre(ctx);
         self.settings_window(ctx);
+        self.search_overlay(ctx);
+        self.help_popup(ctx);
 
         if self.layout_dirty {
             self.save_layout();
