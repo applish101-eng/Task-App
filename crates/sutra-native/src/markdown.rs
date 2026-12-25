@@ -444,6 +444,148 @@ pub fn parse(text: &str) -> Vec<Block> {
     parse_blocks(&events, &mut i, EndKind::Eof, 0)
 }
 
+fn md_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options
+}
+
+/// One top-level Markdown block with its exact byte range in the
+/// source (blank lines between blocks belong to no block, so an
+/// edit spliced at `range` leaves them untouched). `blocks` is
+/// the rendered model of the slice — a list yields one Item per
+/// entry, a quote one Quote, and so on.
+#[derive(Clone, Debug)]
+pub struct RangedBlock {
+    pub range: std::ops::Range<usize>,
+    pub blocks: Vec<Block>,
+}
+
+impl RangedBlock {
+    pub fn is_leading_h1(&self) -> bool {
+        matches!(self.blocks.first(), Some(Block::Heading(1, _)))
+    }
+}
+
+/// Split a document into top-level blocks with byte ranges, via
+/// the pulldown-cmark offset iterator. Nested structure (list
+/// items, quote contents, table cells) stays inside its parent
+/// block's range.
+pub fn parse_ranged(text: &str) -> Vec<RangedBlock> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Heading,
+        Paragraph,
+        CodeBlock,
+        BlockQuote,
+        List,
+        Table,
+        Footnote,
+    }
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut open: Option<(Kind, usize, usize)> = None; // kind, start, depth
+    for (ev, range) in Parser::new_ext(text, md_options()).into_offset_iter() {
+        match &ev {
+            Event::Start(tag) => {
+                let kind = match tag {
+                    Tag::Heading { .. } => Some(Kind::Heading),
+                    Tag::Paragraph => Some(Kind::Paragraph),
+                    Tag::CodeBlock(_) => Some(Kind::CodeBlock),
+                    Tag::BlockQuote(_) => Some(Kind::BlockQuote),
+                    Tag::List(_) => Some(Kind::List),
+                    Tag::Table(_) => Some(Kind::Table),
+                    Tag::FootnoteDefinition(_) => Some(Kind::Footnote),
+                    _ => None,
+                };
+                match (&mut open, kind) {
+                    (None, Some(k)) => open = Some((k, range.start, 1)),
+                    (Some((k, _, depth)), Some(k2)) if *k == k2 => *depth += 1,
+                    _ => {}
+                }
+            }
+            Event::End(end) => {
+                let kind = match end {
+                    TagEnd::Heading(_) => Some(Kind::Heading),
+                    TagEnd::Paragraph => Some(Kind::Paragraph),
+                    TagEnd::CodeBlock => Some(Kind::CodeBlock),
+                    TagEnd::BlockQuote(_) => Some(Kind::BlockQuote),
+                    TagEnd::List(_) => Some(Kind::List),
+                    TagEnd::Table => Some(Kind::Table),
+                    TagEnd::FootnoteDefinition => Some(Kind::Footnote),
+                    _ => None,
+                };
+                if let (Some((k, start, depth)), Some(k2)) = (&mut open, kind) {
+                    if *k == k2 {
+                        *depth -= 1;
+                        if *depth == 0 {
+                            spans.push(*start..range.end);
+                            open = None;
+                        }
+                    }
+                }
+            }
+            Event::Rule | Event::Html(_) if open.is_none() => {
+                spans.push(range.clone());
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, start, _)) = open {
+        spans.push(start..text.len());
+    }
+    spans
+        .into_iter()
+        .filter_map(|mut range| {
+            // Trailing newlines are separators, not block content.
+            while range.end > range.start
+                && matches!(text.as_bytes()[range.end - 1], b'\n' | b'\r')
+            {
+                range.end -= 1;
+            }
+            if range.start >= range.end {
+                return None;
+            }
+            let blocks = parse(&text[range.clone()]);
+            if blocks.is_empty() {
+                None
+            } else {
+                Some(RangedBlock { range, blocks })
+            }
+        })
+        .collect()
+}
+
+/// Interactions collected while rendering a block group, applied
+/// by the caller after the frame (rendering borrows the buffer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MdAction {
+    /// Toggle the nth task checkbox in this block group.
+    ToggleTask(usize),
+}
+
+/// Mutable rendering context shared across one document pass.
+pub struct RenderCtx {
+    pub counter: usize,
+    pub heading_pos: Vec<(u8, f32)>,
+    pub actions: Vec<MdAction>,
+    /// Task ordinal within the current block group; the caller
+    /// resets it per group so ToggleTask maps to the raw slice.
+    pub task_ordinal: usize,
+}
+
+impl RenderCtx {
+    pub fn new() -> Self {
+        RenderCtx {
+            counter: 0,
+            heading_pos: Vec::new(),
+            actions: Vec::new(),
+            task_ordinal: 0,
+        }
+    }
+}
+
 // ---------- rendering ----------
 //
 // One LayoutJob galley per block: every run carries an explicit
@@ -702,11 +844,13 @@ fn render_galley(
             None
         };
         if let Some(pos) = resp.hover_pos() {
-            if hit_link(pos).is_some() {
+            if hit_link(pos).is_some() && ui.input(|i| i.modifiers.ctrl) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         }
-        if resp.clicked() {
+        // Ctrl+click opens the link; a plain click belongs to
+        // live-preview block editing (centre.rs).
+        if resp.clicked() && ui.input(|i| i.modifiers.ctrl) {
             if let Some(url) = resp.interact_pointer_pos().and_then(hit_link) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
@@ -735,9 +879,8 @@ fn render_blocks(
     ui: &mut egui::Ui,
     pal: &Palette,
     blocks: &[Block],
-    counter: &mut usize,
+    ctx: &mut RenderCtx,
     base_color: egui::Color32,
-    heading_pos: &mut Vec<(u8, f32)>,
 ) {
     let mut prev: Option<&Block> = None;
     for block in blocks {
@@ -745,20 +888,38 @@ fn render_blocks(
         if let Block::Heading(level, _) = block {
             // Outline scroll target: content-space y of the
             // heading (cursor top after its gap).
-            heading_pos.push((*level, ui.cursor().top()));
+            ctx.heading_pos.push((*level, ui.cursor().top()));
         }
-        render_block(ui, pal, block, counter, base_color, heading_pos);
+        render_block(ui, pal, block, ctx, base_color);
         prev = Some(block);
     }
+}
+
+/// Render one ranged block group (live-preview path). Gaps
+/// between groups are the caller's job (`block_gap`); gaps
+/// inside the group follow the same rules as a full render.
+pub fn render_group(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    blocks: &[Block],
+    ctx: &mut RenderCtx,
+) {
+    ctx.task_ordinal = 0;
+    render_blocks(ui, pal, blocks, ctx, pal.text);
+}
+
+/// Gap before a block group, from its first block and the
+/// previous group's last block.
+pub fn block_gap(block: &Block, prev: Option<&Block>) -> f32 {
+    gap_before(block, prev)
 }
 
 fn render_block(
     ui: &mut egui::Ui,
     pal: &Palette,
     block: &Block,
-    counter: &mut usize,
+    ctx: &mut RenderCtx,
     base_color: egui::Color32,
-    heading_pos: &mut Vec<(u8, f32)>,
 ) {
     match block {
         Block::Heading(level, runs) => {
@@ -811,10 +972,19 @@ fn render_block(
                         );
                     }
                     Marker::Task(done) => {
-                        let (rect, _) = ui.allocate_exact_size(
+                        let ordinal = ctx.task_ordinal;
+                        ctx.task_ordinal += 1;
+                        let (rect, resp) = ui.allocate_exact_size(
                             egui::vec2(tokens::S6, tokens::TYPE_BODY.line_height),
-                            egui::Sense::hover(),
+                            egui::Sense::click(),
                         );
+                        if resp.hovered() {
+                            ui.ctx()
+                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            ctx.actions.push(MdAction::ToggleTask(ordinal));
+                        }
                         // 16px visual box (skill §4), centred on
                         // the first line.
                         let box_rect = egui::Rect::from_center_size(
@@ -872,7 +1042,7 @@ fn render_block(
                     bottom: 0.0,
                 })
                 .show(ui, |ui| {
-                    render_blocks(ui, pal, inner, counter, pal.secondary, heading_pos);
+                    render_blocks(ui, pal, inner, ctx, pal.secondary);
                 });
             let r = resp.response.rect;
             ui.painter().rect_filled(
@@ -885,8 +1055,8 @@ fn render_block(
             );
         }
         Block::Code(text) => {
-            *counter += 1;
-            let id = *counter;
+            ctx.counter += 1;
+            let id = ctx.counter;
             egui::Frame::none()
                 .fill(pal.well)
                 .stroke(egui::Stroke::new(1.0, pal.border))
@@ -927,8 +1097,8 @@ fn render_block(
             );
         }
         Block::Table { head, rows } => {
-            *counter += 1;
-            let id = *counter;
+            ctx.counter += 1;
+            let id = ctx.counter;
             egui::Frame::none()
                 .stroke(egui::Stroke::new(1.0, pal.border))
                 .rounding(tokens::RADIUS_CARD)
@@ -978,9 +1148,8 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str, hide_leading_h1: boo
     if hide_leading_h1 {
         strip_leading_h1(&mut blocks);
     }
-    let mut counter = 0usize;
-    let mut sink = Vec::new();
-    render_blocks(ui, pal, &blocks, &mut counter, pal.text, &mut sink);
+    let mut ctx = RenderCtx::new();
+    render_blocks(ui, pal, &blocks, &mut ctx, pal.text);
 }
 
 /// Like `render`, but returns (level, content_y) for every
@@ -1003,10 +1172,12 @@ pub fn render_heading_positions(
     if hide_leading_h1 {
         strip_leading_h1(&mut blocks);
     }
-    let mut counter = 0usize;
-    let mut pos = Vec::new();
-    render_blocks(ui, pal, &blocks, &mut counter, pal.text, &mut pos);
-    pos.into_iter().map(|(l, y)| (l, (y - origin).max(0.0))).collect()
+    let mut ctx = RenderCtx::new();
+    render_blocks(ui, pal, &blocks, &mut ctx, pal.text);
+    ctx.heading_pos
+        .into_iter()
+        .map(|(l, y)| (l, (y - origin).max(0.0)))
+        .collect()
 }
 
 // ---------- source tinting ----------
@@ -1310,5 +1481,41 @@ mod tests {
         // A lone * with no closing delimiter stays normal text.
         let got = kinds("2 * 3\n");
         assert!(got.iter().all(|(_, k)| *k == SpanKind::Normal));
+    }
+    #[test]
+    fn ranged_blocks_cover_top_level_with_exact_slices() {
+        let md = "# Title\n\nFirst **para** here.\n\n- one\n- [ ] two\n  - nested\n\n> quoted\n> more\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\nLast.\n";
+        let groups = parse_ranged(md);
+        let slices: Vec<&str> = groups.iter().map(|g| &md[g.range.clone()]).collect();
+        assert_eq!(
+            slices,
+            vec![
+                "# Title",
+                "First **para** here.",
+                "- one\n- [ ] two\n  - nested",
+                "> quoted\n> more",
+                "```rust\nfn main() {}\n```",
+                "| A | B |\n|---|---|\n| 1 | 2 |",
+                "---",
+                "Last.",
+            ]
+        );
+        assert!(groups[0].is_leading_h1());
+        // The list group renders as three items, nested included.
+        assert_eq!(groups[2].blocks.len(), 3);
+        // Ranges are ordered and non-overlapping.
+        for w in groups.windows(2) {
+            assert!(w[0].range.end <= w[1].range.start);
+        }
+    }
+
+    #[test]
+    fn ranged_blocks_devanagari_and_empty() {
+        assert!(parse_ranged("").is_empty());
+        assert!(parse_ranged("\n\n  \n").is_empty());
+        let md = "नमस्ते संसार।\n\n- [ ] काम गर्ने\n";
+        let groups = parse_ranged(md);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(&md[groups[1].range.clone()], "- [ ] काम गर्ने");
     }
 }

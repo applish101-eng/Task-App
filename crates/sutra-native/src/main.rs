@@ -18,6 +18,7 @@ mod components;
 mod fonts;
 mod icons;
 mod left;
+mod liveedit;
 mod markdown;
 mod outline;
 mod pomodoro;
@@ -35,6 +36,15 @@ use app::SutraApp;
 use eframe::egui;
 
 impl eframe::App for SutraApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.dirty {
+            self.save_current();
+        }
+        if self.layout_dirty {
+            self.save_layout();
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings → System: appearance follows the OS theme live,
         // resolving to Dark when the OS reports nothing.
@@ -61,25 +71,19 @@ impl eframe::App for SutraApp {
         }
 
         // Keyboard shortcuts: Ctrl+H home, Ctrl+K search overlay,
-        // Ctrl+B left sidebar, Ctrl+Shift+B right sidebar,
-        // Ctrl+E cycle editor views, Ctrl+N new note.
-        let (toggle_left, toggle_right, toggle_mode, new_note, go_home, toggle_search, toggle_outline) =
+        // Ctrl+B bold in the editor (centre.rs intercepts it),
+        // Ctrl+Shift+B left sidebar (right panel collapses from
+        // its icon button), Ctrl+E cycle editor views, Ctrl+N
+        // new note.
+        let (toggle_left, toggle_mode, new_note, go_home, toggle_search, toggle_outline) =
             ctx.input(|i| {
-                let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
+                let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl && i.modifiers.shift;
                 let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
                 let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
                 let h = i.key_pressed(egui::Key::H) && i.modifiers.ctrl;
                 let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
                 let o = i.key_pressed(egui::Key::O) && i.modifiers.ctrl && i.modifiers.shift;
-                (
-                    b && !i.modifiers.shift,
-                    b && i.modifiers.shift,
-                    e,
-                    n,
-                    h,
-                    k,
-                    o,
-                )
+                (b, e, n, h, k, o)
             });
         if go_home {
             self.open_view(app::TabView::Home);
@@ -104,20 +108,21 @@ impl eframe::App for SutraApp {
             self.left_open = !self.left_open;
             self.layout_dirty = true;
         }
-        if toggle_right {
-            self.right_open = !self.right_open;
-            self.layout_dirty = true;
-        }
 
-        // Debounced autosave for the page editor (claims "saved" only after
-        // the database write actually succeeds, inside save_current).
+        // Debounced autosave, ~600ms after typing stops (claims
+        // "saved" only after the write actually succeeds, inside
+        // save_current / save_note with its changed-on-disk guard).
         if self.dirty {
             if let Some(t) = self.last_edit {
-                if t.elapsed() > std::time::Duration::from_millis(1200) {
+                if t.elapsed() > std::time::Duration::from_millis(600) {
                     self.save_current();
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        // Closing mid-typing must not lose text: flush now.
+        if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
+            self.save_current();
         }
 
         // Pomodoro runs on wall-clock time; just keep the UI fresh.

@@ -563,4 +563,17 @@ mod tests {
         assert!(imported.contains("Hello vault"));
         let _ = std::fs::remove_dir_all(&v.root);
     }
+    #[test]
+    fn external_edit_changes_mtime_for_conflict_guard() {
+        // save_note refuses to overwrite when disk mtime differs
+        // from load time; an external edit must move the mtime.
+        let vault = temp_vault();
+        vault.write_note_atomic("a.md", "one").unwrap();
+        let (_, loaded_mtime) = vault.read_note("a.md").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(vault.abs("a.md"), "edited outside").unwrap();
+        let disk_mtime = vault.note_mtime("a.md");
+        assert!(disk_mtime.is_some());
+        assert_ne!(disk_mtime, loaded_mtime);
+    }
 }

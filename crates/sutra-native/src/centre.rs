@@ -272,6 +272,574 @@ fn outline_targets(
     ys
 }
 
+
+/// Live-preview block editing state (Final Phase 1), egui temp
+/// data. `start`/`text` identify the block being edited: the raw
+/// Markdown in the text field, spliced back into `body_buf` at
+/// `start` on every change so untouched bytes never reformat.
+#[derive(Clone, Default)]
+struct LiveEditState {
+    key: String,
+    active: bool,
+    start: usize,
+    text: String,
+    focus_pending: bool,
+    cursor_pending: Option<(usize, usize)>,
+    editor_rect: Option<Rect>,
+    qa_done: bool,
+}
+
+const LIVE_EDIT_ID: &str = "lifeos_live_edit";
+const LIVE_EDIT_WIDGET: &str = "lifeos_live_block_edit";
+
+enum LiveOutcome {
+    None,
+    Close,
+    Prev,
+    Next,
+}
+
+impl SutraApp {
+    fn live_key(&self) -> String {
+        if let Some(rel) = &self.open_note {
+            format!("note:{rel}")
+        } else if let Some(id) = &self.open_page_id {
+            format!("page:{id}")
+        } else {
+            String::new()
+        }
+    }
+
+    /// Rendered view, editable: blocks render formatted; click a
+    /// block and only that block becomes raw Markdown in a text
+    /// field. Checkboxes toggle on click, Ctrl+click opens links,
+    /// click below the last block starts a new one. Returns
+    /// heading positions for the outline, like
+    /// `markdown::render_heading_positions`.
+    fn rendered_editable(&mut self, ui: &mut egui::Ui, pal: &Palette) -> Vec<(u8, f32)> {
+        let origin = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let id = egui::Id::new(LIVE_EDIT_ID);
+        let mut st: LiveEditState = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        let key = self.live_key();
+        if st.key != key {
+            st = LiveEditState {
+                key: key.clone(),
+                qa_done: st.qa_done,
+                ..Default::default()
+            };
+        }
+
+        // Ranged groups cached by buffer hash: idle frames do
+        // not re-parse a long note; typing re-parses (pulldown
+        // is fast, and only the edited block's bytes change).
+        let groups = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.body_buf.hash(&mut h);
+            let hash = h.finish();
+            let cache_id = egui::Id::new("lifeos_ranged_cache");
+            let cached: Option<(u64, std::sync::Arc<Vec<crate::markdown::RangedBlock>>)> =
+                ui.ctx().data(|d| d.get_temp(cache_id));
+            match cached {
+                Some((h2, g)) if h2 == hash => g,
+                _ => {
+                    let g = std::sync::Arc::new(crate::markdown::parse_ranged(&self.body_buf));
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(cache_id, (hash, g.clone())));
+                    g
+                }
+            }
+        };
+        // Leading H1 stays hidden (title shows the file name);
+        // it is editable in Source.
+        let skip = usize::from(groups.first().is_some_and(|g| g.is_leading_h1()));
+        let visible = &groups[skip..];
+
+        // QA hook: SUTRA_EDIT_BLOCK=<n> forces visible block n
+        // into edit mode (cursor at end) for screenshots.
+        if !st.qa_done {
+            st.qa_done = true;
+            if let Ok(n) = std::env::var("SUTRA_EDIT_BLOCK") {
+                if let Ok(n) = n.parse::<usize>() {
+                    if let Some(g) = visible.get(n) {
+                        st.active = true;
+                        st.start = g.range.start;
+                        st.text = self.body_buf[g.range.clone()].to_string();
+                        let end = st.text.chars().count();
+                        st.cursor_pending = Some((end, end));
+                        st.focus_pending = true;
+                    }
+                }
+            }
+        }
+
+        // Validate against the buffer: Source/Split edits (or a
+        // reload) may have changed the block under us. Resync
+        // from the group now containing `start`, else close.
+        if st.active {
+            let slice_ok = self
+                .body_buf
+                .get(st.start..st.start + st.text.len())
+                .is_some_and(|s| s == st.text);
+            if !slice_ok {
+                match visible
+                    .iter()
+                    .find(|g| g.range.start <= st.start && st.start <= g.range.end)
+                {
+                    Some(g) => {
+                        st.start = g.range.start;
+                        st.text = self.body_buf[g.range.clone()].to_string();
+                    }
+                    None => st.active = false,
+                }
+            }
+        }
+
+        let (clicked_pos, ctrl) = ui.input(|i| {
+            (
+                if i.pointer.primary_clicked() {
+                    i.pointer.interact_pos()
+                } else {
+                    None
+                },
+                i.modifiers.ctrl,
+            )
+        });
+
+        let mut ctx = crate::markdown::RenderCtx::new();
+        let mut group_rects: Vec<(usize, Rect)> = Vec::new(); // visible idx, rect
+        let mut pending_toggle: Option<(std::ops::Range<usize>, usize)> = None;
+        let mut outcome = LiveOutcome::None;
+        let mut editor_rendered = false;
+        let edit_end = st.start + st.text.len();
+        let (ov_active, ov_start, ov_empty) = (st.active, st.start, st.text.is_empty());
+        let overlaps = move |g: &crate::markdown::RangedBlock| {
+            ov_active
+                && ((g.range.start < edit_end && ov_start < g.range.end)
+                    || (ov_empty && g.range.start <= ov_start && ov_start <= g.range.end))
+        };
+
+        if visible.is_empty() && !st.active {
+            // Empty note: click anywhere and type.
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), tokens::TYPE_BODY.line_height * 4.0),
+                Sense::click(),
+            );
+            ui.painter().text(
+                rect.min,
+                egui::Align2::LEFT_TOP,
+                "Click and start writing…",
+                egui::FontId::new(
+                    tokens::TYPE_BODY.size,
+                    egui::FontFamily::Name("Paragraph-Italic".into()),
+                ),
+                tokens::color::meta_on_canvas(pal.dark),
+            );
+            if let Some(pos) = clicked_pos {
+                if rect.contains(pos) || clip.contains(pos) {
+                    st.active = true;
+                    st.start = self.body_buf.len();
+                    st.text = String::new();
+                    st.cursor_pending = Some((0, 0));
+                    st.focus_pending = true;
+                }
+            }
+        }
+
+        let mut prev_last: Option<&crate::markdown::Block> = None;
+        for (vi, group) in visible.iter().enumerate() {
+            let gap = match group.blocks.first() {
+                Some(first) => crate::markdown::block_gap(first, prev_last),
+                None => 0.0,
+            };
+            // Editor for a block that no longer parses as a group
+            // (deleted empty, appended at end): insert by order.
+            if st.active && !editor_rendered && group.range.start > edit_end {
+                ui.add_space(gap);
+                let top = ui.cursor().top();
+                outcome = self.live_block_editor(ui, pal, &mut st, None);
+                editor_rendered = true;
+                group_rects.push((vi, Rect::from_min_max(
+                    egui::pos2(ui.max_rect().left(), top),
+                    egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                )));
+                prev_last = group.blocks.last();
+                continue;
+            }
+            ui.add_space(gap);
+            let top = ui.cursor().top();
+            if overlaps(group) {
+                if !editor_rendered {
+                    let role = match group.blocks.first() {
+                        Some(crate::markdown::Block::Heading(level, _)) => Some(*level),
+                        _ => None,
+                    };
+                    outcome = self.live_block_editor(ui, pal, &mut st, role);
+                    editor_rendered = true;
+                }
+                // Further groups overlapped by the edit range
+                // (user typed a blank line splitting the block)
+                // are covered by the editor; skip rendering.
+            } else {
+                crate::markdown::render_group(ui, pal, &group.blocks, &mut ctx);
+                for action in ctx.actions.drain(..) {
+                    let crate::markdown::MdAction::ToggleTask(ordinal) = action;
+                    pending_toggle = Some((group.range.clone(), ordinal));
+                }
+            }
+            let rect = Rect::from_min_max(
+                egui::pos2(ui.max_rect().left(), top),
+                egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+            );
+            group_rects.push((vi, rect));
+            prev_last = group.blocks.last();
+        }
+        if st.active && !editor_rendered {
+            if prev_last.is_some() {
+                ui.add_space(tokens::S3);
+            }
+            outcome = self.live_block_editor(ui, pal, &mut st, None);
+        }
+
+        // Checkbox toggle: rewrite [ ]/[x] in the buffer.
+        if let Some((range, ordinal)) = pending_toggle {
+            if let Some(raw) = self.body_buf.get(range.clone()) {
+                if let Some(new_raw) = crate::liveedit::toggle_task(raw, ordinal) {
+                    self.body_buf = crate::liveedit::splice(&self.body_buf, range, &new_raw);
+                    self.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                }
+            }
+        }
+
+        // Arrow past the block edge: move to the neighbour block.
+        match outcome {
+            LiveOutcome::Close => {
+                st.active = false;
+                ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::new(LIVE_EDIT_WIDGET)));
+            }
+            LiveOutcome::Prev | LiveOutcome::Next => {
+                let groups = crate::markdown::parse_ranged(&self.body_buf);
+                let skip = usize::from(groups.first().is_some_and(|g| g.is_leading_h1()));
+                let visible = &groups[skip..];
+                let target = match outcome {
+                    LiveOutcome::Prev => visible
+                        .iter()
+                        .rev()
+                        .find(|g| g.range.end <= st.start && g.range.start < st.start),
+                    _ => visible.iter().find(|g| g.range.start >= st.start + st.text.len()),
+                };
+                match target {
+                    Some(g) => {
+                        st.start = g.range.start;
+                        st.text = self.body_buf[g.range.clone()].to_string();
+                        let cur = if matches!(outcome, LiveOutcome::Prev) {
+                            st.text.chars().count()
+                        } else {
+                            0
+                        };
+                        st.cursor_pending = Some((cur, cur));
+                        st.focus_pending = true;
+                    }
+                    None => st.active = false,
+                }
+            }
+            LiveOutcome::None => {}
+        }
+
+        // Click handling (Ctrl+click is for links).
+        if let Some(pos) = clicked_pos.filter(|_| !ctrl) {
+            let in_editor = st
+                .editor_rect
+                .is_some_and(|r| r.expand(tokens::S1).contains(pos));
+            if !in_editor && clip.contains(pos) {
+                let hit = group_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(pos))
+                    .map(|(vi, r)| (*vi, *r));
+                match hit {
+                    Some((vi, rect)) => {
+                        if let Some(g) = visible.get(vi) {
+                            let already = st.active && g.range.start == st.start;
+                            if !already {
+                                // Approximate cursor from click
+                                // position: row by line height,
+                                // column by x fraction.
+                                let rows = (rect.height()
+                                    / tokens::TYPE_BODY.line_height)
+                                    .max(1.0);
+                                let row = ((pos.y - rect.top())
+                                    / tokens::TYPE_BODY.line_height)
+                                    .floor()
+                                    .clamp(0.0, rows - 1.0);
+                                let col = if rect.width() > 0.0 {
+                                    ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let raw = &self.body_buf[g.range.clone()];
+                                let cur = crate::liveedit::cursor_from_fraction(
+                                    raw,
+                                    (row + col) / rows,
+                                );
+                                st.active = true;
+                                st.start = g.range.start;
+                                st.text = raw.to_string();
+                                st.cursor_pending = Some((cur, cur));
+                                st.focus_pending = true;
+                            }
+                        }
+                    }
+                    None => {
+                        // Gap or below the content.
+                        let last_bottom = group_rects.last().map(|(_, r)| r.bottom());
+                        if last_bottom.is_some_and(|b| pos.y > b) {
+                            // Below the last block: new block.
+                            if !self.body_buf.is_empty()
+                                && !self.body_buf.ends_with("\n\n")
+                            {
+                                self.body_buf.push_str(if self.body_buf.ends_with('\n') {
+                                    "\n"
+                                } else {
+                                    "\n\n"
+                                });
+                                self.dirty = true;
+                                self.last_edit = Some(Instant::now());
+                            }
+                            st.active = true;
+                            st.start = self.body_buf.len();
+                            st.text = String::new();
+                            st.cursor_pending = Some((0, 0));
+                            st.focus_pending = true;
+                        } else if st.active {
+                            // Click in a gap: close the editor.
+                            st.active = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        ui.ctx().data_mut(|d| d.insert_temp(id, st));
+        ctx.heading_pos
+            .into_iter()
+            .map(|(l, y)| (l, (y - origin).max(0.0)))
+            .collect()
+    }
+
+    /// The raw-Markdown field for the block being edited. Same
+    /// typography as the rendered block (heading size for
+    /// headings, body otherwise), symbols muted. Enter/Tab/
+    /// Ctrl+B/Esc/edge-arrows are intercepted; everything else
+    /// (undo, copy, paste, selection, IME) is egui's TextEdit.
+    fn live_block_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut LiveEditState,
+        heading_level: Option<u8>,
+    ) -> LiveOutcome {
+        let widget_id = egui::Id::new(LIVE_EDIT_WIDGET);
+        let prev_len = st.text.len();
+        let mut outcome = LiveOutcome::None;
+        let mut transformed = false;
+
+        // Current selection (char indices) from the widget state.
+        let (sel_lo, sel_hi) = egui::text_edit::TextEditState::load(ui.ctx(), widget_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| {
+                (
+                    r.primary.index.min(r.secondary.index),
+                    r.primary.index.max(r.secondary.index),
+                )
+            })
+            .unwrap_or_else(|| {
+                let end = st.text.chars().count();
+                (end, end)
+            });
+
+        // Intercept keys before the TextEdit sees them.
+        let events = ui.input(|i| i.events.clone());
+        let mut consume: Vec<egui::Key> = Vec::new();
+        for ev in &events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = ev
+            else {
+                continue;
+            };
+            match key {
+                egui::Key::Escape => {
+                    outcome = LiveOutcome::Close;
+                    consume.push(*key);
+                }
+                egui::Key::B if modifiers.ctrl && !modifiers.shift => {
+                    let (text, lo, hi) =
+                        crate::liveedit::bold_toggle(&st.text, sel_lo, sel_hi);
+                    st.text = text;
+                    st.cursor_pending = Some((lo, hi));
+                    transformed = true;
+                    consume.push(*key);
+                }
+                egui::Key::Tab => {
+                    match crate::liveedit::indent_lines(
+                        &st.text,
+                        sel_lo,
+                        sel_hi,
+                        modifiers.shift,
+                    ) {
+                        Some((text, lo, hi)) => {
+                            st.text = text;
+                            st.cursor_pending = Some((lo, hi));
+                        }
+                        None if !modifiers.shift => {
+                            // Prose line: two spaces at cursor.
+                            let (text, lo, hi) = crate::liveedit::insert_spaces(
+                                &st.text, sel_lo, sel_hi,
+                            );
+                            st.text = text;
+                            st.cursor_pending = Some((lo, hi));
+                        }
+                        None => {}
+                    }
+                    transformed = true;
+                    consume.push(*key);
+                }
+                egui::Key::Enter if !modifiers.ctrl && !modifiers.alt => {
+                    if let Some((text, cur)) =
+                        crate::liveedit::enter_in_list(&st.text, sel_hi)
+                    {
+                        st.text = text;
+                        st.cursor_pending = Some((cur, cur));
+                        transformed = true;
+                        consume.push(*key);
+                    }
+                }
+                egui::Key::ArrowLeft | egui::Key::ArrowUp
+                    if sel_lo == 0 && sel_hi == 0 && !modifiers.shift =>
+                {
+                    outcome = LiveOutcome::Prev;
+                    consume.push(*key);
+                }
+                egui::Key::ArrowRight | egui::Key::ArrowDown
+                    if sel_lo == sel_hi
+                        && sel_hi >= st.text.chars().count()
+                        && !modifiers.shift =>
+                {
+                    outcome = LiveOutcome::Next;
+                    consume.push(*key);
+                }
+                _ => {}
+            }
+        }
+        if !consume.is_empty() {
+            ui.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key, pressed: true, .. } if consume.contains(key))
+                });
+            });
+        }
+
+        let role = match heading_level {
+            Some(1) => tokens::TYPE_H1,
+            Some(2) => tokens::TYPE_H2,
+            Some(_) => tokens::TYPE_H3,
+            None => tokens::TYPE_BODY,
+        };
+        let symbol_color = tokens::color::meta_on_canvas(pal.dark);
+        let text_color = pal.text;
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap_width;
+            for span in crate::markdown::source_spans(text) {
+                let (family, color) = match span.kind {
+                    crate::markdown::SpanKind::Symbol => {
+                        (egui::FontFamily::Name("Paragraph".into()), symbol_color)
+                    }
+                    crate::markdown::SpanKind::Heading => {
+                        (egui::FontFamily::Name("Title-Bold".into()), text_color)
+                    }
+                    crate::markdown::SpanKind::Normal => {
+                        if heading_level.is_some() {
+                            (egui::FontFamily::Name("Title-Bold".into()), text_color)
+                        } else {
+                            (egui::FontFamily::Name("Paragraph".into()), text_color)
+                        }
+                    }
+                };
+                job.append(
+                    &text[span.range],
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::new(role.size, family),
+                        line_height: Some(role.line_height),
+                        color,
+                        ..Default::default()
+                    },
+                );
+            }
+            if job.sections.is_empty() {
+                job.append(
+                    "",
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::new(
+                            role.size,
+                            egui::FontFamily::Name("Paragraph".into()),
+                        ),
+                        line_height: Some(role.line_height),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                );
+            }
+            ui.fonts(|f| f.layout_job(job))
+        };
+        let rows = st.text.matches('\n').count() + 1;
+        let output = egui::TextEdit::multiline(&mut st.text)
+            .id(widget_id)
+            .font(egui::FontId::new(
+                role.size,
+                egui::FontFamily::Name("Paragraph".into()),
+            ))
+            .layouter(&mut layouter)
+            .margin(egui::Margin::ZERO)
+            .frame(false)
+            .hint_text("Write…")
+            .desired_width(f32::INFINITY)
+            .desired_rows(rows)
+            .show(ui);
+        st.editor_rect = Some(output.response.rect);
+        if st.focus_pending {
+            output.response.request_focus();
+            st.focus_pending = false;
+        }
+        if let Some((lo, hi)) = st.cursor_pending.take() {
+            let mut state = output.state.clone();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(lo),
+                egui::text::CCursor::new(hi),
+            )));
+            state.store(ui.ctx(), widget_id);
+        }
+        if transformed || output.response.changed() {
+            // Splice only this block's range back into the buffer.
+            self.body_buf = crate::liveedit::splice(
+                &self.body_buf,
+                st.start..st.start + prev_len,
+                &st.text.clone(),
+            );
+            self.dirty = true;
+            self.last_edit = Some(Instant::now());
+        }
+        outcome
+    }
+}
+
 impl SutraApp {
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
@@ -587,10 +1155,8 @@ impl SutraApp {
 
         match mode {
             EditorMode::Rendered => {
-                let text = self.body_buf.clone();
                 let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
-                    cap_pos =
-                        crate::markdown::render_heading_positions(ui, &pal, &text, true);
+                    cap_pos = self.rendered_editable(ui, &pal);
                 });
                 cap_off = off;
             }
@@ -647,7 +1213,6 @@ impl SutraApp {
                         Stroke::new(1.0, pal.border),
                     );
 
-                    let text = self.body_buf.clone();
                     let pending_rnd = pending_rnd.or_else(|| sync.pending_rnd.take());
                     let (rnd_off, rnd_max) = ui
                         .allocate_ui_with_layout(
@@ -659,9 +1224,7 @@ impl SutraApp {
                                     "editor_scroll_rnd",
                                     pending_rnd,
                                     |ui| {
-                                        cap_pos = crate::markdown::render_heading_positions(
-                                            ui, &pal, &text, true,
-                                        );
+                                        cap_pos = self.rendered_editable(ui, &pal);
                                     },
                                 )
                             },
