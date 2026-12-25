@@ -10,16 +10,17 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke,
 
 use crate::icons::{self, Icon, ICON_MD, ICON_SM};
 use crate::theme::{Palette, R_MD, R_SM, T_BODY, T_LABEL};
+use crate::tokens::{self, DueState};
 
 /// A quiet sentence-case label above a group — never tracked capitals.
 pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.label(
         egui::RichText::new(text)
             .size(T_LABEL)
-            .color(pal.muted)
+            .color(tokens::color::meta_on_canvas(pal.dark))
             .strong(),
     );
-    ui.add_space(8.0);
+    ui.add_space(tokens::S2);
 }
 
 fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
@@ -162,7 +163,12 @@ pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     )
 }
 
-/// Task row: native checkbox + painted title/meta, hover background, 36 px.
+/// Task row: 32px (skill §4 row), hover fill with 8px inner
+/// padding, 16px checkbox visual in a 28px hit area centred on
+/// the title's first line, meta right-aligned. With a `DueState`
+/// the meta renders as a due badge (tokens, 4.5:1); without one
+/// it is quiet secondary text. Returns the new done state when
+/// the checkbox is clicked.
 pub fn task_row(
     ui: &mut Ui,
     pal: &Palette,
@@ -170,49 +176,130 @@ pub fn task_row(
     done: bool,
     meta: Option<&str>,
 ) -> Option<bool> {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
+    task_row_due(ui, pal, title, done, meta, None)
+}
+
+pub fn task_row_due(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    done: bool,
+    meta: Option<&str>,
+    due_state: Option<DueState>,
+) -> Option<bool> {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tokens::ROW_H),
+        Sense::hover(),
+    );
     if ui.rect_contains_pointer(rect) {
-        ui.painter().rect_filled(rect, R_SM, pal.hover);
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
     }
-    let cb_rect = Rect::from_min_size(rect.min + egui::vec2(4.0, 5.0), egui::vec2(20.0, 20.0));
-    let mut checked = done;
-    let resp = ui.put(cb_rect, egui::Checkbox::new(&mut checked, ""));
-    let title_color = if done { pal.muted } else { pal.text };
-    // Painted title: a layout job guarantees left alignment + one-line
-    // truncation regardless of the parent layout's alignment.
+    // Checkbox: 16 visual, 28 hit, both centred on the row —
+    // the title's single line is centred too, so box and text
+    // share one optical centre (skill §2).
+    let cb_center = egui::pos2(
+        rect.left() + tokens::S2 + 8.0,
+        rect.center().y,
+    );
+    let hit = Rect::from_center_size(cb_center, egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN));
+    let cb_resp = ui.interact(hit, ui.next_auto_id(), Sense::click());
+    let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
+    if done {
+        ui.painter()
+            .rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
+        let p = ui.painter();
+        let stroke = Stroke::new(1.8_f32, tokens::color::today_disc(pal.dark).1);
+        p.line_segment(
+            [
+                box_rect.left_top() + egui::vec2(4.0, 8.0),
+                box_rect.left_top() + egui::vec2(7.0, 11.0),
+            ],
+            stroke,
+        );
+        p.line_segment(
+            [
+                box_rect.left_top() + egui::vec2(7.0, 11.0),
+                box_rect.left_top() + egui::vec2(12.0, 4.5),
+            ],
+            stroke,
+        );
+    } else {
+        ui.painter().rect_stroke(
+            box_rect,
+            tokens::RADIUS_CHIP,
+            Stroke::new(1.4_f32, if cb_resp.hovered() { pal.text } else { pal.secondary }),
+        );
+    }
+    if cb_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // Meta / due badge, right inset by s2.
+    let mut meta_w = 0.0;
+    if let Some(m) = meta {
+        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+        let text_w = ui
+            .fonts(|f| f.layout_no_wrap(m.to_string(), font.clone(), pal.text))
+            .size()
+            .x;
+        if let Some(state) = due_state {
+            let badge = tokens::due_badge(state, pal.dark);
+            meta_w = text_w + 2.0 * tokens::S2;
+            let badge_rect = Rect::from_min_size(
+                egui::pos2(
+                    rect.right() - tokens::S2 - meta_w,
+                    rect.center().y - tokens::CHIP_H / 2.0,
+                ),
+                egui::vec2(meta_w, tokens::CHIP_H),
+            );
+            ui.painter()
+                .rect_filled(badge_rect, tokens::RADIUS_CHIP, badge.bg);
+            ui.painter()
+                .text(badge_rect.center(), Align2::CENTER_CENTER, m, font, badge.fg);
+        } else {
+            meta_w = text_w;
+            ui.painter().text(
+                egui::pos2(rect.right() - tokens::S2, rect.center().y),
+                Align2::RIGHT_CENTER,
+                m,
+                font,
+                pal.secondary,
+            );
+        }
+    }
+    // Title: one line, truncated before the meta, vertically
+    // centred on the row (line_height from the UI role).
+    let title_color = if done { pal.secondary } else { pal.text };
+    let title_x = rect.left() + tokens::S2 + 16.0 + tokens::S2;
     let mut job = egui::text::LayoutJob::default();
     job.append(
         title,
         0.0,
         egui::TextFormat {
-            font_id: FontId::proportional(T_BODY),
+            font_id: tokens::TYPE_UI.font_id(),
+            line_height: Some(tokens::TYPE_UI.line_height),
             color: title_color,
             strikethrough: if done {
-                Stroke::new(1.0, pal.muted)
+                Stroke::new(1.0_f32, pal.secondary)
             } else {
                 Stroke::NONE
             },
             ..Default::default()
         },
     );
-    let reserve = if meta.is_some() { 150.0 } else { 40.0 };
-    job.wrap.max_width = (rect.width() - reserve).max(40.0);
+    let reserve = if meta.is_some() {
+        meta_w + 2.0 * tokens::S2
+    } else {
+        tokens::S2
+    };
+    job.wrap.max_width = (rect.right() - title_x - reserve).max(40.0);
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
+    let title_y = rect.center().y - galley.size().y / 2.0;
     ui.painter()
-        .galley(rect.min + egui::vec2(32.0, 7.0), galley, title_color);
-    if let Some(m) = meta {
-        ui.painter().text(
-            rect.right_top() + egui::vec2(-8.0, 15.0),
-            Align2::RIGHT_CENTER,
-            m,
-            FontId::proportional(T_LABEL),
-            pal.muted,
-        );
-    }
-    if resp.changed() {
-        Some(checked)
+        .galley(egui::pos2(title_x, title_y), galley, title_color);
+    if cb_resp.clicked() {
+        Some(!done)
     } else {
         None
     }

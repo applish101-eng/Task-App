@@ -448,13 +448,37 @@ impl SutraApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if card.priority != "none" {
-                                        chip(
-                                            ui,
-                                            crate::board::priority_tint(&pal, &card.priority),
-                                            Some(crate::board::priority_dot(&card.priority)),
-                                            &card.priority,
-                                            pal.secondary,
-                                        );
+                                        // Dot + text-2 label, no chip
+                                        // fill — same as board cards.
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x =
+                                                crate::tokens::S1;
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(
+                                                    crate::tokens::S2,
+                                                    crate::tokens::S2,
+                                                ),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                rect.center(),
+                                                crate::tokens::S2 / 2.0,
+                                                crate::board::priority_dot(
+                                                    &card.priority,
+                                                ),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    crate::board::priority_label(
+                                                        &card.priority,
+                                                    ),
+                                                )
+                                                .size(crate::tokens::TYPE_CAPTION.size)
+                                                .color(crate::tokens::priority_label(
+                                                    pal.dark,
+                                                )),
+                                            );
+                                        });
                                     }
                                     if let Some(iso) = &card.due_date {
                                         if let Some(label) = crate::board::due_label(iso) {

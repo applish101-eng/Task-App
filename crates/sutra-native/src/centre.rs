@@ -12,6 +12,7 @@ use crate::calendar::today_ad;
 use crate::components;
 use crate::icons::Icon;
 use crate::theme::Palette;
+use crate::tokens::{self, DueState};
 
 fn due_label(iso: &str) -> Option<String> {
     let mut parts = iso.split('-');
@@ -22,17 +23,204 @@ fn due_label(iso: &str) -> Option<String> {
     Some(format_bs_en(bs))
 }
 
-fn stat(ui: &mut egui::Ui, pal: &Palette, value: &str, label: &str) {
-    egui::Frame::none()
-        .fill(pal.faint)
-        .rounding(8.0)
-        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(value).size(20.0).strong().color(pal.text));
-                ui.label(RichText::new(label).size(11.5).color(pal.muted));
-            });
-        });
+/// Note reading column cap (skill §3): max 680px at 16px text,
+/// plus 16px before the scrollbar inside the scroll area.
+const NOTE_COL_MAX: f32 = 680.0;
+/// Split panes never go below this text width if the window can
+/// help it (skill §3); the right rail collapses first.
+const SPLIT_PANE_MIN: f32 = 360.0;
+/// Home/Tasks content column.
+const LIST_COL_W: f32 = 860.0;
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        one.to_string()
+    } else {
+        many.to_string()
+    }
+}
+
+fn count_vault_notes(entries: &[crate::vault::VaultEntry]) -> usize {
+    entries
+        .iter()
+        .map(|e| match e {
+            crate::vault::VaultEntry::Note { .. } => 1,
+            crate::vault::VaultEntry::Folder { children, .. } => {
+                count_vault_notes(children)
+            }
+        })
+        .sum()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskGroup {
+    Overdue,
+    Today,
+    Upcoming,
+    NoDate,
+    Completed,
+}
+
+impl TaskGroup {
+    fn label(self) -> &'static str {
+        match self {
+            TaskGroup::Overdue => "Overdue",
+            TaskGroup::Today => "Today",
+            TaskGroup::Upcoming => "Upcoming",
+            TaskGroup::NoDate => "No date",
+            TaskGroup::Completed => "Completed",
+        }
+    }
+}
+
+/// Which group a task belongs in. ISO dates compare
+/// lexicographically, so no parsing is needed here.
+fn task_group(done: bool, due: Option<&str>, today_iso: &str) -> TaskGroup {
+    if done {
+        return TaskGroup::Completed;
+    }
+    match due {
+        None => TaskGroup::NoDate,
+        Some(d) if d < today_iso => TaskGroup::Overdue,
+        Some(d) if d == today_iso => TaskGroup::Today,
+        Some(_) => TaskGroup::Upcoming,
+    }
+}
+
+fn iso_days(iso: &str) -> Option<i64> {
+    let mut parts = iso.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    Some(crate::schedule::days_from_civil(y, m, d))
+}
+
+/// Due-badge state for a task row, same rules as board cards.
+fn due_state(done: bool, due: Option<&str>, today_iso: &str) -> Option<DueState> {
+    let due = due?;
+    if done {
+        return Some(DueState::Done);
+    }
+    let (d, t) = (iso_days(due)?, iso_days(today_iso)?);
+    Some(if d < t && t - d >= 2 {
+        DueState::Overdue2Plus
+    } else if d < t {
+        DueState::Overdue1
+    } else if d - t <= 1 {
+        DueState::TodaySoon
+    } else {
+        DueState::Neutral
+    })
+}
+
+/// Group header: label + count, quiet. Caller adds the gap
+/// before it; S2 follows before the rows.
+fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count: usize) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens::S2;
+        ui.add_space(tokens::S2);
+        ui.label(
+            RichText::new(label)
+                .size(tokens::TYPE_UI.size)
+                .strong()
+                .color(pal.secondary),
+        );
+        ui.label(
+            RichText::new(count.to_string())
+                .size(tokens::TYPE_CAPTION.size)
+                .color(tokens::color::meta_on_canvas(pal.dark)),
+        );
+    });
+    ui.add_space(tokens::S2);
+}
+
+/// Page title at the TYPE_TITLE role (28/36), one left edge,
+/// truncated to `width`.
+fn page_title(ui: &mut egui::Ui, pal: &Palette, text: &str, width: f32) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(
+                tokens::TYPE_TITLE.size,
+                egui::FontFamily::Name("Title-Bold".into()),
+            ),
+            line_height: Some(tokens::TYPE_TITLE.line_height),
+            color: pal.text,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, tokens::TYPE_TITLE.line_height),
+        Sense::hover(),
+    );
+    ui.painter().galley(rect.min, galley, pal.text);
+}
+
+/// Clickable stat tile (Home): value + label, navigates on click.
+fn stat_tile(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    width: f32,
+    value: &str,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(width, tokens::S8 * 2.0), Sense::click());
+    let fill = if resp.hovered() { pal.hover } else { pal.faint };
+    ui.painter()
+        .rect_filled(rect, tokens::RADIUS_CARD, fill);
+    ui.painter().text(
+        rect.min + egui::vec2(tokens::S3, tokens::S3),
+        egui::Align2::LEFT_TOP,
+        value,
+        egui::FontId::new(
+            tokens::TYPE_H2.size,
+            egui::FontFamily::Name("Title-Bold".into()),
+        ),
+        pal.text,
+    );
+    ui.painter().text(
+        rect.min + egui::vec2(tokens::S3, tokens::S3 + tokens::TYPE_H2.line_height),
+        egui::Align2::LEFT_TOP,
+        label,
+        tokens::TYPE_CAPTION.font_id(),
+        pal.secondary,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Split-view state kept in egui temp data (no app.rs field):
+/// proportional scroll sync between the panes, and whether the
+/// right rail was collapsed by Split (so it can be restored when
+/// leaving Split, without fighting a manual reopen).
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RailState {
+    #[default]
+    Untouched,
+    CollapsedBySplit,
+    UserReopened,
+}
+
+#[derive(Clone, Default)]
+struct SplitSync {
+    src_max: f32,
+    rnd_max: f32,
+    last_src: f32,
+    last_rnd: f32,
+    pending_src: Option<f32>,
+    pending_rnd: Option<f32>,
+    expect_src: Option<f32>,
+    expect_rnd: Option<f32>,
+    rail: RailState,
 }
 
 /// Settings slider row: label + px value + custom-painted track
@@ -243,79 +431,242 @@ impl SutraApp {
         }
     }
 
-    /// Editor body in the chosen view. Source and Split edit the same
-    /// buffer; Split shows rendered live on the right. Column width
-    /// comes from Settings (editor_width).
+    /// One editor scroll pane: 16px between text and scrollbar,
+    /// 24px bottom padding (skill §3). `offset` is a one-shot
+    /// scroll position (split sync); passing it every frame would
+    /// fight the user's own scrolling, so callers pass it only
+    /// when the other pane moved. Returns (offset, max offset).
+    fn editor_scroll(
+        ui: &mut egui::Ui,
+        id: &str,
+        offset: Option<f32>,
+        body: impl FnOnce(&mut egui::Ui),
+    ) -> (f32, f32) {
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false]);
+        if let Some(o) = offset {
+            area = area.vertical_scroll_offset(o);
+        }
+        let out = area.show(ui, |ui| {
+            egui::Frame::none()
+                .inner_margin(egui::Margin {
+                    left: 0.0,
+                    right: tokens::S4,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .show(ui, |ui| {
+                    body(ui);
+                    ui.add_space(tokens::S6);
+                });
+        });
+        let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        (out.state.offset.y, max)
+    }
+
+    /// Editor body in the chosen view. Source and Split edit the
+    /// same buffer; Split shows rendered live on the right. The
+    /// reading column is capped at 680px (skill §3) whatever the
+    /// Settings slider says above that.
     fn editor_body(&mut self, ui: &mut egui::Ui, mode: EditorMode) {
         let pal = self.pal();
         let avail_h = ui.available_height();
+        let sync_id = egui::Id::new("lifeos_split_sync");
+        let mut sync: SplitSync = ui
+            .ctx()
+            .data(|d| d.get_temp::<SplitSync>(sync_id))
+            .unwrap_or_default();
+
+        // Right rail: collapse it while Split cannot give each
+        // pane 360px of text; restore it when leaving Split. A
+        // manual reopen during Split is respected until the mode
+        // changes. (The rail is drawn before the centre, so the
+        // collapse lands next frame.)
+        if mode != EditorMode::Split {
+            if sync.rail == RailState::CollapsedBySplit && !self.right_open {
+                self.right_open = true;
+            }
+            sync.rail = RailState::Untouched;
+        } else {
+            let needed = 2.0 * (SPLIT_PANE_MIN + tokens::S4) + tokens::S6;
+            if ui.available_width() < needed {
+                match sync.rail {
+                    RailState::Untouched if self.right_open => {
+                        self.right_open = false;
+                        sync.rail = RailState::CollapsedBySplit;
+                        ui.ctx().request_repaint();
+                    }
+                    RailState::CollapsedBySplit if self.right_open => {
+                        sync.rail = RailState::UserReopened;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         match mode {
             EditorMode::Rendered => {
-                egui::ScrollArea::vertical()
-                    .id_salt("editor_scroll")
-                    .show(ui, |ui| {
-                        let text = self.body_buf.clone();
-                        crate::markdown::render(ui, &pal, &text);
-                        ui.add_space(32.0);
-                    });
+                let text = self.body_buf.clone();
+                Self::editor_scroll(ui, "editor_scroll", None, |ui| {
+                    crate::markdown::render(ui, &pal, &text, true);
+                });
             }
             EditorMode::Source => {
-                egui::ScrollArea::vertical()
-                    .id_salt("editor_scroll")
-                    .show(ui, |ui| {
-                        self.source_edit(ui);
-                    });
+                Self::editor_scroll(ui, "editor_scroll", None, |ui| {
+                    self.source_edit(ui, avail_h);
+                });
             }
             EditorMode::Split => {
-                let total_w = ui.available_width();
-                let pane_w = ((total_w - 25.0) / 2.0).max(120.0);
+                // 24px gutter with a hairline; each pane reserves
+                // its own 16px before its scrollbar.
+                let pane_w = ((ui.available_width() - tokens::S6) / 2.0).max(0.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(pane_w, avail_h),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("editor_scroll_src")
-                                .show(ui, |ui| {
-                                    self.source_edit(ui);
-                                });
-                        },
-                    );
-                    // Hairline divider between the panes.
-                    let (div, _) =
-                        ui.allocate_exact_size(egui::vec2(25.0, avail_h), Sense::hover());
+                    let pending_src = sync.pending_src.take();
+                    let (src_off, src_max) = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(pane_w, avail_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                Self::editor_scroll(
+                                    ui,
+                                    "editor_scroll_src",
+                                    pending_src,
+                                    |ui| self.source_edit(ui, avail_h),
+                                )
+                            },
+                        )
+                        .inner;
+                    sync.src_max = src_max;
+                    // Proportional sync: source moved -> preview
+                    // follows to the same fraction of its scroll
+                    // range. An offset we applied ourselves
+                    // (expect_*) does not bounce back.
+                    if (src_off - sync.last_src).abs() > 0.5 {
+                        let applied = sync
+                            .expect_src
+                            .is_some_and(|e| (e - src_off).abs() <= 2.0);
+                        sync.expect_src = None;
+                        if !applied && src_max > 0.0 {
+                            let target = src_off / src_max * sync.rnd_max;
+                            sync.pending_rnd = Some(target);
+                            sync.expect_rnd = Some(target);
+                        }
+                    }
+                    sync.last_src = src_off;
+
+                    let (div, _) = ui
+                        .allocate_exact_size(egui::vec2(tokens::S6, avail_h), Sense::hover());
                     ui.painter().vline(
                         div.center().x,
                         div.top()..=div.bottom(),
                         Stroke::new(1.0, pal.border),
                     );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(pane_w, avail_h),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("editor_scroll_rnd")
-                                .show(ui, |ui| {
-                                    let text = self.body_buf.clone();
-                                    crate::markdown::render(ui, &pal, &text);
-                                    ui.add_space(32.0);
-                                });
-                        },
-                    );
+
+                    let text = self.body_buf.clone();
+                    let pending_rnd = sync.pending_rnd.take();
+                    let (rnd_off, rnd_max) = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(pane_w, avail_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                Self::editor_scroll(
+                                    ui,
+                                    "editor_scroll_rnd",
+                                    pending_rnd,
+                                    |ui| {
+                                        crate::markdown::render(ui, &pal, &text, true);
+                                    },
+                                )
+                            },
+                        )
+                        .inner;
+                    sync.rnd_max = rnd_max;
+                    if (rnd_off - sync.last_rnd).abs() > 0.5 {
+                        let applied = sync
+                            .expect_rnd
+                            .is_some_and(|e| (e - rnd_off).abs() <= 2.0);
+                        sync.expect_rnd = None;
+                        if !applied && rnd_max > 0.0 {
+                            let target = rnd_off / rnd_max * sync.src_max;
+                            sync.pending_src = Some(target);
+                            sync.expect_src = Some(target);
+                        }
+                    }
+                    sync.last_rnd = rnd_off;
                 });
             }
         }
+        ui.ctx().data_mut(|d| d.insert_temp(sync_id, sync));
     }
 
-    fn source_edit(&mut self, ui: &mut egui::Ui) {
+    /// Source editor: 14/22 mono (TYPE_SOURCE on every run via
+    /// the layouter), zero margin so the text shares the title's
+    /// left edge, Markdown symbols muted and heading lines bold.
+    /// The layouter only styles spans of the same buffer text, so
+    /// editing, autosave and conflict handling are unchanged.
+    fn source_edit(&mut self, ui: &mut egui::Ui, avail_h: f32) {
+        let pal = self.pal();
+        let symbol_color = tokens::color::meta_on_canvas(pal.dark);
+        let text_color = pal.text;
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap_width;
+            for span in crate::markdown::source_spans(text) {
+                let format = match span.kind {
+                    crate::markdown::SpanKind::Normal => egui::TextFormat {
+                        font_id: tokens::TYPE_SOURCE.mono_id(),
+                        line_height: Some(tokens::TYPE_SOURCE.line_height),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                    crate::markdown::SpanKind::Symbol => egui::TextFormat {
+                        font_id: tokens::TYPE_SOURCE.mono_id(),
+                        line_height: Some(tokens::TYPE_SOURCE.line_height),
+                        color: symbol_color,
+                        ..Default::default()
+                    },
+                    // No bold mono face is bundled; the Title
+                    // bold face at source size carries headings.
+                    crate::markdown::SpanKind::Heading => egui::TextFormat {
+                        font_id: egui::FontId::new(
+                            tokens::TYPE_SOURCE.size,
+                            egui::FontFamily::Name("Title-Bold".into()),
+                        ),
+                        line_height: Some(tokens::TYPE_SOURCE.line_height),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                };
+                job.append(&text[span.range], 0.0, format);
+            }
+            if job.sections.is_empty() {
+                job.append(
+                    "",
+                    0.0,
+                    egui::TextFormat {
+                        font_id: tokens::TYPE_SOURCE.mono_id(),
+                        line_height: Some(tokens::TYPE_SOURCE.line_height),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                );
+            }
+            ui.fonts(|f| f.layout_job(job))
+        };
+        let rows = ((avail_h - tokens::S6) / tokens::TYPE_SOURCE.line_height)
+            .ceil()
+            .max(1.0) as usize;
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.body_buf)
-                .font(egui::FontId::monospace(13.5))
+                .font(tokens::TYPE_SOURCE.mono_id())
+                .layouter(&mut layouter)
+                .margin(egui::Margin::ZERO)
                 .frame(false)
                 .hint_text("Start writing…")
                 .desired_width(f32::INFINITY)
-                .desired_rows(28),
+                .desired_rows(rows),
         );
         if resp.changed() {
             self.dirty = true;
@@ -323,13 +674,14 @@ impl SutraApp {
         }
     }
 
-    /// Canvas width for the editor: the Settings column width, doubled
-    /// (plus divider) in Split so each pane keeps the reading width
-    /// when the window allows.
+    /// Canvas width for the editor: reading column capped at
+    /// 680px plus 16px before the scrollbar; Split doubles the
+    /// pane and adds the 24px gutter.
     fn editor_canvas_w(&self, mode: EditorMode) -> f32 {
+        let col = self.editor_width.min(NOTE_COL_MAX) + tokens::S4;
         match mode {
-            EditorMode::Split => self.editor_width * 2.0 + 25.0,
-            _ => self.editor_width,
+            EditorMode::Split => col * 2.0 + tokens::S6,
+            _ => col,
         }
     }
 
@@ -398,7 +750,7 @@ impl SutraApp {
                     }
                 });
                 ui.label(
-                    RichText::new("How notes and pages open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.")
+                    RichText::new("How notes open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.")
                         .size(12.0)
                         .color(pal.muted),
                 );
@@ -568,7 +920,7 @@ impl SutraApp {
                 components::section_label(ui, &pal, "Help");
                 let rows = [
                     ("Ctrl+H", "Home / dashboard"),
-                    ("Ctrl+K", "Search notes, pages, tasks"),
+                    ("Ctrl+K", "Search notes and tasks"),
                     ("Ctrl+N", "New note in the open note's folder"),
                     ("Ctrl+E", "Cycle Source / Split / Rendered"),
                     ("Ctrl+B", "Toggle left sidebar"),
@@ -605,106 +957,307 @@ impl SutraApp {
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            components::canvas(ui, 860.0, |ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new("My Workspace").size(crate::theme::T_HEADING).strong().color(pal.text));
-                ui.label(
-                    RichText::new("Your pages, projects and work")
-                        .size(13.5)
-                        .color(pal.secondary),
-                );
-                ui.add_space(16.0);
-                let today = today_ad();
-                let bs = ad_to_bs(today).ok();
-                ui.label(
-                    RichText::new(format!(
-                        "Today · {} · AD {}-{:02}-{:02}",
-                        bs.map(format_bs_en).unwrap_or_default(),
-                        today.year,
-                        today.month,
-                        today.day
-                    ))
-                    .size(13.0)
-                    .color(pal.secondary),
-                );
-                ui.add_space(12.0);
-                let open_tasks = self.tasks.iter().filter(|t| t.status != "done").count();
-                ui.horizontal(|ui| {
-                    stat(ui, &pal, &self.pages.len().to_string(), "Pages");
-                    stat(ui, &pal, &open_tasks.to_string(), "Open tasks");
-                    stat(ui, &pal, &self.events.len().to_string(), "Events");
-                });
-                ui.add_space(16.0);
-                components::section_label(ui, &pal, "Today");
-                let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
-                let due_today: Vec<(String, String, bool)> = self
-                    .tasks
-                    .iter()
-                    .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
-                    .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
-                    .collect();
-                let events_today: Vec<String> = self
-                    .events
-                    .iter()
-                    .filter(|e| e.start_date == today_iso)
-                    .map(|e| e.title.clone())
-                    .collect();
-                let mut toggles: Vec<(String, bool)> = Vec::new();
-                for (id, title, done) in &due_today {
-                    if let Some(new_done) =
-                        components::task_row(ui, &pal, title, *done, None)
-                    {
-                        toggles.push((id.clone(), new_done));
-                    }
-                }
-                for title in &events_today {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("•").color(pal.accent));
-                        ui.label(RichText::new(title).size(13.5).color(pal.text));
+        let today = today_ad();
+        let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
+        // Collect first; actions apply after the scroll closure.
+        let notes_n = self.pages.len() + count_vault_notes(&self.vault_tree);
+        let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
+        let events_today: Vec<String> = self
+            .events
+            .iter()
+            .filter(|e| e.start_date == today_iso)
+            .map(|e| e.title.clone())
+            .collect();
+        let mut overdue: Vec<(String, String, Option<String>)> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                task_group(t.status == "done", t.due_date.as_deref(), &today_iso)
+                    == TaskGroup::Overdue
+            })
+            .map(|t| (t.id.clone(), t.title.clone(), t.due_date.clone()))
+            .collect();
+        overdue.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
+        let overdue_total = overdue.len();
+        overdue.truncate(5);
+        let mut due_today: Vec<(String, String, bool, Option<String>)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
+            .map(|t| {
+                (
+                    t.id.clone(),
+                    t.title.clone(),
+                    t.status == "done",
+                    t.due_date.clone(),
+                )
+            })
+            .collect();
+        due_today.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
+        let recents: Vec<(String, String)> = self
+            .recents
+            .iter()
+            .map(|id| (id.clone(), self.page_title(id)))
+            .collect();
+
+        #[derive(PartialEq)]
+        enum Act {
+            None,
+            SearchNotes,
+            Tasks,
+            Calendar,
+            NewNote,
+            OpenPage(String),
+        }
+        let mut act = Act::None;
+        let mut toggles: Vec<(String, bool)> = Vec::new();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin {
+                        left: 0.0,
+                        right: tokens::S4,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .show(ui, |ui| {
+                        components::canvas(ui, LIST_COL_W, |ui| {
+                            ui.add_space(tokens::S4);
+                            page_title(ui, &pal, "My Workspace", ui.available_width());
+                            ui.add_space(tokens::S1);
+                            ui.label(
+                                RichText::new("Your notes, projects and work")
+                                    .size(tokens::TYPE_UI.size)
+                                    .color(pal.secondary),
+                            );
+                            ui.add_space(tokens::S4);
+                            let bs = ad_to_bs(today).ok();
+                            ui.label(
+                                RichText::new(format!(
+                                    "Today · {} · AD {}-{:02}-{:02}",
+                                    bs.map(format_bs_en).unwrap_or_default(),
+                                    today.year,
+                                    today.month,
+                                    today.day
+                                ))
+                                .size(tokens::TYPE_UI.size)
+                                .color(pal.secondary),
+                            );
+                            ui.add_space(tokens::S6);
+                            // Clickable stats; the event tile counts
+                            // today's events and says so.
+                            let tile_w =
+                                (ui.available_width() - 2.0 * tokens::S3) / 3.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = tokens::S3;
+                                if stat_tile(
+                                    ui,
+                                    &pal,
+                                    tile_w,
+                                    &notes_n.to_string(),
+                                    &plural(notes_n, "Note", "Notes"),
+                                    "Search notes (Ctrl+K)",
+                                )
+                                .clicked()
+                                {
+                                    act = Act::SearchNotes;
+                                }
+                                if stat_tile(
+                                    ui,
+                                    &pal,
+                                    tile_w,
+                                    &open_n.to_string(),
+                                    &plural(open_n, "Open task", "Open tasks"),
+                                    "Open Tasks",
+                                )
+                                .clicked()
+                                {
+                                    act = Act::Tasks;
+                                }
+                                if stat_tile(
+                                    ui,
+                                    &pal,
+                                    tile_w,
+                                    &events_today.len().to_string(),
+                                    &plural(
+                                        events_today.len(),
+                                        "Event today",
+                                        "Events today",
+                                    ),
+                                    "Open Calendar",
+                                )
+                                .clicked()
+                                {
+                                    act = Act::Calendar;
+                                }
+                            });
+
+                            // Overdue first: it is the work that
+                            // needs attention, and "nothing
+                            // scheduled" must never hide it.
+                            if overdue_total > 0 {
+                                ui.add_space(tokens::S6);
+                                group_header(ui, &pal, "Overdue", overdue_total);
+                                for (id, title, due) in &overdue {
+                                    let meta = due.as_deref().and_then(due_label);
+                                    if let Some(new_done) = components::task_row_due(
+                                        ui,
+                                        &pal,
+                                        title,
+                                        false,
+                                        meta.as_deref(),
+                                        due_state(false, due.as_deref(), &today_iso),
+                                    ) {
+                                        toggles.push((id.clone(), new_done));
+                                    }
+                                }
+                                if overdue_total > overdue.len() {
+                                    let label = format!(
+                                        "+{} more overdue",
+                                        overdue_total - overdue.len()
+                                    );
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), tokens::ROW_H),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            tokens::RADIUS_CONTROL,
+                                            pal.hover,
+                                        );
+                                        ui.ctx().set_cursor_icon(
+                                            egui::CursorIcon::PointingHand,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        egui::pos2(
+                                            rect.left() + tokens::S2 + 16.0 + tokens::S2,
+                                            rect.center().y,
+                                        ),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        tokens::TYPE_UI.font_id(),
+                                        pal.secondary,
+                                    );
+                                    if resp.clicked() {
+                                        act = Act::Tasks;
+                                    }
+                                }
+                            }
+
+                            ui.add_space(tokens::S6);
+                            group_header(
+                                ui,
+                                &pal,
+                                "Today",
+                                due_today.len() + events_today.len(),
+                            );
+                            for (id, title, done, due) in &due_today {
+                                let meta = due.as_deref().and_then(due_label);
+                                if let Some(new_done) = components::task_row_due(
+                                    ui,
+                                    &pal,
+                                    title,
+                                    *done,
+                                    meta.as_deref(),
+                                    due_state(*done, due.as_deref(), &today_iso),
+                                ) {
+                                    toggles.push((id.clone(), new_done));
+                                }
+                            }
+                            for title in &events_today {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), tokens::ROW_H),
+                                    Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    egui::pos2(
+                                        rect.left() + tokens::S2 + 8.0,
+                                        rect.center().y,
+                                    ),
+                                    tokens::S1,
+                                    pal.accent,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(
+                                        rect.left() + tokens::S2 + 16.0 + tokens::S2,
+                                        rect.center().y,
+                                    ),
+                                    egui::Align2::LEFT_CENTER,
+                                    title,
+                                    tokens::TYPE_UI.font_id(),
+                                    pal.text,
+                                );
+                            }
+                            if due_today.is_empty() && events_today.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(tokens::S2);
+                                    ui.label(
+                                        RichText::new("Nothing scheduled for today.")
+                                            .size(tokens::TYPE_UI.size)
+                                            .color(pal.secondary),
+                                    );
+                                });
+                            }
+
+                            ui.add_space(tokens::S6);
+                            group_header(ui, &pal, "Recently opened", recents.len());
+                            if recents.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(tokens::S2);
+                                    ui.label(
+                                        RichText::new(
+                                            "Notes you open will appear here.",
+                                        )
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(pal.secondary),
+                                    );
+                                });
+                            }
+                            for (id, title) in &recents {
+                                if components::nav_row(ui, &pal, Icon::Page, title, false)
+                                    .clicked()
+                                {
+                                    act = Act::OpenPage(id.clone());
+                                }
+                            }
+
+                            ui.add_space(tokens::S6);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = tokens::S2;
+                                if components::primary_button(ui, &pal, "New note")
+                                    .clicked()
+                                {
+                                    act = Act::NewNote;
+                                }
+                                if components::secondary_button(ui, &pal, "Open tasks")
+                                    .clicked()
+                                {
+                                    act = Act::Tasks;
+                                }
+                            });
+                            ui.add_space(tokens::S6);
+                        });
                     });
-                }
-                if due_today.is_empty() && events_today.is_empty() {
-                    ui.label(
-                        RichText::new("Nothing scheduled for today.")
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                }
-                for (id, done) in toggles {
-                    self.toggle_task(&id, done);
-                }
-                ui.add_space(16.0);
-                components::section_label(ui, &pal, "Recently opened");
-                let mut open: Option<String> = None;
-                if self.recents.is_empty() {
-                    ui.label(
-                        RichText::new("Pages you open will appear here.")
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                }
-                for id in self.recents.clone() {
-                    if components::nav_row(ui, &pal, Icon::Page, &self.page_title(&id), false)
-                        .clicked()
-                    {
-                        open = Some(id);
-                    }
-                }
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    if components::primary_button(ui, &pal, "New page").clicked() {
-                        self.create_page_and_open("Untitled");
-                    }
-                    if components::secondary_button(ui, &pal, "Open tasks").clicked() {
-                        self.open_view(TabView::Tasks);
-                    }
-                });
-                if let Some(id) = open {
-                    self.open_view(TabView::Page(id));
-                }
             });
-        });
+
+        for (id, done) in toggles {
+            self.toggle_task(&id, done);
+        }
+        match act {
+            Act::None => {}
+            Act::SearchNotes => {
+                self.search_open = true;
+                self.search_focus = true;
+            }
+            Act::Tasks => self.open_view(TabView::Tasks),
+            Act::Calendar => self.open_view(TabView::Calendar),
+            Act::NewNote => self.new_note(),
+            Act::OpenPage(id) => self.open_view(TabView::Page(id)),
+        }
     }
 
     fn page_view(&mut self, ui: &mut egui::Ui) {
@@ -722,20 +1275,34 @@ impl SutraApp {
         components::canvas(ui, canvas_w, |ui| {
             // No header row: view choice lives in Settings
             // (Default editor view); Ctrl+E cycles per page.
-            ui.add_space(12.0);
-            let title_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.title_buf)
-                    .font(egui::FontId::new(28.0, egui::FontFamily::Name("Title-Bold".into())))
-                    .text_color(pal.text)
-                    .frame(false)
-                    .hint_text("Untitled")
-                    .desired_width(f32::INFINITY),
-            );
+            ui.add_space(tokens::S4);
+            // Title at TYPE_TITLE (28/36), zero margin: same left
+            // edge as the body below.
+            let title_resp = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), tokens::TYPE_TITLE.line_height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.title_buf)
+                                .font(egui::FontId::new(
+                                    tokens::TYPE_TITLE.size,
+                                    egui::FontFamily::Name("Title-Bold".into()),
+                                ))
+                                .text_color(pal.text)
+                                .margin(egui::Margin::ZERO)
+                                .frame(false)
+                                .hint_text("Untitled")
+                                .desired_width(f32::INFINITY),
+                        )
+                    },
+                )
+                .inner;
             if title_resp.changed() {
                 self.dirty = true;
                 self.last_edit = Some(Instant::now());
             }
-            ui.add_space(8.0);
+            ui.add_space(tokens::S4);
             self.editor_body(ui, mode);
         });
     }
@@ -756,30 +1323,30 @@ impl SutraApp {
         let mut reload = false;
         let canvas_w = self.editor_canvas_w(mode);
         components::canvas(ui, canvas_w, |ui| {
-            ui.add_space(12.0);
+            ui.add_space(tokens::S4);
             // No header row: view choice lives in Settings
             // (Default editor view); Ctrl+E cycles per note.
             // Only a real conflict speaks up, with Reload.
             if self.note_conflict {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
                     ui.label(
                         RichText::new("Changed on disk — reload to see the other version")
-                            .size(12.0)
-                            .color(crate::theme::DANGER),
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(tokens::color::error_text(pal.dark)),
                     );
                     if components::secondary_button(ui, &pal, "Reload").clicked() {
                         reload = true;
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
             }
-            ui.label(
-                RichText::new(&stem)
-                    .size(28.0)
-                    .family(egui::FontFamily::Name("Title-Bold".into()))
-                    .color(pal.text),
-            );
-            ui.add_space(8.0);
+            // One title in every mode: the file name at
+            // TYPE_TITLE. A leading H1 in the body is hidden in
+            // Rendered/Split (markdown::render) instead of
+            // showing two titles in a row.
+            page_title(ui, &pal, &stem, ui.available_width());
+            ui.add_space(tokens::S4);
             self.editor_body(ui, mode);
         });
         if reload {
@@ -789,120 +1356,337 @@ impl SutraApp {
 
     fn tasks_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            components::canvas(ui, 860.0, |ui| {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Tasks").size(crate::theme::T_TITLE).strong().color(pal.text));
-                    let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
-                    ui.label(
-                        RichText::new(format!("{open_n} open · {} total", self.tasks.len()))
-                            .size(12.5)
-                            .color(pal.muted),
-                    );
-                });
-                ui.add_space(8.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(280.0, 28.0),
-                    egui::Layout::left_to_right(egui::Align::TOP),
-                    |ui| {
-                        if let Some(idx) = components::segmented(
-                            ui,
-                            &pal,
-                            &["All", "Active", "Completed"],
-                            self.task_filter as usize,
-                        ) {
-                            self.task_filter = idx as u8;
-                        }
-                    },
-                );
-                ui.add_space(12.0);
-                let mut add = false;
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 108.0).max(120.0);
-                    let resp = ui.add_sized(
-                        [w, 32.0],
-                        egui::TextEdit::singleline(&mut self.new_task)
-                            .hint_text("Add a task and press Enter…"),
-                    );
-                    if components::primary_button(ui, &pal, "Add task").clicked() {
-                        add = true;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        add = true;
-                    }
-                });
-                if add && !self.new_task.trim().is_empty() {
-                    let title = self.new_task.trim().to_string();
-                    let created = match &self.db {
-                        Some(db) => db.create_task(&self.workspace_id, &title).ok(),
-                        None => None,
-                    };
-                    if created.is_some() {
-                        self.new_task.clear();
-                        self.reload_tasks();
-                    }
-                }
-                ui.add_space(16.0);
+        let today = today_ad();
+        let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
+        let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
+        let total_n = self.tasks.len();
 
-                let rows: Vec<(String, String, bool, Option<String>)> = self
-                    .tasks
-                    .iter()
-                    .map(|t| {
-                        (
-                            t.id.clone(),
-                            t.title.clone(),
-                            t.status == "done",
-                            t.due_date.clone(),
-                        )
-                    })
-                    .collect();
-                let mut toggles: Vec<(String, bool)> = Vec::new();
-                let render_group = |ui: &mut egui::Ui,
-                                    label: &str,
-                                    want_done: bool,
-                                    toggles: &mut Vec<(String, bool)>| {
-                    let group: Vec<_> = rows.iter().filter(|r| r.2 == want_done).collect();
-                    if group.is_empty() {
-                        return;
-                    }
-                    components::section_label(ui, &pal, label);
-                    for (id, title, done, due) in group {
-                        let meta = due.as_deref().and_then(due_label);
-                        if let Some(new_done) = components::task_row(
-                            ui,
-                            &pal,
-                            title,
-                            *done,
-                            meta.as_deref(),
-                        ) {
-                            toggles.push((id.clone(), new_done));
-                        }
-                    }
-                    ui.add_space(12.0);
-                };
-                if self.task_filter != 2 {
-                    render_group(ui, "To do", false, &mut toggles);
-                }
-                if self.task_filter != 1 {
-                    render_group(ui, "Completed", true, &mut toggles);
-                }
-                if rows.is_empty() {
-                    ui.label(
-                        RichText::new("No tasks yet — add your first one above.")
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                }
-                for (id, done) in toggles {
-                    self.toggle_task(&id, done);
-                }
-            });
+        // Rows grouped Overdue / Today / Upcoming / No date /
+        // Completed, sorted by due date then title inside a group.
+        #[derive(Clone)]
+        struct Row {
+            id: String,
+            title: String,
+            done: bool,
+            due: Option<String>,
+            group: TaskGroup,
+        }
+        let mut rows: Vec<Row> = self
+            .tasks
+            .iter()
+            .map(|t| Row {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                done: t.status == "done",
+                due: t.due_date.clone(),
+                group: task_group(t.status == "done", t.due_date.as_deref(), &today_iso),
+            })
+            .collect();
+        let order = |g: TaskGroup| match g {
+            TaskGroup::Overdue => 0,
+            TaskGroup::Today => 1,
+            TaskGroup::Upcoming => 2,
+            TaskGroup::NoDate => 3,
+            TaskGroup::Completed => 4,
+        };
+        rows.sort_by(|a, b| {
+            order(a.group)
+                .cmp(&order(b.group))
+                .then(a.due.cmp(&b.due))
+                .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
+        let completed_n = rows.iter().filter(|r| r.done).count();
+        // Completed collapses; default collapsed when there are
+        // many, expanded when few. The Completed filter always
+        // shows them expanded — that is what it was picked for.
+        let completed_id = egui::Id::new("lifeos_tasks_completed_open");
+        let mut completed_open: bool = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(completed_id))
+            .unwrap_or(completed_n <= 5);
+        if self.task_filter == 2 {
+            completed_open = true;
+        }
+
+        let mut toggles: Vec<(String, bool)> = Vec::new();
+        let mut add = false;
+        let mut completed_toggled = false;
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin {
+                        left: 0.0,
+                        right: tokens::S4,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .show(ui, |ui| {
+                        components::canvas(ui, LIST_COL_W, |ui| {
+                            ui.add_space(tokens::S4);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = tokens::S3;
+                                page_title(ui, &pal, "Tasks", 120.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(
+                                        ui.available_width(),
+                                        tokens::TYPE_TITLE.line_height,
+                                    ),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{open_n} open · {total_n} total"
+                                            ))
+                                            .size(tokens::TYPE_CAPTION.size)
+                                            .color(tokens::color::meta_on_canvas(
+                                                pal.dark,
+                                            )),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(tokens::S4);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(280.0, tokens::CONTROL_COMPACT_H),
+                                egui::Layout::left_to_right(egui::Align::TOP),
+                                |ui| {
+                                    if let Some(idx) = components::segmented(
+                                        ui,
+                                        &pal,
+                                        &["All", "Active", "Completed"],
+                                        self.task_filter as usize,
+                                    ) {
+                                        self.task_filter = idx as u8;
+                                    }
+                                },
+                            );
+                            ui.add_space(tokens::S4);
+                            // Input at control height with the
+                            // placeholder vertically centred (the
+                            // board's text_input recipe).
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = tokens::S2;
+                                let btn_w = ui
+                                    .fonts(|f| {
+                                        f.layout_no_wrap(
+                                            "Add task".to_string(),
+                                            tokens::TYPE_UI.font_id(),
+                                            pal.text,
+                                        )
+                                        .size()
+                                        .x
+                                    })
+                                    + 2.0 * tokens::S3;
+                                let input_w =
+                                    (ui.available_width() - btn_w - tokens::S2).max(120.0);
+                                let resp = crate::board::text_input(
+                                    ui,
+                                    &pal,
+                                    &mut self.new_task,
+                                    "Add a task and press Enter…",
+                                    input_w,
+                                );
+                                if components::primary_button(ui, &pal, "Add task")
+                                    .clicked()
+                                {
+                                    add = true;
+                                }
+                                if resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    add = true;
+                                }
+                            });
+                            ui.add_space(tokens::S6);
+
+                            if rows.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(tokens::S2);
+                                    ui.label(
+                                        RichText::new(
+                                            "No tasks yet — add your first one above.",
+                                        )
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(pal.secondary),
+                                    );
+                                });
+                            }
+
+                            let mut first_group = true;
+                            for group in [
+                                TaskGroup::Overdue,
+                                TaskGroup::Today,
+                                TaskGroup::Upcoming,
+                                TaskGroup::NoDate,
+                                TaskGroup::Completed,
+                            ] {
+                                if group == TaskGroup::Completed {
+                                    if self.task_filter == 1 {
+                                        continue;
+                                    }
+                                } else if self.task_filter == 2 {
+                                    continue;
+                                }
+                                let group_rows: Vec<&Row> =
+                                    rows.iter().filter(|r| r.group == group).collect();
+                                if group_rows.is_empty() {
+                                    continue;
+                                }
+                                if !first_group {
+                                    ui.add_space(tokens::S5);
+                                }
+                                first_group = false;
+                                if group == TaskGroup::Completed {
+                                    // Collapsible header.
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(
+                                            ui.available_width(),
+                                            tokens::ROW_H,
+                                        ),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            tokens::RADIUS_CONTROL,
+                                            pal.hover,
+                                        );
+                                        ui.ctx().set_cursor_icon(
+                                            egui::CursorIcon::PointingHand,
+                                        );
+                                    }
+                                    let chev = Rect::from_min_size(
+                                        egui::pos2(
+                                            rect.left() + tokens::S2,
+                                            rect.center().y - tokens::ICON_SM / 2.0,
+                                        ),
+                                        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                                    );
+                                    crate::icons::chevron(
+                                        ui.painter(),
+                                        chev,
+                                        pal.secondary,
+                                        completed_open,
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(
+                                            rect.left()
+                                                + tokens::S2
+                                                + tokens::ICON_SM
+                                                + tokens::S2,
+                                            rect.center().y,
+                                        ),
+                                        egui::Align2::LEFT_CENTER,
+                                        group.label(),
+                                        egui::FontId::new(
+                                            tokens::TYPE_UI.size,
+                                            egui::FontFamily::Name(
+                                                "Paragraph-Bold".into(),
+                                            ),
+                                        ),
+                                        pal.secondary,
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(
+                                            rect.left()
+                                                + tokens::S2
+                                                + tokens::ICON_SM
+                                                + tokens::S2
+                                                + ui.fonts(|f| {
+                                                    f.layout_no_wrap(
+                                                        group.label().to_string(),
+                                                        egui::FontId::new(
+                                                            tokens::TYPE_UI.size,
+                                                            egui::FontFamily::Name(
+                                                                "Paragraph-Bold".into(),
+                                                            ),
+                                                        ),
+                                                        pal.text,
+                                                    )
+                                                    .size()
+                                                    .x
+                                                })
+                                                + tokens::S2,
+                                            rect.center().y,
+                                        ),
+                                        egui::Align2::LEFT_CENTER,
+                                        group_rows.len().to_string(),
+                                        tokens::TYPE_CAPTION.font_id(),
+                                        tokens::color::meta_on_canvas(pal.dark),
+                                    );
+                                    if resp.clicked() && self.task_filter != 2 {
+                                        completed_open = !completed_open;
+                                        completed_toggled = true;
+                                    }
+                                    ui.add_space(tokens::S2);
+                                    if !completed_open {
+                                        continue;
+                                    }
+                                } else {
+                                    group_header(
+                                        ui,
+                                        &pal,
+                                        group.label(),
+                                        group_rows.len(),
+                                    );
+                                }
+                                for row in group_rows {
+                                    let meta = row.due.as_deref().and_then(due_label);
+                                    if let Some(new_done) = components::task_row_due(
+                                        ui,
+                                        &pal,
+                                        &row.title,
+                                        row.done,
+                                        meta.as_deref(),
+                                        due_state(
+                                            row.done,
+                                            row.due.as_deref(),
+                                            &today_iso,
+                                        ),
+                                    ) {
+                                        toggles.push((row.id.clone(), new_done));
+                                    }
+                                }
+                            }
+                            if self.task_filter == 1 && open_n == 0 && total_n > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(tokens::S2);
+                                    ui.label(
+                                        RichText::new("No open tasks.")
+                                            .size(tokens::TYPE_UI.size)
+                                            .color(pal.secondary),
+                                    );
+                                });
+                            }
+                            ui.add_space(tokens::S6);
+                        });
+                    });
+            });
+
+        if completed_toggled {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(completed_id, completed_open));
+        }
+        if add && !self.new_task.trim().is_empty() {
+            let title = self.new_task.trim().to_string();
+            let created = match &self.db {
+                Some(db) => db.create_task(&self.workspace_id, &title).ok(),
+                None => None,
+            };
+            if created.is_some() {
+                self.new_task.clear();
+                self.reload_tasks();
+            }
+        }
+        for (id, done) in toggles {
+            self.toggle_task(&id, done);
+        }
     }
 
     /// Ctrl+K search palette: centred overlay, never a tab. Vault
-    /// notes (with snippets) + pages + tasks from the existing search
+    /// notes (with snippets) + tasks from the existing search
     /// logic; arrows + Enter, Esc closes, click opens.
     pub fn search_overlay(&mut self, ctx: &egui::Context) {
         if !self.search_open {
@@ -1017,7 +1801,7 @@ impl SutraApp {
                                 [ui.available_width(), 28.0],
                                 egui::TextEdit::singleline(&mut self.search_query)
                                     .frame(false)
-                                    .hint_text("Search notes, pages, tasks…")
+                                    .hint_text("Search notes and tasks…")
                                     .font(FontId::proportional(15.0)),
                             );
                             if self.search_focus {
@@ -1029,7 +1813,7 @@ impl SutraApp {
                         if self.search_query.trim().is_empty() {
                             ui.label(
                                 RichText::new(
-                                    "Type to search the vault, pages and tasks. ↑↓ to move, Enter to open, Esc to close.",
+                                    "Type to search your notes and tasks. ↑↓ to move, Enter to open, Esc to close.",
                                 )
                                 .size(12.5)
                                 .color(pal.muted),
@@ -1086,7 +1870,7 @@ impl SutraApp {
                                         ui.painter().text(
                                             egui::pos2(rect.right() - 10.0, rect.top() + 9.0),
                                             Align2::RIGHT_TOP,
-                                            hit.kind,
+                                            if hit.kind == "Page" { "Note" } else { hit.kind },
                                             FontId::proportional(11.5),
                                             pal.muted,
                                         );
@@ -1124,4 +1908,53 @@ impl SutraApp {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_grouping_by_due_date() {
+        let today = "2026-12-25";
+        assert_eq!(task_group(false, Some("2026-12-24"), today), TaskGroup::Overdue);
+        assert_eq!(task_group(false, Some("2026-12-25"), today), TaskGroup::Today);
+        assert_eq!(task_group(false, Some("2026-12-26"), today), TaskGroup::Upcoming);
+        assert_eq!(task_group(false, None, today), TaskGroup::NoDate);
+        // Done wins over every date.
+        assert_eq!(task_group(true, Some("2026-12-01"), today), TaskGroup::Completed);
+        assert_eq!(task_group(true, None, today), TaskGroup::Completed);
+    }
+
+    #[test]
+    fn due_state_boundaries() {
+        let today = "2026-12-25";
+        assert_eq!(due_state(false, Some("2026-12-23"), today), Some(DueState::Overdue2Plus));
+        assert_eq!(due_state(false, Some("2026-12-24"), today), Some(DueState::Overdue1));
+        assert_eq!(due_state(false, Some("2026-12-25"), today), Some(DueState::TodaySoon));
+        assert_eq!(due_state(false, Some("2026-12-26"), today), Some(DueState::TodaySoon));
+        assert_eq!(due_state(false, Some("2026-12-27"), today), Some(DueState::Neutral));
+        assert_eq!(due_state(true, Some("2026-12-01"), today), Some(DueState::Done));
+        assert_eq!(due_state(false, None, today), None);
+    }
+
+    #[test]
+    fn plural_and_vault_count() {
+        assert_eq!(plural(1, "Event today", "Events today"), "Event today");
+        assert_eq!(plural(0, "Event today", "Events today"), "Events today");
+        assert_eq!(plural(2, "Note", "Notes"), "Notes");
+        use crate::vault::VaultEntry;
+        let tree = vec![
+            VaultEntry::Note { name: "a".into(), rel_path: "a.md".into() },
+            VaultEntry::Folder {
+                name: "f".into(),
+                rel_path: "f".into(),
+                children: vec![
+                    VaultEntry::Note { name: "b".into(), rel_path: "f/b.md".into() },
+                    VaultEntry::Note { name: "c".into(), rel_path: "f/c.md".into() },
+                ],
+            },
+        ];
+        assert_eq!(count_vault_notes(&tree), 3);
+    }
 }

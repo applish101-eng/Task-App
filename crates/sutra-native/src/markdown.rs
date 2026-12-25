@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::theme::Palette;
+use crate::tokens::{self, TypeRole};
 
 #[derive(Clone, Debug, Default)]
 pub struct Inline {
@@ -444,101 +445,305 @@ pub fn parse(text: &str) -> Vec<Block> {
 }
 
 // ---------- rendering ----------
+//
+// One LayoutJob galley per block: every run carries an explicit
+// line_height from its type role (skill §5), so a paragraph mixing
+// body text, bold, links and inline code keeps one 26px rhythm
+// instead of the uneven gaps word-by-word labels produced. Inline
+// code is 14px mono in the same line box, baseline aligned
+// (valign BOTTOM), with a ~4px background pad each side.
 
+fn heading_role(level: u8) -> TypeRole {
+    match level {
+        1 => tokens::TYPE_H1,
+        2 => tokens::TYPE_H2,
+        _ => tokens::TYPE_H3,
+    }
+}
+
+/// Plain text of the leading H1, if the document starts with one.
+pub fn leading_h1(text: &str) -> Option<String> {
+    match parse(text).first() {
+        Some(Block::Heading(1, runs)) => {
+            Some(runs.iter().map(|r| r.text.as_str()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Drop a leading H1 block. The note view already shows the file
+/// name as its 28/36 title in every mode; rendering the H1 too
+/// gave two titles in a row, and hiding the file name instead
+/// would make the title change text and size between Source and
+/// Rendered. So the H1 is the one that goes (rendered/split only;
+/// the source text itself is untouched).
+fn strip_leading_h1(blocks: &mut Vec<Block>) {
+    if matches!(blocks.first(), Some(Block::Heading(1, _))) {
+        blocks.remove(0);
+    }
+}
+
+fn run_format(
+    pal: &Palette,
+    run: &Inline,
+    role: TypeRole,
+    base_color: egui::Color32,
+    strong_base: bool,
+    heading: bool,
+) -> egui::TextFormat {
+    let family = if heading {
+        egui::FontFamily::Name("Title-Bold".into())
+    } else if run.bold || strong_base {
+        egui::FontFamily::Name("Paragraph-Bold".into())
+    } else if run.italic {
+        egui::FontFamily::Name("Paragraph-Italic".into())
+    } else {
+        egui::FontFamily::Name("Paragraph".into())
+    };
+    let color = if run.link.is_some() { pal.accent } else { base_color };
+    egui::TextFormat {
+        font_id: egui::FontId::new(role.size, family),
+        line_height: Some(role.line_height),
+        color,
+        italics: run.italic && (run.bold || strong_base) && !heading,
+        underline: if run.link.is_some() {
+            egui::Stroke::new(1.0_f32, pal.accent)
+        } else {
+            egui::Stroke::NONE
+        },
+        strikethrough: if run.strike {
+            egui::Stroke::new(1.0_f32, color)
+        } else {
+            egui::Stroke::NONE
+        },
+        ..Default::default()
+    }
+}
+
+/// Render inline runs as one galley. Images break the galley and
+/// render as a chip row between text segments (Phase 2 renders
+/// the image itself).
 fn render_runs(
     ui: &mut egui::Ui,
     pal: &Palette,
     runs: &[Inline],
-    size: f32,
+    role: TypeRole,
     base_color: egui::Color32,
     strong_base: bool,
-    serif: bool,
+    heading: bool,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        // Claude reading rhythm: ~1.65 line height on serif body.
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, (size * 0.38).max(4.0));
-        for run in runs {
-            if let Some((alt, path)) = &run.image {
-                let label = if alt.trim().is_empty() {
-                    format!("Image · {path}")
-                } else {
-                    format!("Image · {}", alt.trim())
-                };
-                egui::Frame::none()
-                    .fill(pal.faint)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(8.0)
-                    .inner_margin(egui::Margin::symmetric(8.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(label).size(12.0).color(pal.secondary));
-                    });
-                continue;
-            }
-            if run.text == "\n" {
-                ui.end_row();
-                continue;
-            }
-            if run.code {
-                let code_bg = if pal.dark { pal.surface } else { pal.faint };
-                let rt = RichText::new(&run.text)
-                    .size((size - 2.5).max(12.0))
-                    .monospace()
-                    .background_color(code_bg)
-                    .color(pal.text);
-                ui.label(rt);
-                continue;
-            }
-            for word in run.text.split(' ') {
-                if word.is_empty() {
-                    continue;
-                }
-                let color = if run.link.is_some() {
-                    pal.accent
-                } else {
-                    base_color
-                };
-                let mut rt = RichText::new(word).size(size).color(color);
-                if serif {
-                    // Real serif faces: bold/italic are font files,
-                    // not egui's colour-only strong / faux italics.
-                    let family = if run.bold || strong_base {
-                        "Paragraph-Bold"
-                    } else if run.italic {
-                        "Paragraph-Italic"
+    let mut segment: Vec<&Inline> = Vec::new();
+    let flush = |ui: &mut egui::Ui, segment: &mut Vec<&Inline>| {
+        if segment.iter().all(|r| r.text.is_empty()) {
+            segment.clear();
+            return;
+        }
+        render_galley(ui, pal, segment, role, base_color, strong_base, heading);
+        segment.clear();
+    };
+    for run in runs {
+        if let Some((alt, path)) = &run.image {
+            flush(ui, &mut segment);
+            let label = if alt.trim().is_empty() {
+                format!("Image · {path}")
+            } else {
+                format!("Image · {}", alt.trim())
+            };
+            egui::Frame::none()
+                .fill(pal.faint)
+                .stroke(egui::Stroke::new(1.0, pal.border))
+                .rounding(tokens::RADIUS_CONTROL)
+                .inner_margin(egui::Margin::symmetric(tokens::S2, tokens::S1))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(label)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    );
+                });
+            continue;
+        }
+        segment.push(run);
+    }
+    flush(ui, &mut segment);
+}
+
+fn render_galley(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    runs: &[&Inline],
+    role: TypeRole,
+    base_color: egui::Color32,
+    strong_base: bool,
+    heading: bool,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    // Section index -> link target, for click hit-testing.
+    let mut links: Vec<Option<String>> = Vec::new();
+    // Section index -> is inline code (chip background painted
+    // below; egui's own text background would step between the
+    // 7px pad glyphs and the 14px code glyphs).
+    let mut code_sections: Vec<bool> = Vec::new();
+    for run in runs {
+        if run.code {
+            // 14px mono (TYPE_SOURCE) in the body line box; the
+            // NBSP pads at half size give ~4px of background each
+            // side without a wrap opportunity inside the chip.
+            let code_size = (role.size - 2.0).max(tokens::TYPE_SOURCE.size);
+            let pad = egui::TextFormat {
+                font_id: egui::FontId::new(code_size / 2.0, egui::FontFamily::Monospace),
+                line_height: Some(role.line_height),
+                color: pal.text,
+                ..Default::default()
+            };
+            job.append("\u{00a0}", 0.0, pad.clone());
+            links.push(run.link.clone());
+            code_sections.push(true);
+            job.append(
+                &run.text,
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::new(code_size, egui::FontFamily::Monospace),
+                    line_height: Some(role.line_height),
+                    color: if run.link.is_some() { pal.accent } else { pal.text },
+                    underline: if run.link.is_some() {
+                        egui::Stroke::new(1.0_f32, pal.accent)
                     } else {
-                        "Paragraph"
-                    };
-                    rt = rt.family(egui::FontFamily::Name(family.into()));
-                    if run.italic && (run.bold || strong_base) {
-                        rt = rt.italics();
-                    }
-                } else {
-                    if run.bold || strong_base {
-                        rt = rt.family(egui::FontFamily::Name("Title-Bold".into()));
-                    }
-                    if run.italic {
-                        rt = rt.italics();
-                    }
+                        egui::Stroke::NONE
+                    },
+                    ..Default::default()
+                },
+            );
+            links.push(run.link.clone());
+            code_sections.push(true);
+            job.append("\u{00a0}", 0.0, pad);
+            links.push(run.link.clone());
+            code_sections.push(true);
+            continue;
+        }
+        job.append(
+            &run.text,
+            0.0,
+            run_format(pal, run, role, base_color, strong_base, heading),
+        );
+        links.push(run.link.clone());
+        code_sections.push(false);
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let has_link = links.iter().any(|l| l.is_some());
+    let sense = if has_link {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
+    // Inline-code chip backgrounds: one rect per row-span of code
+    // glyphs, centred in the line box.
+    if code_sections.iter().any(|c| *c) {
+        let chip_bg = if pal.dark { pal.surface } else { pal.faint };
+        let chip_h = (role.line_height - tokens::S1).min(tokens::TYPE_SOURCE.line_height);
+        for row in &galley.rows {
+            let mut span: Option<(f32, f32)> = None;
+            for glyph in &row.glyphs {
+                let is_code = code_sections
+                    .get(glyph.section_index as usize)
+                    .copied()
+                    .unwrap_or(false);
+                if is_code {
+                    let x0 = glyph.pos.x;
+                    let x1 = glyph.pos.x + glyph.advance_width;
+                    span = Some(match span {
+                        Some((a, _)) => (a, x1),
+                        None => (x0, x1),
+                    });
+                } else if let Some((a, b)) = span.take() {
+                    let chip = egui::Rect::from_min_size(
+                        rect.min
+                            + egui::vec2(a, row.rect.center().y - chip_h / 2.0),
+                        egui::vec2(b - a, chip_h),
+                    );
+                    ui.painter()
+                        .rect_filled(chip, tokens::RADIUS_CHIP, chip_bg);
                 }
-                if run.strike {
-                    rt = rt.strikethrough();
-                }
-                if run.link.is_some() {
-                    rt = rt.underline();
-                    let resp = ui
-                        .add(egui::Label::new(rt).sense(egui::Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
-                        if let Some(url) = &run.link {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                        }
-                    }
-                } else {
-                    ui.label(rt);
-                }
+            }
+            if let Some((a, b)) = span {
+                let chip = egui::Rect::from_min_size(
+                    rect.min + egui::vec2(a, row.rect.center().y - chip_h / 2.0),
+                    egui::vec2(b - a, chip_h),
+                );
+                ui.painter()
+                    .rect_filled(chip, tokens::RADIUS_CHIP, chip_bg);
             }
         }
-    });
+    }
+    ui.painter().galley(rect.min, galley.clone(), base_color);
+    if has_link {
+        let hit_link = |pos: egui::Pos2| -> Option<String> {
+            let local = pos - rect.min;
+            for row in &galley.rows {
+                if local.y < row.rect.top() || local.y > row.rect.bottom() {
+                    continue;
+                }
+                for glyph in &row.glyphs {
+                    if local.x >= glyph.pos.x
+                        && local.x <= glyph.pos.x + glyph.advance_width
+                    {
+                        if let Some(url) = links
+                            .get(glyph.section_index as usize)
+                            .cloned()
+                            .flatten()
+                        {
+                            return Some(url);
+                        }
+                    }
+                }
+            }
+            None
+        };
+        if let Some(pos) = resp.hover_pos() {
+            if hit_link(pos).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+        if resp.clicked() {
+            if let Some(url) = resp.interact_pointer_pos().and_then(hit_link) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+    }
+}
+
+/// Gap before a block (skill §5: paragraph 12, list item 8,
+/// H2 above 32; headings belong to what follows, so the space
+/// under a heading is the next block's smaller gap). The first
+/// block gets no gap — the title above already spaced it.
+fn gap_before(block: &Block, prev: Option<&Block>) -> f32 {
+    if prev.is_none() {
+        return 0.0;
+    }
+    match block {
+        Block::Heading(1 | 2, _) => tokens::S8,
+        Block::Heading(_, _) => tokens::S6,
+        Block::Item { .. } if matches!(prev, Some(Block::Item { .. })) => tokens::S2,
+        Block::Para(_) if matches!(prev, Some(Block::Heading(_, _))) => tokens::S3,
+        _ => tokens::S3,
+    }
+}
+
+fn render_blocks(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    blocks: &[Block],
+    counter: &mut usize,
+    base_color: egui::Color32,
+) {
+    let mut prev: Option<&Block> = None;
+    for block in blocks {
+        ui.add_space(gap_before(block, prev));
+        render_block(ui, pal, block, counter, base_color);
+        prev = Some(block);
+    }
 }
 
 fn render_block(
@@ -550,27 +755,13 @@ fn render_block(
 ) {
     match block {
         Block::Heading(level, runs) => {
-            let size = match level {
-                1 => 26.0,
-                2 => 21.0,
-                3 => 17.0,
-                _ => 15.0,
-            };
-            ui.add_space(match level {
-                1 => 24.0,
-                2 => 20.0,
-                3 => 16.0,
-                _ => 12.0,
-            });
-            render_runs(ui, pal, runs, size, pal.text, true, false);
-            ui.add_space(8.0);
+            render_runs(ui, pal, runs, heading_role(*level), pal.text, true, true);
         }
         Block::Para(runs) => {
             if runs.iter().all(|r| r.text.trim().is_empty() && r.image.is_none()) {
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
             } else {
-                render_runs(ui, pal, runs, 16.0, base_color, false, true);
-                ui.add_space(10.0);
+                render_runs(ui, pal, runs, tokens::TYPE_BODY, base_color, false, false);
             }
         }
         Block::Item {
@@ -579,92 +770,102 @@ fn render_block(
             runs,
         } => {
             ui.horizontal_top(|ui| {
-                ui.add_space(*depth as f32 * 20.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(*depth as f32 * tokens::S6);
+                // Marker slot: one body line tall, marker centred
+                // on the first line (26/2) optically.
+                let line_c = tokens::TYPE_BODY.line_height / 2.0;
                 match marker {
                     Marker::Bullet => {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(18.0, 26.0),
-                            egui::Layout::top_down(egui::Align::Center),
-                            |ui| {
-                                ui.label(RichText::new("•").size(13.0).color(pal.muted));
-                            },
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(tokens::S6, tokens::TYPE_BODY.line_height),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().circle_filled(
+                            egui::pos2(rect.left() + tokens::S2, rect.top() + line_c),
+                            2.5,
+                            tokens::color::meta_on_canvas(pal.dark),
                         );
                     }
                     Marker::Number(n) => {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(22.0, 26.0),
-                            egui::Layout::top_down(egui::Align::RIGHT),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(format!("{n}."))
-                                        .size(16.0)
-                                        .family(egui::FontFamily::Name("Paragraph".into()))
-                                        .color(pal.secondary),
-                                );
-                            },
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(tokens::S6, tokens::TYPE_BODY.line_height),
+                            egui::Sense::hover(),
                         );
-                        ui.add_space(2.0);
+                        ui.painter().text(
+                            egui::pos2(rect.right() - tokens::S2, rect.top() + line_c),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{n}."),
+                            egui::FontId::new(
+                                tokens::TYPE_BODY.size,
+                                egui::FontFamily::Name("Paragraph".into()),
+                            ),
+                            pal.secondary,
+                        );
                     }
                     Marker::Task(done) => {
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(18.0, 26.0),
+                            egui::vec2(tokens::S6, tokens::TYPE_BODY.line_height),
                             egui::Sense::hover(),
                         );
+                        // 16px visual box (skill §4), centred on
+                        // the first line.
                         let box_rect = egui::Rect::from_center_size(
-                            egui::pos2(rect.center().x, rect.top() + 13.0),
-                            egui::vec2(15.0, 15.0),
+                            egui::pos2(rect.left() + tokens::S2 + 4.0, rect.top() + line_c),
+                            egui::vec2(16.0, 16.0),
                         );
                         if *done {
-                            ui.painter().rect_filled(box_rect, 4.0, pal.accent);
+                            ui.painter()
+                                .rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
                             let p = ui.painter();
-                            let s = egui::Stroke::new(1.8, crate::theme::CREAM);
+                            let s = egui::Stroke::new(
+                                1.8_f32,
+                                tokens::color::today_disc(pal.dark).1,
+                            );
                             p.line_segment(
                                 [
-                                    box_rect.left_top() + egui::vec2(3.5, 7.5),
-                                    box_rect.left_top() + egui::vec2(6.5, 10.5),
+                                    box_rect.left_top() + egui::vec2(4.0, 8.0),
+                                    box_rect.left_top() + egui::vec2(7.0, 11.0),
                                 ],
                                 s,
                             );
                             p.line_segment(
                                 [
-                                    box_rect.left_top() + egui::vec2(6.5, 10.5),
-                                    box_rect.left_top() + egui::vec2(11.5, 4.0),
+                                    box_rect.left_top() + egui::vec2(7.0, 11.0),
+                                    box_rect.left_top() + egui::vec2(12.0, 4.5),
                                 ],
                                 s,
                             );
                         } else {
                             ui.painter().rect_stroke(
                                 box_rect,
-                                4.0,
-                                egui::Stroke::new(1.4, pal.muted),
+                                tokens::RADIUS_CHIP,
+                                egui::Stroke::new(1.4_f32, pal.secondary),
                             );
                         }
                     }
                 }
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                     let color = if matches!(marker, Marker::Task(true)) {
-                        pal.muted
+                        pal.secondary
                     } else {
                         base_color
                     };
-                    render_runs(ui, pal, runs, 16.0, color, false, true);
+                    render_runs(ui, pal, runs, tokens::TYPE_BODY, color, false, false);
                 });
             });
-            ui.add_space(6.0);
         }
         Block::Quote(inner) => {
-            ui.add_space(4.0);
             let resp = egui::Frame::none()
                 .inner_margin(egui::Margin {
-                    left: 14.0,
+                    left: tokens::S4,
                     right: 0.0,
-                    top: 2.0,
-                    bottom: 2.0,
+                    top: 0.0,
+                    bottom: 0.0,
                 })
                 .show(ui, |ui| {
-                    for b in inner {
-                        render_block(ui, pal, b, counter, pal.secondary);
-                    }
+                    render_blocks(ui, pal, inner, counter, pal.secondary);
                 });
             let r = resp.response.rect;
             ui.painter().rect_filled(
@@ -673,88 +874,298 @@ fn render_block(
                     egui::pos2(r.left() + 3.0, r.bottom()),
                 ),
                 1.5,
-                egui::Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x57, 140),
+                tokens::color::rgba(0xD9_77_57, 140),
             );
-            ui.add_space(8.0);
         }
         Block::Code(text) => {
-            ui.add_space(4.0);
             *counter += 1;
             let id = *counter;
             egui::Frame::none()
                 .fill(pal.well)
                 .stroke(egui::Stroke::new(1.0, pal.border))
-                .rounding(12.0)
-                .inner_margin(egui::Margin::same(16.0))
+                .rounding(tokens::RADIUS_CARD)
+                .inner_margin(egui::Margin::same(tokens::S4))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal()
                         .id_salt(("md_code", id))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(text)
-                                    .size(13.0)
-                                    .monospace()
-                                    .color(pal.text),
+                            let mut job = egui::text::LayoutJob::default();
+                            job.append(
+                                text,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: tokens::TYPE_SOURCE.mono_id(),
+                                    line_height: Some(tokens::TYPE_SOURCE.line_height),
+                                    color: pal.text,
+                                    ..Default::default()
+                                },
                             );
+                            let galley = ui.fonts(|f| f.layout_job(job));
+                            let (rect, _) =
+                                ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                            ui.painter().galley(rect.min, galley, pal.text);
                         });
                 });
-            ui.add_space(8.0);
         }
         Block::Rule => {
-            ui.add_space(8.0);
-            let y = ui.cursor().top();
-            let r = ui.max_rect();
-            ui.painter()
-                .hline(r.left()..=r.right(), y, egui::Stroke::new(1.0, pal.border));
-            ui.add_space(12.0);
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), tokens::S2),
+                egui::Sense::hover(),
+            );
+            ui.painter().hline(
+                rect.left()..=rect.right(),
+                rect.center().y,
+                egui::Stroke::new(1.0, pal.border),
+            );
         }
         Block::Table { head, rows } => {
-            ui.add_space(4.0);
             *counter += 1;
             let id = *counter;
             egui::Frame::none()
                 .stroke(egui::Stroke::new(1.0, pal.border))
-                .rounding(12.0)
-                .inner_margin(egui::Margin::same(12.0))
+                .rounding(tokens::RADIUS_CARD)
+                .inner_margin(egui::Margin::same(tokens::S3))
                 .show(ui, |ui| {
                     egui::Grid::new(("md_table", id))
-                        .spacing([16.0, 6.0])
+                        .spacing([tokens::S4, tokens::S2])
                         .show(ui, |ui| {
                             for cell in head {
-                                render_runs(ui, pal, cell, 13.5, pal.text, true, true);
+                                render_runs(ui, pal, cell, tokens::TYPE_UI, pal.text, true, false);
                             }
                             ui.end_row();
                             for row in rows {
                                 for cell in row {
-                                    render_runs(ui, pal, cell, 13.5, pal.secondary, false, false);
+                                    render_runs(
+                                        ui,
+                                        pal,
+                                        cell,
+                                        tokens::TYPE_UI,
+                                        pal.secondary,
+                                        false,
+                                        false,
+                                    );
                                 }
                                 ui.end_row();
                             }
                         });
                 });
-            ui.add_space(8.0);
         }
     }
 }
 
-/// Render Markdown text as styled blocks. Empty text shows a quiet hint.
-pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str) {
+/// Render Markdown text as styled blocks. Empty text shows a quiet
+/// hint. `hide_leading_h1` drops a leading H1 because the caller
+/// already shows the note title (see `strip_leading_h1`).
+pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str, hide_leading_h1: bool) {
     if text.trim().is_empty() {
         ui.label(
             RichText::new("Nothing here yet — switch to Source and start writing.")
-                .size(15.0)
+                .size(tokens::TYPE_BODY.size)
                 .family(egui::FontFamily::Name("Paragraph-Italic".into()))
-                .color(pal.muted),
+                .color(tokens::color::meta_on_canvas(pal.dark)),
         );
         return;
     }
-    let blocks = parse(text);
-    let mut counter = 0usize;
-    for block in &blocks {
-        render_block(ui, pal, block, &mut counter, pal.text);
+    let mut blocks = parse(text);
+    if hide_leading_h1 {
+        strip_leading_h1(&mut blocks);
     }
-    ui.add_space(24.0);
+    let mut counter = 0usize;
+    render_blocks(ui, pal, &blocks, &mut counter, pal.text);
+}
+
+// ---------- source tinting ----------
+//
+// Pure span scanner for the Source editor's layouter: Markdown
+// symbols muted, heading text bold, everything else normal. The
+// spans cover the whole input contiguously, so the layouter can
+// append them in order and the galley text is byte-identical to
+// the buffer (editing, cursor and selection are untouched).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanKind {
+    Normal,
+    /// Markdown punctuation: #, -, *, >, `, link brackets/URL.
+    Symbol,
+    /// Heading line text (after the #'s).
+    Heading,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceSpan {
+    pub range: std::ops::Range<usize>,
+    pub kind: SpanKind,
+}
+
+fn push_span(spans: &mut Vec<SourceSpan>, range: std::ops::Range<usize>, kind: SpanKind) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut() {
+        if last.kind == kind && last.range.end == range.start {
+            last.range.end = range.end;
+            return;
+        }
+    }
+    spans.push(SourceSpan { range, kind });
+}
+
+/// Inline symbols inside one line segment: `code`, **bold**,
+/// *italic*, [text](url). Delimiters are Symbol, content Normal.
+fn scan_inline(spans: &mut Vec<SourceSpan>, text: &str, base: usize) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut normal_start = 0usize;
+    let flush = |spans: &mut Vec<SourceSpan>, from: usize, to: usize| {
+        push_span(spans, base + from..base + to, SpanKind::Normal);
+    };
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        // Inline code: `...`
+        if c == '`' {
+            if let Some(end) = text[i + 1..].find('`') {
+                flush(spans, normal_start, i);
+                push_span(spans, base + i..base + i + 1, SpanKind::Symbol);
+                push_span(
+                    spans,
+                    base + i + 1..base + i + 1 + end,
+                    SpanKind::Normal,
+                );
+                push_span(
+                    spans,
+                    base + i + 1 + end..base + i + 2 + end,
+                    SpanKind::Symbol,
+                );
+                i += end + 2;
+                normal_start = i;
+                continue;
+            }
+        }
+        // Link / image: [text](url) — brackets, parens and URL muted.
+        if c == '[' || (c == '!' && bytes.get(i + 1) == Some(&b'[')) {
+            let bracket = if c == '!' { i + 1 } else { i };
+            if let Some(close) = text[bracket..].find("](") {
+                if let Some(paren) = text[bracket + close + 2..].find(')') {
+                    flush(spans, normal_start, i);
+                    push_span(spans, base + i..base + bracket + 1, SpanKind::Symbol);
+                    push_span(
+                        spans,
+                        base + bracket + 1..base + bracket + close,
+                        SpanKind::Normal,
+                    );
+                    let url_end = bracket + close + 2 + paren;
+                    push_span(spans, base + bracket + close..base + url_end + 1, SpanKind::Symbol);
+                    i = url_end + 1;
+                    normal_start = i;
+                    continue;
+                }
+            }
+        }
+        // Emphasis delimiters: **, __, *, _
+        if matches!(c, '*' | '_') {
+            let run = text[i..].chars().take_while(|&ch| ch == c).count();
+            let delim = run.min(2);
+            // Only tint when a closing delimiter exists on the line.
+            if text[i + delim..].contains(&text[i..i + delim]) {
+                flush(spans, normal_start, i);
+                push_span(spans, base + i..base + i + delim, SpanKind::Symbol);
+                i += delim;
+                normal_start = i;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map_or(1, |ch| ch.len_utf8());
+    }
+    flush(spans, normal_start, text.len());
+}
+
+pub fn source_spans(text: &str) -> Vec<SourceSpan> {
+    let mut spans: Vec<SourceSpan> = Vec::new();
+    let mut in_fence = false;
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        let trimmed = content.trim_start();
+        let indent = content.len() - trimmed.len();
+        let line_end = offset + content.len();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            push_span(&mut spans, offset..line_end, SpanKind::Symbol);
+            in_fence = !in_fence;
+        } else if in_fence {
+            push_span(&mut spans, offset..line_end, SpanKind::Normal);
+        } else if let Some(rest) = heading_rest(trimmed) {
+            let hashes = trimmed.len() - rest.len();
+            // Symbol run is "# " — hashes plus the space.
+            let sym = hashes + usize::from(rest.starts_with(' '));
+            push_span(&mut spans, offset..offset + indent + sym, SpanKind::Symbol);
+            push_span(
+                &mut spans,
+                offset + indent + sym..line_end,
+                SpanKind::Heading,
+            );
+        } else {
+            // Block markers at line start: >, -, *, +, 1., - [ ]
+            let mut marker_len = 0usize;
+            let t = trimmed;
+            if t.starts_with('>') {
+                marker_len = 1 + usize::from(t[1..].starts_with(' '));
+            } else if (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ "))
+                || t == "-"
+            {
+                marker_len = if t.len() > 1 { 2 } else { 1 };
+                // Task checkbox: - [ ] / - [x]
+                let after = &t[marker_len.min(t.len())..];
+                if after.starts_with("[ ] ")
+                    || after.starts_with("[x] ")
+                    || after.starts_with("[X] ")
+                {
+                    marker_len += 4;
+                }
+            } else {
+                // Ordered marker: digits then '.' or ')' then space.
+                let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+                if digits > 0
+                    && matches!(t[digits..].chars().next(), Some('.' | ')'))
+                    && t[digits + 1..].starts_with(' ')
+                {
+                    marker_len = digits + 2;
+                }
+            }
+            if marker_len > 0 {
+                push_span(
+                    &mut spans,
+                    offset..offset + indent + marker_len,
+                    SpanKind::Symbol,
+                );
+                scan_inline(
+                    &mut spans,
+                    &content[indent + marker_len..],
+                    offset + indent + marker_len,
+                );
+            } else {
+                scan_inline(&mut spans, content, offset);
+            }
+        }
+        // The newline itself.
+        if line_end < offset + line.len() {
+            push_span(&mut spans, line_end..offset + line.len(), SpanKind::Normal);
+        }
+        offset += line.len();
+    }
+    spans
+}
+
+/// If `line` is an ATX heading, the text after "# ".
+fn heading_rest(line: &str) -> Option<&str> {
+    let hashes = line.chars().take_while(|&c| c == '#').count();
+    if (1..=6).contains(&hashes)
+        && (line.len() == hashes || line[hashes..].starts_with(' '))
+    {
+        Some(&line[hashes..])
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -804,5 +1215,66 @@ mod tests {
             })
             .collect();
         assert_eq!(depths, vec![0, 1]);
+    }
+
+    #[test]
+    fn leading_h1_detected_and_stripped() {
+        assert_eq!(
+            leading_h1("# Waa — Career Map\n\nBody.\n").as_deref(),
+            Some("Waa — Career Map")
+        );
+        assert_eq!(leading_h1("Body first.\n\n# Later\n"), None);
+        assert_eq!(leading_h1("## Not H1\n"), None);
+        assert_eq!(leading_h1(""), None);
+        let mut blocks = parse("# Title\n\nBody.\n\n# Second H1 stays\n");
+        strip_leading_h1(&mut blocks);
+        assert!(matches!(&blocks[0], Block::Para(_)));
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, Block::Heading(1, _))));
+        // No leading H1: nothing stripped.
+        let mut blocks = parse("Body.\n");
+        strip_leading_h1(&mut blocks);
+        assert_eq!(blocks.len(), 1);
+    }
+
+    fn kinds(text: &str) -> Vec<(String, SpanKind)> {
+        source_spans(text)
+            .iter()
+            .map(|s| (text[s.range.clone()].to_string(), s.kind))
+            .collect()
+    }
+
+    #[test]
+    fn source_spans_cover_text_contiguously() {
+        let md = "# Title\n\n- [ ] task with `code` and [link](https://x.dev)\n> quote **bold**\n\n```\n# not heading\n```\n";
+        let spans = source_spans(md);
+        let mut joined = String::new();
+        let mut expect = 0;
+        for s in &spans {
+            assert_eq!(s.range.start, expect, "gap before {s:?}");
+            joined.push_str(&md[s.range.clone()]);
+            expect = s.range.end;
+        }
+        assert_eq!(joined, md);
+    }
+
+    #[test]
+    fn source_spans_tint_symbols_and_headings() {
+        let got = kinds("# Title\n- item `x` [a](u)\n");
+        assert!(got.contains(&("# ".to_string(), SpanKind::Symbol)));
+        assert!(got.contains(&("Title".to_string(), SpanKind::Heading)));
+        assert!(got.contains(&("- ".to_string(), SpanKind::Symbol)));
+        assert!(got.contains(&("`".to_string(), SpanKind::Symbol)));
+        assert!(got.contains(&("x".to_string(), SpanKind::Normal)));
+        // Link brackets + URL are one muted run.
+        assert!(got.contains(&("](u)".to_string(), SpanKind::Symbol)));
+        assert!(got.contains(&("[".to_string(), SpanKind::Symbol)));
+        // Fenced code: # is not a heading.
+        let got = kinds("```\n# code\n```\n");
+        assert!(!got.iter().any(|(_, k)| *k == SpanKind::Heading));
+        // A lone * with no closing delimiter stays normal text.
+        let got = kinds("2 * 3\n");
+        assert!(got.iter().all(|(_, k)| *k == SpanKind::Normal));
     }
 }
