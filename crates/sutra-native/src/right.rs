@@ -44,7 +44,6 @@ struct PanelIntents {
     add_quick: bool,
     toggle_quick_add: bool,
     date_clicked: Option<BsDate>,
-    pick_display: Option<usize>,
     go: Option<TabView>,
     go_today_note: bool,
     toggle_panel: Option<SidePanelKind>,
@@ -536,22 +535,8 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Calendar => {
-                // BS/AD/Full lives in the body: the header has no room
-                // for it beside detach/close at panel width.
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(i) = components::segmented_small(
-                            ui,
-                            pal,
-                            &["BS", "AD", "Full"],
-                            self.cal_display as usize,
-                            126.0,
-                        ) {
-                            it.pick_display = Some(i);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
+                // BS/AD/Full lives only in Settings now
+                // (persisted cal_display); panel is just the grid.
                 if let Some(d) = calendar::compact(
                     ui,
                     &mut self.right_cal,
@@ -789,10 +774,6 @@ impl SutraApp {
                     self.layout_dirty = true;
                 }
             }
-        }
-        if let Some(i) = it.pick_display {
-            self.cal_display = i as u8;
-            self.layout_dirty = true;
         }
         if it.toggle_quick_add {
             self.quick_add_open = !self.quick_add_open;

@@ -318,6 +318,10 @@ impl SutraApp {
                     .max_height(list_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        // Tree rhythm is exact: 32 px rows with NO
+                        // item_spacing gap between folder/file rows.
+                        // Section gaps below are explicit add_space.
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         // ---- Vault: plain .md files, the record for notes ----
                         ui.horizontal(|ui| {
                             components::section_label(ui, &pal, "Vault");

@@ -390,12 +390,15 @@ impl SutraApp {
                             && self.editor_default_mode != mode
                         {
                             self.editor_default_mode = mode;
+                            // Settings is the only view control now:
+                            // apply everywhere, not just new notes.
+                            self.editor_modes.clear();
                             self.layout_dirty = true;
                         }
                     }
                 });
                 ui.label(
-                    RichText::new("How notes and pages open. Rendered hides the Markdown symbols. The top-right icons and Ctrl+E still switch per note.")
+                    RichText::new("How notes and pages open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.")
                         .size(12.0)
                         .color(pal.muted),
                 );
@@ -406,9 +409,8 @@ impl SutraApp {
                         if ui.radio(self.cal_display == value, label).clicked()
                             && self.cal_display != value
                         {
-                            // Same persisted value as the Calendar
-                            // panel's BS/AD/Full segmented control —
-                            // changing either place updates both.
+                            // Persisted cal_display; the Calendar
+                            // panel itself carries no control.
                             self.cal_display = value;
                             self.layout_dirty = true;
                         }
@@ -716,17 +718,11 @@ impl SutraApp {
         }
         let mode_key = format!("page:{page_id}");
         let mode = self.editor_mode(&mode_key);
-        let mut pick_mode: Option<usize> = None;
         let canvas_w = self.editor_canvas_w(mode);
         components::canvas(ui, canvas_w, |ui| {
+            // No header row: view choice lives in Settings
+            // (Default editor view); Ctrl+E cycles per page.
             ui.add_space(12.0);
-            // Header row: only the icon view switch, top-right.
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pick_mode = components::view_switch(ui, &pal, mode.index());
-                });
-            });
-            ui.add_space(8.0);
             let title_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.title_buf)
                     .font(egui::FontId::new(28.0, egui::FontFamily::Name("Title-Bold".into())))
@@ -742,9 +738,6 @@ impl SutraApp {
             ui.add_space(8.0);
             self.editor_body(ui, mode);
         });
-        if let Some(i) = pick_mode {
-            self.set_editor_mode(&mode_key, EditorMode::from_index(i));
-        }
     }
 
     fn note_view(&mut self, ui: &mut egui::Ui) {
@@ -761,14 +754,14 @@ impl SutraApp {
         let mode_key = format!("note:{rel}");
         let mode = self.editor_mode(&mode_key);
         let mut reload = false;
-        let mut pick_mode: Option<usize> = None;
         let canvas_w = self.editor_canvas_w(mode);
         components::canvas(ui, canvas_w, |ui| {
             ui.add_space(12.0);
-            // Header row: icon view switch top-right. No path, no save
-            // text — only a real conflict speaks up, with Reload.
-            ui.horizontal(|ui| {
-                if self.note_conflict {
+            // No header row: view choice lives in Settings
+            // (Default editor view); Ctrl+E cycles per note.
+            // Only a real conflict speaks up, with Reload.
+            if self.note_conflict {
+                ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Changed on disk — reload to see the other version")
                             .size(12.0)
@@ -777,12 +770,9 @@ impl SutraApp {
                     if components::secondary_button(ui, &pal, "Reload").clicked() {
                         reload = true;
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pick_mode = components::view_switch(ui, &pal, mode.index());
                 });
-            });
-            ui.add_space(8.0);
+                ui.add_space(8.0);
+            }
             ui.label(
                 RichText::new(&stem)
                     .size(28.0)
@@ -792,9 +782,6 @@ impl SutraApp {
             ui.add_space(8.0);
             self.editor_body(ui, mode);
         });
-        if let Some(i) = pick_mode {
-            self.set_editor_mode(&mode_key, EditorMode::from_index(i));
-        }
         if reload {
             self.load_note(&rel);
         }
