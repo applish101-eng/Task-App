@@ -155,10 +155,19 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    // QA hook: SUTRA_WINDOW=1365x768 opens at an exact size so
+    // screenshot captures match the window (no empty-root strip).
+    let inner = std::env::var("SUTRA_WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])
+        })
+        .unwrap_or([1280.0, 800.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LifeOS")
-            .with_inner_size([1280.0, 800.0])
+            .with_inner_size(inner)
             .with_min_inner_size([360.0, 560.0]),
         ..Default::default()
     };
