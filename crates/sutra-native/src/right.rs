@@ -78,6 +78,7 @@ fn panel_todo_row(
     let action = components::task_row_due(
         ui,
         pal,
+        id,
         title,
         *done,
         meta.as_deref(),
@@ -156,7 +157,7 @@ impl SutraApp {
             || self.panel_detached.iter().any(|(k, _)| *k == kind)
     }
 
-    pub fn show_right(&mut self, ctx: &egui::Context) {
+    pub fn show_right(&mut self, ctx: &egui::Context, shown_width: f32) {
         // Whether the panel shows at all is decided in main.rs
         // (effective_panels: centre minimum, right collapses
         // first, saved width untouched). Width is the saved
@@ -173,7 +174,9 @@ impl SutraApp {
 
         egui::SidePanel::right("right_panel")
             .resizable(false)
-            .exact_width(self.right_width)
+            // Displayed width: glides between rail and saved
+            // width on open/close (main.rs), exact otherwise.
+            .exact_width(shown_width)
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
@@ -182,47 +185,34 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 // Icon row: panel toggles, separator, centre
-                // openers, collapse. Seven 28px buttons are 196px
-                // — exactly the content width at the 220px panel
-                // minimum — so the gaps and separator shrink away
-                // as the panel narrows instead of clipping the
-                // collapse button (Final Phase 3 reflow).
+                // openers, collapse. Seven 32px icon buttons are
+                // 224px + separator/gaps; at the 220px panel
+                // minimum (196px content) they cannot share one
+                // row, so the centre openers + collapse take a
+                // second row instead of clipping (Phase 5).
                 let row_w = ui.available_width();
-                let sep_w = if row_w >= 220.0 { tokens::S2 } else { 0.0 };
-                let gap = ((row_w - 196.0 - sep_w) / 7.0).clamp(0.0, tokens::S1);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for kind in SidePanelKind::ALL {
-                        let tip = if self.panel_open(kind) {
+                let one_row = row_w >= 240.0;
+                let open_states: Vec<(SidePanelKind, bool)> = SidePanelKind::ALL
+                    .iter()
+                    .map(|k| (*k, self.panel_open(*k)))
+                    .collect();
+                let mut toggles = |ui: &mut egui::Ui, it: &mut PanelIntents| {
+                    for (kind, open) in &open_states {
+                        let tip = if *open {
                             format!("Hide {} panel", kind.label())
                         } else {
                             format!("Show {} panel", kind.label())
                         };
-                        if components::icon_button_active(
-                            ui,
-                            &pal,
-                            kind.icon(),
-                            &tip,
-                            self.panel_open(kind),
-                        )
-                        .clicked()
+                        if components::icon_button_active(ui, &pal, kind.icon(), &tip, *open)
+                            .clicked()
                         {
-                            it.toggle_panel = Some(kind);
+                            it.toggle_panel = Some(*kind);
                         }
                     }
-                    // Separator between panel toggles and centre
-                    // views (dropped at the narrowest widths).
-                    if sep_w > 0.0 {
-                        let (sep, _) = ui.allocate_exact_size(
-                            egui::vec2(sep_w, 28.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().vline(
-                            sep.center().x,
-                            sep.top() + 5.0..=sep.bottom() - 5.0,
-                            Stroke::new(1.0, pal.border),
-                        );
-                    }
+                };
+                let mut openers = |ui: &mut egui::Ui,
+                                   it: &mut PanelIntents,
+                                   collapse: &mut bool| {
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -246,18 +236,40 @@ impl SutraApp {
                         it.go = Some(TabView::Board);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::icon_button(
-                            ui,
-                            &pal,
-                            Icon::PanelLeft,
-                            "Collapse panel",
-                        )
-                        .clicked()
+                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse panel")
+                            .clicked()
                         {
-                            collapse = true;
+                            *collapse = true;
                         }
                     });
-                });
+                };
+                if one_row {
+                    let gap = ((row_w - 224.0 - tokens::S2) / 7.0).clamp(0.0, tokens::S1);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        toggles(ui, &mut it);
+                        let (sep, _) = ui.allocate_exact_size(
+                            egui::vec2(tokens::S2, tokens::ICON_BTN),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.top() + 5.0..=sep.bottom() - 5.0,
+                            Stroke::new(1.0, pal.border),
+                        );
+                        openers(ui, &mut it, &mut collapse);
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S1;
+                        toggles(ui, &mut it);
+                    });
+                    ui.add_space(tokens::S1);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S1;
+                        openers(ui, &mut it, &mut collapse);
+                    });
+                }
                 ui.add_space(8.0);
 
                 egui::ScrollArea::vertical()
@@ -272,31 +284,57 @@ impl SutraApp {
                             .color(pal.muted),
                         );
                     }
-                    for kind in &stack {
-                        // Frameless drop zone: panels stay
-                        // borderless (tone difference only).
-                        let (zone, hover) =
-                            components::drop_zone::<SidePanelKind, _>(ui, |ui| {
-                                self.panel_card(ui, &pal, *kind, &data, &mut it, false);
-                            });
-                        if hover.is_some() {
-                            ui.painter().rect_stroke(
-                                zone.response.rect,
-                                crate::theme::R_MD,
-                                Stroke::new(1.5, pal.accent),
-                            );
+                    // Render list: open panels plus any still
+                    // gliding shut, at their old stack index.
+                    let mut render_list: Vec<(SidePanelKind, bool)> =
+                        stack.iter().map(|k| (*k, true)).collect();
+                    for (kind, idx) in &self.panel_closing {
+                        if !stack.contains(kind) {
+                            let at = (*idx).min(render_list.len());
+                            render_list.insert(at, (*kind, false));
                         }
-                        if let Some(payload) =
-                            zone.response.dnd_release_payload::<SidePanelKind>()
-                        {
-                            if *payload != *kind {
-                                it.reorder = Some((*payload, Some(*kind)));
-                            }
-                        }
-                        // Panels have no background/border; spacing
-                        // alone separates them in the stack.
-                        ui.add_space(20.0);
                     }
+                    let mut still_closing: Vec<(SidePanelKind, usize)> = Vec::new();
+                    for (pos, (kind, open)) in render_list.iter().enumerate() {
+                        // Panels glide open/closed (200ms): the
+                        // body clips to an animated height.
+                        let visible = crate::motion::collapsible(
+                            ui,
+                            egui::Id::new(("side_panel", kind.id())),
+                            *open,
+                            |ui| {
+                                // Frameless drop zone: panels stay
+                                // borderless (tone difference only).
+                                let (zone, hover) =
+                                    components::drop_zone::<SidePanelKind, _>(ui, |ui| {
+                                        self.panel_card(ui, &pal, *kind, &data, &mut it, false);
+                                    });
+                                if hover.is_some() {
+                                    ui.painter().rect_stroke(
+                                        zone.response.rect,
+                                        crate::theme::R_MD,
+                                        Stroke::new(1.5, pal.accent),
+                                    );
+                                }
+                                if let Some(payload) =
+                                    zone.response.dnd_release_payload::<SidePanelKind>()
+                                {
+                                    if *payload != *kind {
+                                        it.reorder = Some((*payload, Some(*kind)));
+                                    }
+                                }
+                            },
+                        );
+                        if !open && visible {
+                            still_closing.push((*kind, pos));
+                        }
+                        if visible {
+                            // Panels have no background/border;
+                            // spacing alone separates them.
+                            ui.add_space(20.0);
+                        }
+                    }
+                    self.panel_closing = still_closing;
                     // Bottom padding so the last panel never sits
                     // flush against the window edge (skill §3).
                     ui.add_space(tokens::S6);
@@ -440,7 +478,7 @@ impl SutraApp {
                 if detached {
                     // Visible grip = the drag handle (skill §9).
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(140.0, tokens::CONTROL_COMPACT_H),
+                        egui::vec2(140.0, tokens::CONTROL_H),
                         egui::Sense::click_and_drag(),
                     );
                     let grip_rect = egui::Rect::from_center_size(
@@ -483,7 +521,7 @@ impl SutraApp {
                                     let (rect, _) = ui.allocate_exact_size(
                                         egui::vec2(
                                             tokens::ICON_MD,
-                                            tokens::CONTROL_COMPACT_H,
+                                            tokens::CONTROL_H,
                                         ),
                                         egui::Sense::hover(),
                                     );
@@ -785,20 +823,7 @@ impl SutraApp {
                     let primary_w =
                         (ui.available_width() - reset_w - tokens::S2).max(40.0);
                     let label = if self.pomodoro.running { "Pause" } else { "Start" };
-                    if ui
-                        .add_sized(
-                            [primary_w, tokens::CONTROL_H],
-                            egui::Button::new(
-                                RichText::new(label)
-                                    .size(tokens::TYPE_UI.size)
-                                    .color(pal.on_primary),
-                            )
-                            .fill(pal.primary)
-                            .stroke(Stroke::NONE)
-                            .rounding(tokens::RADIUS_CONTROL),
-                        )
-                        .clicked()
-                    {
+                    if components::primary_button_wide(ui, pal, label, primary_w).clicked() {
                         if self.pomodoro.running {
                             self.pomodoro.pause();
                         } else {
@@ -837,9 +862,13 @@ impl SutraApp {
     fn apply_panel_intents(&mut self, it: PanelIntents, selected_iso: &str) {
         if let Some(kind) = it.toggle_panel {
             if self.panel_open(kind) {
+                if let Some(idx) = self.panel_stack.iter().position(|k| *k == kind) {
+                    self.panel_closing.push((kind, idx));
+                }
                 self.panel_stack.retain(|k| *k != kind);
                 self.panel_detached.retain(|(k, _)| *k != kind);
             } else {
+                self.panel_closing.retain(|(k, _)| *k != kind);
                 // New panels stack on top of the others.
                 self.panel_stack.insert(0, kind);
                 self.right_open = true;
@@ -847,6 +876,9 @@ impl SutraApp {
             self.layout_dirty = true;
         }
         if let Some(kind) = it.close_panel {
+            if let Some(idx) = self.panel_stack.iter().position(|k| *k == kind) {
+                self.panel_closing.push((kind, idx));
+            }
             self.panel_stack.retain(|k| *k != kind);
             self.panel_detached.retain(|(k, _)| *k != kind);
             self.layout_dirty = true;

@@ -8,7 +8,7 @@ use eframe::egui::{self, RichText};
 use sutra_core::calendar::{ad_to_bs, bs_weekday, format_bs_en, AdDate};
 
 use crate::app::SutraApp;
-use crate::board::{task_card_face, DragItem};
+use crate::board::{task_card_face_lifted, DragItem};
 use crate::components;
 use crate::icons::Icon;
 use crate::theme::Palette;
@@ -149,11 +149,14 @@ impl SutraApp {
                                                 .unwrap_or_else(|| t.title.clone()),
                                             None => t.title.clone(),
                                         };
-                                        if ui
-                                            .add(egui::Button::new(
-                                                RichText::new(label).size(12.0),
-                                            ).fill(pal.surface).rounding(crate::theme::R_SM))
-                                            .clicked()
+                                        if components::chip_button(
+                                            ui,
+                                            &pal,
+                                            &label,
+                                            false,
+                                            Some(pal.surface),
+                                        )
+                                        .clicked()
                                         {
                                             open_task = Some(t.id.clone());
                                         }
@@ -363,11 +366,13 @@ impl SutraApp {
                                             if i > 0 {
                                                 ui.add_space(crate::tokens::S2);
                                             }
+                                            let drag_id = egui::Id::new(("sched", &t.id));
+                                            let lifted = ui.ctx().is_being_dragged(drag_id);
                                             let inner = ui.dnd_drag_source(
-                                                egui::Id::new(("sched", &t.id)),
+                                                drag_id,
                                                 DragItem::Task(t.id.clone()),
                                                 |ui| {
-                                                    task_card_face(
+                                                    task_card_face_lifted(
                                                         ui,
                                                         pal,
                                                         &t.title,
@@ -381,9 +386,23 @@ impl SutraApp {
                                                         inner_w
                                                             - 2.0
                                                                 * crate::tokens::S3,
+                                                        lifted,
                                                     );
                                                 },
                                             );
+                                            if lifted {
+                                                let r = inner.response.rect;
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    crate::tokens::RADIUS_CARD,
+                                                    pal.faint,
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    r,
+                                                    crate::tokens::RADIUS_CARD,
+                                                    egui::Stroke::new(1.0, pal.border),
+                                                );
+                                            }
                                             if inner.response.clicked() {
                                                 *open_task = Some(t.id.clone());
                                             }
@@ -493,19 +512,75 @@ impl SutraApp {
                     }
                     for card in &cards {
                         let done = card.status == "done";
+                        // One ROW_H row, hover fades in; the
+                        // shared checkbox draws its tick and the
+                        // title strikes through (200ms).
+                        let (row_rect, row_resp) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+                            egui::Sense::hover(),
+                        );
+                        let hover_t = crate::motion::hover_t(
+                            ui,
+                            row_resp.id,
+                            ui.rect_contains_pointer(row_rect),
+                        );
+                        if hover_t > 0.0 {
+                            ui.painter().rect_filled(
+                                row_rect,
+                                crate::tokens::RADIUS_CONTROL,
+                                crate::motion::lerp(
+                                    egui::Color32::TRANSPARENT,
+                                    pal.hover,
+                                    hover_t,
+                                ),
+                            );
+                        }
+                        ui.allocate_ui_at_rect(row_rect, |ui| {
                         ui.horizontal(|ui| {
-                            let mut checked = done;
-                            if ui.checkbox(&mut checked, "").changed() {
+                            ui.spacing_mut().item_spacing.x = crate::tokens::CONTROL_GAP;
+                            ui.add_space(crate::tokens::S2);
+                            let (hit, cb_resp) = ui.allocate_exact_size(
+                                egui::vec2(
+                                    crate::tokens::HIT_MIN,
+                                    crate::tokens::HIT_MIN,
+                                ),
+                                egui::Sense::click(),
+                            );
+                            let box_rect = egui::Rect::from_center_size(
+                                hit.center(),
+                                egui::vec2(16.0, 16.0),
+                            );
+                            let check_t = components::paint_checkbox(
+                                ui,
+                                &pal,
+                                box_rect,
+                                done,
+                                cb_resp.hovered(),
+                                egui::Id::new(("task_check", &card.task_id)),
+                            );
+                            if cb_resp.clicked() {
                                 toggle = Some(card.task_id.clone());
                             }
+                            let title_color =
+                                crate::motion::lerp(pal.text, pal.secondary, check_t);
                             let resp = ui.add(
                                 egui::Label::new(
                                     RichText::new(&card.title)
-                                        .size(13.5)
-                                        .color(if done { pal.muted } else { pal.text }),
+                                        .size(crate::tokens::TYPE_UI.size)
+                                        .color(title_color),
                                 )
                                 .sense(egui::Sense::click()),
                             );
+                            let strike_t = ((check_t - 0.5) * 2.0).clamp(0.0, 1.0);
+                            if strike_t > 0.0 {
+                                ui.painter().hline(
+                                    resp.rect.left()
+                                        ..=(resp.rect.left()
+                                            + resp.rect.width() * strike_t),
+                                    resp.rect.center().y,
+                                    egui::Stroke::new(1.0_f32, pal.secondary),
+                                );
+                            }
                             if resp.clicked() {
                                 open_task = Some(card.task_id.clone());
                             }
@@ -598,6 +673,7 @@ impl SutraApp {
                                     }
                                 },
                             );
+                        });
                         });
                         let r = ui.max_rect();
                         let y = ui.cursor().top();

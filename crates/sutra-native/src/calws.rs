@@ -217,8 +217,14 @@ impl SutraApp {
     /// their own row instead of crushing the title lines.
     fn cal_header_controls(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
+        // One row, one height, one centre line (Phase 5):
+        // chevrons (32x32 icon buttons), Today (secondary) and
+        // Week/Month/Day (segmented) all CONTROL_H with
+        // CONTROL_GAP between them, right edge shared with the
+        // Add event row above.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let seg = ui.allocate_ui(egui::vec2(228.0, tokens::CONTROL_COMPACT_H), |ui| {
+            ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
+            let seg = ui.allocate_ui(egui::vec2(228.0, tokens::CONTROL_H), |ui| {
                 components::segmented(ui, &pal, &["Week", "Month", "Day"], self.cal_mode as usize)
             });
             if let Some(m) = seg.inner {
@@ -240,26 +246,14 @@ impl SutraApp {
                 self.cal_scroll_pending = true;
                 self.reload_cal_events(false);
             }
-            let (r, resp) = ui.allocate_exact_size(
-                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-                egui::Sense::click(),
-            );
-            if resp.hovered() {
-                ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-            }
-            crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
-            if resp.clicked() {
+            if components::icon_button(ui, &pal, crate::icons::Icon::ChevronRight, "Next")
+                .clicked()
+            {
                 self.cal_step(1);
             }
-            let (r, resp) = ui.allocate_exact_size(
-                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-                egui::Sense::click(),
-            );
-            if resp.hovered() {
-                ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-            }
-            crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
-            if resp.clicked() {
+            if components::icon_button(ui, &pal, crate::icons::Icon::ChevronLeft, "Previous")
+                .clicked()
+            {
                 self.cal_step(-1);
             }
         });
@@ -545,26 +539,27 @@ impl SutraApp {
                                 )
                             }))
                         };
-                        // Disc diameter fits the number with s1 of
-                        // padding each side, never under 20px.
-                        let disc_d = (num_g.size().x + 2.0 * tokens::S1).max(20.0);
+                        // One neat pill around the number (Phase
+                        // 5): badge height, badge side padding,
+                        // never crowding the month word after it.
+                        let disc_d = (num_g.size().x + 2.0 * tokens::BADGE_PAD_X).max(20.0);
                         // A long month name in a narrow column
                         // would spill into the neighbouring day;
                         // the header line already names the month.
                         if let Some(g) = &mon_g {
-                            if disc_d + tokens::S1 + g.size().x > col_w {
+                            if disc_d + tokens::S2 + g.size().x > col_w {
                                 mon_g = None;
                             }
                         }
                         let total = disc_d
-                            + mon_g.as_ref().map(|g| tokens::S1 + g.size().x).unwrap_or(0.0);
+                            + mon_g.as_ref().map(|g| tokens::S2 + g.size().x).unwrap_or(0.0);
                         let start_x = cx - total / 2.0;
                         let cy = date_y + tokens::TYPE_UI.line_height / 2.0;
-                        p.circle_filled(
+                        let pill = egui::Rect::from_center_size(
                             egui::pos2(start_x + disc_d / 2.0, cy),
-                            disc_d / 2.0,
-                            disc_fill,
+                            egui::vec2(disc_d, tokens::BADGE_H),
                         );
+                        p.rect_filled(pill, tokens::BADGE_H / 2.0, disc_fill);
                         // Number centred in the disc; month word
                         // starts exactly s1 after the disc edge.
                         let num_pos = egui::pos2(
@@ -574,7 +569,7 @@ impl SutraApp {
                         p.galley(num_pos, num_g, disc_text);
                         if let Some(g) = mon_g {
                             let mon_pos = egui::pos2(
-                                start_x + disc_d + tokens::S1,
+                                start_x + disc_d + tokens::S2,
                                 cy - g.size().y / 2.0,
                             );
                             p.galley(mon_pos, g, color::today_word(pal.dark));
@@ -1273,12 +1268,13 @@ impl SutraApp {
         let mut do_delete = false;
         let editing = self.ev_id.is_some();
 
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("event_editor"));
         egui::Window::new("")
             .id(egui::Id::new("event_editor"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(500.0, 600.0))
             .frame(
                 egui::Frame::none()
@@ -1288,6 +1284,7 @@ impl SutraApp {
                     .inner_margin(egui::Margin::same(tokens::S6)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if editing { "Event" } else { "New event" })
@@ -1310,7 +1307,9 @@ impl SutraApp {
                             .font(egui::TextStyle::Heading),
                     );
                     ui.add_space(tokens::S2);
-                    ui.checkbox(&mut self.ev_all_day, "All-day");
+                    if components::checkbox(ui, &pal, self.ev_all_day, "All-day") {
+                        self.ev_all_day = !self.ev_all_day;
+                    }
                     ui.add_space(tokens::S2);
 
                     // Dates: AD and BS fields kept in sync both ways.
@@ -1400,15 +1399,13 @@ impl SutraApp {
 
                     ui.label(RichText::new("Category").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(tokens::CONTROL_GAP, tokens::CONTROL_GAP);
                         for (key, label) in CATEGORIES {
                             let selected = self.ev_category == key;
                             let tint = cat_tint(&pal, key, None);
-                            let btn = egui::Button::new(
-                                RichText::new(label).size(tokens::TYPE_CAPTION.size).color(pal.text),
-                            )
-                                .fill(if selected { tint } else { pal.faint })
-                                .rounding(tokens::RADIUS_CONTROL);
-                            if ui.add(btn).clicked() {
+                            if components::chip_button(ui, &pal, label, selected, Some(tint))
+                                .clicked()
+                            {
                                 self.ev_category = key.to_string();
                             }
                         }

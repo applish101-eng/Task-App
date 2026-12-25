@@ -1,82 +1,97 @@
-//! Reusable visual components built on the theme tokens. Every screen uses
-//! these — no screen invents its own button, row or tab styling.
+//! Reusable visual components built on the theme tokens. Every
+//! screen uses these — no screen invents its own button, input,
+//! dropdown, row or tab styling (Final Phase 5).
 //!
-//! The taste system, applied: one button pair (primary is the only
-//! filled accent in a view; every secondary takes the one tonal style),
-//! one row recipe, one segmented control, sentence-case labels, and
-//! quiet hover/press answers on everything clickable.
+//! The one button system: every button, input and dropdown is
+//! CONTROL_H (32) high with CONTROL_PAD_X (12) side padding,
+//! RADIUS_CONTROL (8) corners and TYPE_UI (13) text. Icon-only
+//! buttons are ICON_BTN (32×32) with a visible hover fill.
+//! Segmented controls are 32 outside with 28 equal-width
+//! segments. Controls in a row share one height and centre
+//! line with CONTROL_GAP (8) gaps — callers put them in a
+//! centre-aligned row and set item_spacing.x to the gap token.
+//!
+//! Motion (motion.rs): hover fades and press shades over
+//! 100ms, the segmented highlight slides over 150ms, the
+//! checkbox tick draws then strikes over 200ms. Hover never
+//! moves layout. With Animations off everything is instant.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui};
 
-use crate::icons::{self, Icon, ICON_MD, ICON_SM};
-use crate::theme::{Palette, R_MD, R_SM, T_BODY, T_LABEL};
+use crate::icons::{self, Icon, ICON_MD};
+use crate::motion;
+use crate::theme::{Palette, R_MD};
 use crate::tokens::{self, DueState};
 
 /// A quiet sentence-case label above a group — never tracked capitals.
 pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .size(T_LABEL)
+            .size(tokens::TYPE_CAPTION.size)
             .color(tokens::color::meta_on_canvas(pal.dark))
             .strong(),
     );
     ui.add_space(tokens::S2);
 }
 
-fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
+/// Row background with the shared hover fade: active fill wins,
+/// otherwise transparent fades to the hover fill (100ms).
+fn paint_row_bg(ui: &Ui, id: egui::Id, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
     if active {
-        // Selected row: raised warm fill + cream text (Claude style),
-        // never a colour block.
-        ui.painter().rect_filled(rect, R_SM, pal.accent_bg);
-    } else if hovered {
-        ui.painter().rect_filled(rect, R_SM, pal.hover);
+        // Selected row: raised warm fill + cream text (Claude
+        // style), never a colour block.
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+    } else {
+        let t = motion::hover_t(ui, id, hovered);
+        if t > 0.0 {
+            ui.painter().rect_filled(
+                rect,
+                tokens::RADIUS_CONTROL,
+                motion::lerp(Color32::TRANSPARENT, pal.hover, t),
+            );
+        }
     }
 }
 
-/// Full-width navigation row: icon + label, 32 px, subtle active/hover.
+/// Full-width navigation row: icon + label, ROW_H, subtle
+/// active/hover. Used in popups and Home recents.
 pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool) -> Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
-    paint_row_bg(ui, rect, pal, active, resp.hovered());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tokens::ROW_H),
+        Sense::click(),
+    );
+    paint_row_bg(ui, resp.id, rect, pal, active, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
+    let icon_rect = Rect::from_min_size(
+        rect.min + egui::vec2(tokens::S2, (tokens::ROW_H - ICON_MD) / 2.0),
+        egui::vec2(ICON_MD, ICON_MD),
+    );
     icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
-    let text_color = if active { pal.text } else { pal.secondary };
+    let text_color = if active || resp.hovered() {
+        pal.text
+    } else {
+        pal.secondary
+    };
     p.text(
-        rect.min + egui::vec2(32.0, 14.0),
+        egui::pos2(rect.left() + tokens::S8, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(T_BODY),
+        tokens::TYPE_UI.font_id(),
         text_color,
     );
     resp
 }
 
-/// Nav-style action row (New page / New note): plus icon, calmer than a button.
-pub fn action_row(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
-    paint_row_bg(ui, rect, pal, false, resp.hovered());
-    let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
-    icons::paint(p, Icon::Plus, icon_rect, pal.secondary);
-    p.text(
-        rect.min + egui::vec2(32.0, 14.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
-        pal.secondary,
-    );
-    resp
-}
-
-/// Small square icon button with hover background.
+/// Small square icon button (32×32) with a visible hover fill
+/// that fades in, and a press shade.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
     icon_button_active(ui, pal, icon, tooltip, false)
 }
 
-/// Icon button with an active state (raised warm fill + cream icon),
-/// for icon tab rows where the open view must read at a glance.
+/// Icon button with an active state (raised warm fill + cream
+/// icon), for icon tab rows where the open view must read at a
+/// glance.
 pub fn icon_button_active(
     ui: &mut Ui,
     pal: &Palette,
@@ -84,8 +99,25 @@ pub fn icon_button_active(
     tooltip: &str,
     active: bool,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    paint_row_bg(ui, rect, pal, active, resp.hovered());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN), Sense::click());
+    if active {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+    } else {
+        let fill = motion::state_fill(
+            ui,
+            resp.id,
+            Color32::TRANSPARENT,
+            pal.hover,
+            pal.accent_bg,
+            resp.hovered(),
+            resp.is_pointer_button_down_on(),
+        );
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+        }
+    }
     let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
     icons::paint(
         ui.painter(),
@@ -100,94 +132,188 @@ pub fn icon_button_active(
     resp.on_hover_text(tooltip)
 }
 
-/// The one button pair. Primary is the only filled accent in a view;
-/// secondary is tonal with a hairline. Both step on hover and press
-/// on click. Labels are a verb and an object ("Add event", "Sync now").
-fn painted_button(
-    ui: &mut Ui,
-    label: &str,
-    fill: impl Fn(bool, bool) -> Color32,
+// ---------------------------------------------------------------------------
+// The button family. One painter, four tones. Labels are a verb
+// and an object ("Add event", "Sync now").
+// ---------------------------------------------------------------------------
+
+struct ButtonTone {
+    base: Color32,
+    hover: Color32,
+    press: Color32,
     stroke: Option<Stroke>,
-    text_color: Color32,
-) -> Response {
-    let font = FontId::proportional(13.0);
-    let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), text_color))
-        .size()
-        .x;
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(text_w + 24.0, 32.0), Sense::click());
+    text: Color32,
+    hover_text: Option<Color32>,
+}
+
+fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>) -> Response {
+    let font = tokens::TYPE_UI.font_id();
+    let w = match width {
+        Some(w) => w,
+        None => {
+            ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), tone.text))
+                .size()
+                .x
+                + 2.0 * tokens::CONTROL_PAD_X
+        }
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
+    let fill = motion::state_fill(
+        ui,
+        resp.id,
+        tone.base,
+        tone.hover,
+        tone.press,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
-    p.rect_filled(rect, R_SM, fill(resp.hovered(), resp.is_pointer_button_down_on()));
-    if let Some(s) = stroke {
-        p.rect_stroke(rect, R_SM, s);
+    if fill.a() > 0 {
+        p.rect_filled(rect, tokens::RADIUS_CONTROL, fill);
     }
-    p.text(rect.center(), Align2::CENTER_CENTER, label, font, text_color);
+    if let Some(s) = tone.stroke {
+        p.rect_stroke(rect, tokens::RADIUS_CONTROL, s);
+    }
+    let text_color = match tone.hover_text {
+        Some(ht) => motion::lerp(
+            tone.text,
+            ht,
+            motion::hover_t(ui, resp.id, resp.hovered()),
+        ),
+        None => tone.text,
+    };
+    // Long labels in a fixed-width button truncate, never spill.
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: text_color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = (w - 2.0 * tokens::CONTROL_PAD_X).max(0.0);
+    job.wrap.max_rows = 1;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    p.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        text_color,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
+fn primary_tone(pal: &Palette) -> ButtonTone {
+    ButtonTone {
+        base: pal.primary,
+        hover: pal.primary_hover,
+        press: pal.primary_press,
+        stroke: None,
+        text: pal.on_primary,
+        hover_text: None,
+    }
+}
+
+fn secondary_tone(pal: &Palette) -> ButtonTone {
+    ButtonTone {
+        base: pal.surface,
+        hover: pal.hover,
+        press: pal.faint,
+        stroke: Some(Stroke::new(1.0, pal.border)),
+        text: pal.text,
+        hover_text: None,
+    }
+}
+
+/// Primary: the only filled accent in a view (cream on dark).
 pub fn primary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
-    let (fill, hover, press) = (pal.primary, pal.primary_hover, pal.primary_press);
+    painted_button(ui, label, primary_tone(pal), None)
+}
+
+/// Primary stretched to `width` (timer Start/Pause shares its
+/// row with Reset; both stay CONTROL_H on one centre line).
+pub fn primary_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) -> Response {
+    painted_button(ui, label, primary_tone(pal), Some(width))
+}
+
+/// Secondary: tonal surface with a hairline.
+pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    painted_button(ui, label, secondary_tone(pal), None)
+}
+
+/// Secondary stretched to the full available width, so panel
+/// actions share the panel content edges.
+pub fn secondary_button_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let w = ui.available_width();
+    painted_button(ui, label, secondary_tone(pal), Some(w))
+}
+
+/// Ghost: no fill at rest, hover fill fades in, text brightens.
+/// For quiet actions that must still be a real 32px button.
+pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     painted_button(
         ui,
         label,
-        |hovered, pressed| {
-            if pressed {
-                press
-            } else if hovered {
-                hover
-            } else {
-                fill
-            }
+        ButtonTone {
+            base: Color32::TRANSPARENT,
+            hover: pal.hover,
+            press: pal.accent_bg,
+            stroke: None,
+            text: pal.secondary,
+            hover_text: Some(pal.text),
         },
         None,
-        pal.on_primary,
     )
 }
 
-pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
-    let (surface, hover, faint) = (pal.surface, pal.hover, pal.faint);
-    painted_button(
-        ui,
-        label,
-        |hovered, pressed| {
-            if pressed {
-                faint
-            } else if hovered {
-                hover
-            } else {
-                surface
-            }
-        },
-        Some(Stroke::new(1.0, pal.border)),
-        pal.text,
-    )
+/// Danger: secondary shape, error-text label (measured 4.5:1
+/// on the raised surface). Delete confirmations use this —
+/// never a raw egui button with its own metrics.
+pub fn danger_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let mut tone = secondary_tone(pal);
+    tone.text = tokens::color::error_text(pal.dark);
+    painted_button(ui, label, tone, None)
 }
 
-/// Secondary button stretched to the full available width, so
-/// panel actions share the panel content edges (round 13).
-pub fn secondary_button_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), tokens::CONTROL_H),
-        Sense::click(),
-    );
-    let fill = if resp.is_pointer_button_down_on() {
-        pal.faint
-    } else if resp.hovered() {
-        pal.hover
+/// Selectable chip-button (column picker, event category,
+/// overdue strip): same 32/12/8/13 metrics, selected = filled.
+/// `selected_fill` lets categories keep their tint; None uses
+/// the accent background.
+pub fn chip_button(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    selected: bool,
+    selected_fill: Option<Color32>,
+) -> Response {
+    let tone = if selected {
+        ButtonTone {
+            base: selected_fill.unwrap_or(pal.accent_bg),
+            hover: selected_fill.unwrap_or(pal.accent_bg),
+            press: pal.faint,
+            stroke: Some(Stroke::new(1.0, pal.accent)),
+            text: pal.text,
+            hover_text: None,
+        }
     } else {
-        pal.surface
+        ButtonTone {
+            base: pal.faint,
+            hover: pal.hover,
+            press: pal.accent_bg,
+            stroke: Some(Stroke::new(1.0, pal.border)),
+            text: pal.secondary,
+            hover_text: Some(pal.text),
+        }
     };
-    let p = ui.painter();
-    p.rect_filled(rect, tokens::RADIUS_CONTROL, fill);
-    p.rect_stroke(rect, tokens::RADIUS_CONTROL, Stroke::new(1.0, pal.border));
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        tokens::TYPE_UI.font_id(),
-        pal.text,
-    );
-    resp
+    painted_button(ui, label, tone, None)
 }
 
 /// The one shared single-line input (Final Phase 2): 32 high,
@@ -225,12 +351,12 @@ pub fn text_input_font(
     } else {
         ui.available_width()
     };
-    let inner_w = (width - 2.0 * tokens::S3).max(0.0);
+    let inner_w = (width - 2.0 * tokens::CONTROL_PAD_X).max(0.0);
     let out = egui::Frame::none()
         .fill(pal.well)
         .stroke(Stroke::new(1.0, pal.border))
         .rounding(tokens::RADIUS_CONTROL)
-        .inner_margin(egui::Margin::symmetric(tokens::S3, 0.0))
+        .inner_margin(egui::Margin::symmetric(tokens::CONTROL_PAD_X, 0.0))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(inner_w, tokens::CONTROL_H),
@@ -256,6 +382,116 @@ pub fn text_input_font(
         );
     }
     out.inner
+}
+
+/// The one shared dropdown: CONTROL_H high, CONTROL_PAD_X side
+/// padding, RADIUS_CONTROL, TYPE_UI text — the same box as a
+/// secondary button, with a chevron. Wraps egui's ComboBox but
+/// pins every metric from tokens (theme.rs sets interact_size
+/// and button_padding to match, so the popup rows are 32 too).
+pub fn dropdown<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    id_salt: impl std::hash::Hash,
+    shown: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let _ = pal;
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(egui::RichText::new(shown).size(tokens::TYPE_UI.size))
+        .width(width)
+        .height(320.0)
+        .show_ui(ui, body)
+        .inner
+}
+
+/// Paint the shared checkbox box (16 visual, RADIUS_CHIP) with
+/// the tick drawing itself over MOTION_CHECK_SECS: fill fades
+/// in while the tick strokes on. `id` must be stable for the
+/// thing being ticked (task id), not its row position, so the
+/// animation survives regrouping.
+pub fn paint_checkbox(
+    ui: &Ui,
+    pal: &Palette,
+    box_rect: Rect,
+    checked: bool,
+    hovered: bool,
+    id: egui::Id,
+) -> f32 {
+    let t = motion::bool_t(ui.ctx(), id.with("check"), checked, tokens::MOTION_CHECK_SECS);
+    let p = ui.painter();
+    if t > 0.0 {
+        p.rect_filled(
+            box_rect,
+            tokens::RADIUS_CHIP,
+            motion::lerp(Color32::TRANSPARENT, pal.accent, t),
+        );
+    }
+    if t < 1.0 {
+        p.rect_stroke(
+            box_rect,
+            tokens::RADIUS_CHIP,
+            Stroke::new(
+                1.4_f32,
+                motion::lerp(
+                    if hovered { pal.text } else { pal.secondary },
+                    pal.accent,
+                    t,
+                ),
+            ),
+        );
+    }
+    // Tick polyline, drawn by arc length: short leg first.
+    // The first half of the progress draws the tick; the
+    // second half is the strike-through's turn (task_row).
+    let draw = (t * 2.0).clamp(0.0, 1.0);
+    if draw > 0.0 {
+        let a = box_rect.left_top() + egui::vec2(4.0, 8.0);
+        let b = box_rect.left_top() + egui::vec2(7.0, 11.0);
+        let c = box_rect.left_top() + egui::vec2(12.0, 4.5);
+        let stroke = Stroke::new(1.8_f32, tokens::color::today_disc(pal.dark).1);
+        let l1 = a.distance(b);
+        let l2 = b.distance(c);
+        let total = (l1 + l2) * draw;
+        if total <= l1 {
+            p.line_segment([a, a + (b - a) * (total / l1)], stroke);
+        } else {
+            p.line_segment([a, b], stroke);
+            p.line_segment([b, b + (c - b) * ((total - l1) / l2)], stroke);
+        }
+    }
+    t
+}
+
+/// The one shared checkbox row: CONTROL_H high, 16 box in a
+/// HIT_MIN hit area, S2 gap, TYPE_UI label. Returns true when
+/// clicked (the caller flips the value). Replaces every raw
+/// egui checkbox (Settings, card/event editors, sync).
+pub fn checkbox(ui: &mut Ui, pal: &Palette, checked: bool, label: &str) -> bool {
+    let font = tokens::TYPE_UI.font_id();
+    let text_w = ui
+        .fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), pal.text))
+        .size()
+        .x;
+    let w = tokens::HIT_MIN + tokens::S2 + text_w;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
+    let box_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + tokens::HIT_MIN / 2.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    paint_checkbox(ui, pal, box_rect, checked, resp.hovered(), resp.id);
+    ui.painter().text(
+        egui::pos2(rect.left() + tokens::HIT_MIN + tokens::S2, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        pal.text,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 /// The one shared badge pill (Final Phase 2): 20 high, 6 side
@@ -395,12 +631,6 @@ impl HoverPopup {
     }
 }
 
-/// Task row: 32px (skill §4 row), hover fill with 8px inner
-/// padding, 16px checkbox visual in a 28px hit area centred on
-/// the title's first line, meta right-aligned. With a `DueState`
-/// the meta renders as a due badge (tokens, 4.5:1); without one
-/// it is quiet secondary text. Returns the new done state when
-/// the checkbox is clicked.
 /// What a to-do row asked for this frame (Final Phase 4: the same
 /// row everywhere — tick, click to edit, right-click to delete
 /// with confirmation).
@@ -411,19 +641,18 @@ pub struct RowAction {
     pub delete: bool,
 }
 
-pub fn task_row(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    done: bool,
-    meta: Option<&str>,
-) -> RowAction {
-    task_row_due(ui, pal, title, done, meta, None)
-}
-
+/// Task row: ROW_H (32), hover fill fades in, 16px checkbox
+/// visual in a HIT_MIN hit area centred on the title's first
+/// line, meta right-aligned. With a `DueState` the meta renders
+/// as a due badge (tokens, 4.5:1); without one it is quiet
+/// secondary text. Ticking draws the tick, then strikes the
+/// title through (200ms); unticking reverses it. `id` is the
+/// task's stable id so the tick animation survives regrouping.
+#[allow(clippy::too_many_arguments)]
 pub fn task_row_due(
     ui: &mut Ui,
     pal: &Palette,
+    id: &str,
     title: &str,
     done: bool,
     meta: Option<&str>,
@@ -433,46 +662,29 @@ pub fn task_row_due(
         egui::vec2(ui.available_width(), tokens::ROW_H),
         Sense::click(),
     );
-    if ui.rect_contains_pointer(rect) {
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
-    }
-    // Checkbox: 16 visual, 28 hit, both centred on the row —
+    paint_row_bg(
+        ui,
+        row_resp.id,
+        rect,
+        pal,
+        false,
+        ui.rect_contains_pointer(rect),
+    );
+    // Checkbox: 16 visual, HIT_MIN hit, both centred on the row —
     // the title's single line is centred too, so box and text
     // share one optical centre (skill §2).
-    let cb_center = egui::pos2(
-        rect.left() + tokens::S2 + 8.0,
-        rect.center().y,
-    );
+    let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, rect.center().y);
     let hit = Rect::from_center_size(cb_center, egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN));
     let cb_resp = ui.interact(hit, ui.next_auto_id(), Sense::click());
     let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
-    if done {
-        ui.painter()
-            .rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
-        let p = ui.painter();
-        let stroke = Stroke::new(1.8_f32, tokens::color::today_disc(pal.dark).1);
-        p.line_segment(
-            [
-                box_rect.left_top() + egui::vec2(4.0, 8.0),
-                box_rect.left_top() + egui::vec2(7.0, 11.0),
-            ],
-            stroke,
-        );
-        p.line_segment(
-            [
-                box_rect.left_top() + egui::vec2(7.0, 11.0),
-                box_rect.left_top() + egui::vec2(12.0, 4.5),
-            ],
-            stroke,
-        );
-    } else {
-        ui.painter().rect_stroke(
-            box_rect,
-            tokens::RADIUS_CHIP,
-            Stroke::new(1.4_f32, if cb_resp.hovered() { pal.text } else { pal.secondary }),
-        );
-    }
+    let check_t = paint_checkbox(
+        ui,
+        pal,
+        box_rect,
+        done,
+        cb_resp.hovered(),
+        egui::Id::new(("task_check", id)),
+    );
     if cb_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -512,9 +724,17 @@ pub fn task_row_due(
         }
     }
     // Title: one line, truncated before the meta, vertically
-    // centred on the row (line_height from the UI role).
-    let title_color = if done { pal.secondary } else { pal.text };
+    // centred on the row (line_height from the UI role). Colour
+    // quiets as the tick draws; the strike-through sweeps in
+    // the second half of the check progress.
+    let title_color = motion::lerp(pal.text, pal.secondary, check_t);
     let title_x = rect.left() + tokens::S2 + 16.0 + tokens::S2;
+    let reserve = if meta.is_some() {
+        meta_w + 2.0 * tokens::S2
+    } else {
+        tokens::S2
+    };
+    let wrap_w = (rect.right() - title_x - reserve).max(40.0);
     let mut job = egui::text::LayoutJob::default();
     job.append(
         title,
@@ -523,38 +743,33 @@ pub fn task_row_due(
             font_id: tokens::TYPE_UI.font_id(),
             line_height: Some(tokens::TYPE_UI.line_height),
             color: title_color,
-            strikethrough: if done {
-                Stroke::new(1.0_f32, pal.secondary)
-            } else {
-                Stroke::NONE
-            },
             ..Default::default()
         },
     );
-    let reserve = if meta.is_some() {
-        meta_w + 2.0 * tokens::S2
-    } else {
-        tokens::S2
-    };
-    job.wrap.max_width = (rect.right() - title_x - reserve).max(40.0);
+    job.wrap.max_width = wrap_w;
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
     let title_y = rect.center().y - galley.size().y / 2.0;
+    let title_w = galley.size().x;
     ui.painter()
         .galley(egui::pos2(title_x, title_y), galley, title_color);
+    let strike_t = ((check_t - 0.5) * 2.0).clamp(0.0, 1.0);
+    if strike_t > 0.0 {
+        let y = rect.center().y;
+        ui.painter().hline(
+            title_x..=(title_x + title_w * strike_t),
+            y,
+            Stroke::new(1.0_f32, pal.secondary),
+        );
+    }
     // A truncated title carries its full text as a tooltip
     // (Final Phase 3: long titles truncate, never clip silently).
-    let natural_w = ui
-        .fonts(|f| {
-            f.layout_no_wrap(
-                title.to_string(),
-                tokens::TYPE_UI.font_id(),
-                title_color,
-            )
+    let natural_w = ui.fonts(|f| {
+        f.layout_no_wrap(title.to_string(), tokens::TYPE_UI.font_id(), title_color)
             .size()
             .x
-        });
-    if natural_w > (rect.right() - title_x - reserve).max(40.0) {
+    });
+    if natural_w > wrap_w {
         let title_rect = Rect::from_min_max(
             egui::pos2(title_x, rect.top()),
             egui::pos2(rect.right() - reserve, rect.bottom()),
@@ -606,86 +821,18 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter().galley(rect.min, galley, color);
-    let natural_w = ui
-        .fonts(|f| f.layout_no_wrap(text.to_string(), font, color).size().x);
+    let natural_w = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font, color).size().x);
     if natural_w > width {
         resp.on_hover_text(text);
     }
 }
 
-/// Collapsible section on the panel background itself — no box. A heading
-/// row, the body, and one hairline divider underneath, so the right sidebar
-/// reads as one unified companion panel instead of stacked cards.
-pub fn section(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    open: &mut bool,
-    body: impl FnOnce(&mut Ui),
-) {
-    section_extra(ui, pal, title, open, 0.0, |_| {}, body)
-}
-
-/// Section whose header carries a right-aligned control (icon button,
-/// small segmented toggle). Clicks on the control never collapse the
-/// section; the rest of the header row still toggles it.
-pub fn section_extra(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    open: &mut bool,
-    extra_w: f32,
-    extra: impl FnOnce(&mut Ui),
-    body: impl FnOnce(&mut Ui),
-) {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, R_SM, pal.hover);
-    }
-    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(ICON_SM, ICON_SM));
-    icons::chevron(ui.painter(), chev, pal.muted, *open);
-    ui.painter().text(
-        rect.min + egui::vec2(22.0, 12.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(13.0),
-        pal.text,
-    );
-    let extra_left = rect.right() - extra_w;
-    if extra_w > 0.0 {
-        let extra_rect = Rect::from_min_size(
-            egui::pos2(extra_left, rect.top() - 2.0),
-            egui::vec2(extra_w, 28.0),
-        );
-        ui.allocate_ui_at_rect(extra_rect, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), extra);
-        });
-    }
-    if resp.clicked() {
-        let on_extra = resp
-            .interact_pointer_pos()
-            .is_some_and(|pos| extra_w > 0.0 && pos.x >= extra_left);
-        if !on_extra {
-            *open = !*open;
-        }
-    }
-    if *open {
-        ui.add_space(4.0);
-        body(ui);
-    }
-    ui.add_space(8.0);
-    let y = ui.cursor().top();
-    let r = ui.max_rect();
-    ui.painter().hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
-    ui.add_space(8.0);
-}
-
 /// Segmented control: equal segments on a faint track; the
-/// selected segment is an elevated pill. 32px outside with 28px
-/// segments, so it shares a centre line with buttons and inputs
-/// in the same toolbar row (Final Phase 3 board header; the one
-/// height everywhere). Returns the clicked index.
+/// selected segment is an elevated pill that slides to the new
+/// segment over 150ms. CONTROL_H outside, SEGMENT_H segments,
+/// so it shares a centre line with buttons and inputs in the
+/// same toolbar row. Width is the caller's available width.
+/// Returns the clicked index.
 pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), tokens::CONTROL_H),
@@ -694,15 +841,42 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
     ui.painter()
         .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
     let seg_w = rect.width() / labels.len() as f32;
+    // Highlight slides between segments (index space, so a
+    // resize mid-slide still lands exactly).
+    let anim = motion::value(
+        ui.ctx(),
+        resp.id.with("segment"),
+        selected as f32,
+        tokens::MOTION_SLIDE_SECS,
+    );
+    let hl = Rect::from_min_size(
+        rect.min + egui::vec2(seg_w * anim + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
+        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+    );
+    ui.painter()
+        .rect_filled(hl, tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD, pal.elevated);
+    ui.painter().rect_stroke(
+        hl,
+        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        Stroke::new(1.0, pal.border),
+    );
+    let pointer = resp.hover_pos();
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
         let seg = Rect::from_min_size(
-            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
-            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
+            rect.min + egui::vec2(seg_w * i as f32 + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
+            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
         );
-        if i == selected {
-            ui.painter().rect_filled(seg, 6.0, pal.elevated);
-            ui.painter().rect_stroke(seg, 6.0, Stroke::new(1.0, pal.border));
+        let hovered = pointer.is_some_and(|pos| seg.contains(pos)) && i != selected;
+        if hovered {
+            let t = motion::hover_t(ui, resp.id.with(("seg_hover", i)), true);
+            ui.painter().rect_filled(
+                seg,
+                tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+                motion::lerp(Color32::TRANSPARENT, pal.hover, t),
+            );
+        } else {
+            let _ = motion::hover_t(ui, resp.id.with(("seg_hover", i)), false);
         }
         ui.painter().text(
             seg.center(),
@@ -719,13 +893,15 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
             }
         }
     }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     clicked
 }
 
 /// Thin progress bar (timer): track + accent fill.
 pub fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(rect, 3.0, pal.faint);
     let w = rect.width() * frac.clamp(0.0, 1.0);
     if w > 0.5 {
@@ -752,7 +928,7 @@ pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
                 Color32::from_rgba_unmultiplied(40, 32, 24, 16)
             },
         })
-        .inner_margin(egui::Margin::same(12.0))
+        .inner_margin(egui::Margin::same(tokens::S3))
         .show(ui, body);
 }
 
@@ -771,38 +947,6 @@ pub fn canvas(ui: &mut Ui, max_w: f32, body: impl FnOnce(&mut Ui)) {
     } else {
         body(ui);
     }
-}
-
-/// Nav row with a quiet right-aligned hint (e.g. a keyboard shortcut).
-pub fn nav_row_hint(
-    ui: &mut Ui,
-    pal: &Palette,
-    icon: Icon,
-    label: &str,
-    hint: &str,
-    active: bool,
-) -> Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
-    paint_row_bg(ui, rect, pal, active, resp.hovered());
-    let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
-    icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
-    p.text(
-        rect.min + egui::vec2(32.0, 14.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(T_BODY),
-        if active { pal.text } else { pal.secondary },
-    );
-    p.text(
-        rect.right_center() - egui::vec2(8.0, 0.0),
-        Align2::RIGHT_CENTER,
-        hint,
-        FontId::proportional(11.5),
-        pal.muted,
-    );
-    resp
 }
 
 #[cfg(test)]
@@ -858,4 +1002,3 @@ mod tests {
         assert!(p.open);
     }
 }
-

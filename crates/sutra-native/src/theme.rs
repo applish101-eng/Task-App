@@ -360,10 +360,16 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg:
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(S2, S1);
-    style.spacing.button_padding =
-        egui::vec2(S3, (tokens::CONTROL_H - tokens::TYPE_UI.line_height) / 2.0);
+    style.spacing.item_spacing = egui::vec2(tokens::CONTROL_GAP, S1);
+    // One button system (Final Phase 5): egui's own widgets
+    // (menus, dropdowns, selectable labels) get the same
+    // metrics as components.rs — CONTROL_H high, CONTROL_PAD_X
+    // side padding, TYPE_UI text (Button style above).
+    style.spacing.button_padding = egui::vec2(
+        tokens::CONTROL_PAD_X,
+        (tokens::CONTROL_H - tokens::TYPE_UI.line_height) / 2.0,
+    );
     style.spacing.indent = S4;
-    style.spacing.interact_size = egui::vec2(36.0, tokens::CONTROL_COMPACT_H);
+    style.spacing.interact_size = egui::vec2(40.0, tokens::CONTROL_H);
     ctx.set_style(style);
 }

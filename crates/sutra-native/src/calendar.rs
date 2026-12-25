@@ -150,26 +150,15 @@ pub fn show(
         _ => String::new(),
     };
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(
-            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-            egui::Sense::click(),
-        );
-        if resp.hovered() {
-            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-        }
-        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
-        if resp.clicked() {
+        ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
+        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronLeft, "Previous month")
+            .clicked()
+        {
             state.step(-1);
         }
-        let (r, resp) = ui.allocate_exact_size(
-            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-            egui::Sense::click(),
-        );
-        if resp.hovered() {
-            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-        }
-        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
-        if resp.clicked() {
+        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronRight, "Next month")
+            .clicked()
+        {
             state.step(1);
         }
         ui.add_space(tokens::S2);
@@ -262,8 +251,15 @@ pub fn show(
                 let p = ui.painter();
                 if is_selected {
                     p.rect_filled(rect, 0.0, pal.accent_bg);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0.0, pal.hover);
+                } else {
+                    let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+                    if t > 0.0 {
+                        p.rect_filled(
+                            rect,
+                            0.0,
+                            crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                        );
+                    }
                 }
                 // BS day number (H3); today gets a disc in the
                 // measured today colours (cream on clay was
@@ -275,9 +271,9 @@ pub fn show(
                     let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     let disc = egui::Rect::from_min_size(
                         rect.min + egui::vec2(tokens::S1, tokens::S1),
-                        egui::vec2(tokens::CONTROL_COMPACT_H, tokens::CONTROL_COMPACT_H),
+                        egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
                     );
-                    p.circle_filled(disc.center(), tokens::CONTROL_COMPACT_H / 2.0, disc_fill);
+                    p.circle_filled(disc.center(), tokens::HIT_MIN / 2.0, disc_fill);
                     p.text(
                         disc.center(),
                         egui::Align2::CENTER_CENTER,
@@ -404,72 +400,91 @@ pub fn compact(
 
     let meta = color::meta_on_canvas(pal.dark);
     // ---- header: prev / month name / next / Today ----
+    // One row of 32px controls (Phase 5); Today drops to its
+    // own right-aligned row when the panel is too narrow for
+    // chevrons + month + Today on one centre line.
+    let title = if ad_mode {
+        format!(
+            "{} {}",
+            AD_MONTHS_FULL[(state.ad_month - 1) as usize], state.ad_year
+        )
+    } else {
+        format!("{} {}", BS_MONTHS[(state.month - 1) as usize], state.year)
+    };
+    let title_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(
+                title.clone(),
+                egui::FontId::proportional(tokens::TYPE_UI.size),
+                pal.text,
+            )
+            .size()
+            .x
+        })
+        + tokens::S2;
+    let today_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(
+                "Today".to_string(),
+                tokens::TYPE_UI.font_id(),
+                pal.text,
+            )
+            .size()
+            .x
+        })
+        + 2.0 * tokens::CONTROL_PAD_X;
+    let header_fits = ui.available_width()
+        >= 2.0 * tokens::ICON_BTN + title_w + today_w + 3.0 * tokens::CONTROL_GAP;
+    let mut go_today = false;
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(
-            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-            egui::Sense::click(),
-        );
-        if resp.hovered() {
-            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-        }
-        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
-        if resp.clicked() {
+        ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
+        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronLeft, "Previous month")
+            .clicked()
+        {
             if ad_mode {
                 state.step_ad(-1);
             } else {
                 state.step(-1);
             }
         }
-        let title = if ad_mode {
-            format!(
-                "{} {}",
-                AD_MONTHS_FULL[(state.ad_month - 1) as usize], state.ad_year
-            )
-        } else {
-            format!("{} {}", BS_MONTHS[(state.month - 1) as usize], state.year)
-        };
         ui.label(
-            egui::RichText::new(title)
+            egui::RichText::new(&title)
                 .size(tokens::TYPE_UI.size)
                 .strong()
                 .color(pal.text),
         );
-        let (r, resp) = ui.allocate_exact_size(
-            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
-            egui::Sense::click(),
-        );
-        if resp.hovered() {
-            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
-        }
-        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
-        if resp.clicked() {
+        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronRight, "Next month")
+            .clicked()
+        {
             if ad_mode {
                 state.step_ad(1);
             } else {
                 state.step(1);
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("Today")
-                            .size(tokens::TYPE_CAPTION.size)
-                            .color(pal.secondary),
-                    )
-                    .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CONTROL),
-                )
-                .clicked()
-            {
-                *state = CalState::current();
-                if let Some(t) = today_bs {
-                    clicked = Some(t);
+        if header_fits {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::components::secondary_button(ui, &pal, "Today").clicked() {
+                    go_today = true;
                 }
-            }
-        });
+            });
+        }
     });
+    if !header_fits {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::components::secondary_button(ui, &pal, "Today").clicked() {
+                    go_today = true;
+                }
+            });
+        });
+    }
+    if go_today {
+        *state = CalState::current();
+        if let Some(t) = today_bs {
+            clicked = Some(t);
+        }
+    }
     ui.add_space(tokens::S1);
 
     // ---- grid geometry ----
@@ -551,8 +566,15 @@ pub fn compact(
                         tokens::RADIUS_CONTROL,
                         egui::Stroke::new(1.0, pal.accent),
                     );
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, pal.hover);
+                } else {
+                    let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+                    if t > 0.0 {
+                        ui.painter().rect_filled(
+                            square,
+                            tokens::RADIUS_CONTROL,
+                            crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                        );
+                    }
                 }
                 let color = if is_today { disc_text } else { pal.text };
                 if full_mode {

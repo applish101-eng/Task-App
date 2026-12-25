@@ -20,6 +20,7 @@ mod icons;
 mod left;
 mod liveedit;
 mod markdown;
+mod motion;
 mod outline;
 mod pomodoro;
 mod right;
@@ -46,6 +47,27 @@ impl eframe::App for SutraApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Motion system: publish the Animations setting and
+        // advance the frame counter (popup fresh-open detection).
+        motion::begin_frame(ctx, self.animations);
+        // QA idle measurement: SUTRA_FRAME_LOG=<path> writes
+        // "frames elapsed_s" once a second. Repaint must happen
+        // only while something moves, so idle frames stay flat
+        // with animations on or off.
+        self.frame_count += 1;
+        if let Ok(path) = std::env::var("SUTRA_FRAME_LOG") {
+            let start = *self
+                .frame_log_start
+                .get_or_insert_with(std::time::Instant::now);
+            let elapsed = start.elapsed().as_secs_f64();
+            if elapsed - self.frame_log_written >= 0.5 {
+                self.frame_log_written = elapsed;
+                let _ = std::fs::write(
+                    &path,
+                    format!("{} {:.3}\n", self.frame_count, elapsed),
+                );
+            }
+        }
         // Settings → System: appearance follows the OS theme live,
         // resolving to Dark when the OS reports nothing.
         if self.follow_system {
@@ -171,13 +193,52 @@ impl eframe::App for SutraApp {
             self.right_width,
         );
 
-        if left_eff {
-            self.show_left(ctx);
+        // Panels glide open/closed over 200ms (Final Phase 5):
+        // the displayed width animates toward the target (saved
+        // width or rail). While a divider is being dragged the
+        // width follows the pointer exactly — no lag. First
+        // frame snaps, so launch never animates.
+        let glide = |disp: &mut Option<f32>, target: f32, dragging: bool, id: &str| -> f32 {
+            match *disp {
+                None => {
+                    *disp = Some(target);
+                    target
+                }
+                Some(_) if dragging => {
+                    *disp = Some(target);
+                    let _ = motion::value(ctx, egui::Id::new(id), target, 0.001);
+                    target
+                }
+                Some(_) => {
+                    let v = motion::value(
+                        ctx,
+                        egui::Id::new(id),
+                        target,
+                        crate::tokens::MOTION_PANEL_SECS,
+                    );
+                    *disp = Some(v);
+                    v
+                }
+            }
+        };
+        let left_target = if left_eff { self.left_width } else { app::RAIL_W };
+        let right_target = if right_eff { self.right_width } else { app::RAIL_W };
+        let left_dragging = matches!(self.panel_drag_start, Some((false, _)));
+        let right_dragging = matches!(self.panel_drag_start, Some((true, _)));
+        let left_disp = glide(&mut self.left_disp, left_target, left_dragging, "left_panel_w");
+        let right_disp = glide(&mut self.right_disp, right_target, right_dragging, "right_panel_w");
+        // Full panel while open or still gliding; rail only once
+        // the close has landed.
+        let left_full = left_eff || left_disp > app::RAIL_W + 1.0;
+        let right_full = right_eff || right_disp > app::RAIL_W + 1.0;
+
+        if left_full {
+            self.show_left(ctx, left_disp);
         } else {
             self.show_left_rail(ctx);
         }
-        if right_eff {
-            self.show_right(ctx);
+        if right_full {
+            self.show_right(ctx, right_disp);
         } else {
             self.show_right_rail(ctx);
         }
@@ -186,20 +247,10 @@ impl eframe::App for SutraApp {
         // modal is up — the modal owns the pointer then).
         if !self.settings_open && !self.search_open && !self.sync_open {
             if left_eff {
-                let other = if right_eff {
-                    self.right_width
-                } else {
-                    app::RAIL_W
-                };
-                self.panel_divider(ctx, false, other);
+                self.panel_divider(ctx, false, right_disp, left_disp);
             }
             if right_eff {
-                let other = if left_eff {
-                    self.left_width
-                } else {
-                    app::RAIL_W
-                };
-                self.panel_divider(ctx, true, other);
+                self.panel_divider(ctx, true, left_disp, right_disp);
             }
         }
         // Hidden title bar: own edge/corner resize handles (the

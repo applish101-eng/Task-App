@@ -32,8 +32,21 @@ pub const RADIUS_CHIP: f32 = 4.0;
 pub const RADIUS_CONTROL: f32 = 8.0; // controls and rows
 pub const RADIUS_CARD: f32 = 12.0; // cards, popovers, modals
 
+/// The one control height (Final Phase 5): every button, input
+/// and dropdown is this tall, with CONTROL_PAD_X side padding,
+/// RADIUS_CONTROL corners and TYPE_UI text. Screens may not
+/// invent their own control metrics — components.rs owns them.
 pub const CONTROL_H: f32 = 32.0;
-pub const CONTROL_COMPACT_H: f32 = 28.0;
+/// Side padding inside every button/input/dropdown.
+pub const CONTROL_PAD_X: f32 = S3;
+/// Gap between controls sharing a row (one centre line).
+pub const CONTROL_GAP: f32 = S2;
+/// Icon-only buttons are this square, with a visible hover fill.
+pub const ICON_BTN: f32 = CONTROL_H;
+/// Segmented control: CONTROL_H outside, segments this tall
+/// (2px track padding above and below), equal widths.
+pub const SEGMENT_H: f32 = 28.0;
+pub const SEGMENT_PAD: f32 = 2.0;
 pub const ROW_H: f32 = 32.0;
 pub const CHIP_H: f32 = 24.0;
 /// Count/due badge pill (Final Phase 2): 20 high, 6 side padding.
@@ -47,7 +60,33 @@ pub const POPUP_GAP: f32 = S1;
 /// trigger + gap + popover union (Final Phase 2).
 pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
+/// Only non-button hit areas (checkbox, outline dashes) use it;
+/// icon buttons are ICON_BTN.
 pub const HIT_MIN: f32 = 28.0;
+
+// ---------------------------------------------------------------------------
+// Motion (Final Phase 5, skill §10): calm, light, ease-out.
+// Every duration lives here; motion.rs is the only consumer.
+// Animations never delay input and never shift layout on hover;
+// repaint happens only while something is moving.
+// ---------------------------------------------------------------------------
+
+/// Buttons and rows: hover fade, press shade.
+pub const MOTION_HOVER_SECS: f32 = 0.100;
+/// Tabs and segmented controls: underline/highlight slides.
+pub const MOTION_SLIDE_SECS: f32 = 0.150;
+/// Popups and search: fade and a small rise.
+pub const MOTION_POPUP_SECS: f32 = 0.150;
+/// How far a popup rises as it fades in.
+pub const POPUP_RISE: f32 = S1;
+/// Panels and folders: smooth open and close.
+pub const MOTION_PANEL_SECS: f32 = 0.200;
+/// Checkbox: tick draws, then the text strikes through.
+pub const MOTION_CHECK_SECS: f32 = 0.200;
+/// Kanban drag: card lifts, others make room.
+pub const MOTION_DRAG_SECS: f32 = 0.150;
+/// Outline click: smooth scroll to the heading, at most this.
+pub const MOTION_SCROLL_SECS: f32 = 0.250;
 
 // Side panels (Final Phase 3): drag the divider to resize, drag
 // well past the minimum to collapse to the rail. Widths and the

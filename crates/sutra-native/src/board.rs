@@ -177,7 +177,33 @@ pub fn task_card_face(
     done: bool,
     width: f32,
 ) {
-    let shadow = if pal.dark {
+    task_card_face_lifted(ui, pal, title, priority, start, due, has_notes, done, width, false)
+}
+
+/// Card face; `lifted` is the drag state (Phase 5): deeper
+/// shadow and a stronger edge so the card reads as picked up
+/// while egui paints it following the pointer.
+#[allow(clippy::too_many_arguments)]
+pub fn task_card_face_lifted(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    priority: &str,
+    start: Option<&str>,
+    due: Option<&str>,
+    has_notes: bool,
+    done: bool,
+    width: f32,
+    lifted: bool,
+) {
+    let shadow = if lifted {
+        egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 8.0),
+            blur: 24.0,
+            spread: 0.0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+        }
+    } else if pal.dark {
         egui::epaint::Shadow {
             offset: egui::vec2(0.0, 1.0),
             blur: 5.0,
@@ -193,8 +219,11 @@ pub fn task_card_face(
         }
     };
     egui::Frame::none()
-        .fill(pal.surface)
-        .stroke(egui::Stroke::new(1.0, pal.border))
+        .fill(if lifted { pal.elevated } else { pal.surface })
+        .stroke(egui::Stroke::new(
+            if lifted { 1.5_f32 } else { 1.0_f32 },
+            if lifted { pal.accent } else { pal.border },
+        ))
         .rounding(tokens::RADIUS_CARD)
         .shadow(shadow)
         .inner_margin(egui::Margin::same(tokens::S3))
@@ -628,6 +657,19 @@ fn edge_fade(ui: &egui::Ui, pal: &Palette, viewport: egui::Rect, right: bool) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Per-column drag geometry from the last frame, for the
+/// make-room gap (Phase 5): where cards were, where the gap
+/// was open and how tall it was, so this frame can compute the
+/// insertion slot from gap-free ("base") positions and never
+/// oscillate as the gap pushes cards down.
+#[derive(Clone, Default)]
+struct ColDragState {
+    rects: Vec<(String, egui::Rect)>,
+    zone: Option<egui::Rect>,
+    gap_slot: Option<usize>,
+    gap_h: f32,
+}
+
 struct ColIntents {
     open_task: Option<String>,
     drop_move: Option<(String, String, usize)>,
@@ -884,7 +926,7 @@ impl SutraApp {
                     }
                 } else {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(COL_W, tokens::CONTROL_COMPACT_H),
+                        egui::vec2(COL_W, tokens::CONTROL_H),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -946,11 +988,63 @@ impl SutraApp {
                 // ---- cards in this column's drop zone ----
                 // Header + gaps + quick-add reserve the rest.
                 let scroll_max = (avail_h
-                    - tokens::CONTROL_COMPACT_H
+                    - tokens::CONTROL_H
                     - tokens::CONTROL_H
                     - 2.0 * tokens::S2)
                     .max(80.0);
                 let mut card_rects: Vec<(String, egui::Rect)> = Vec::new();
+                // Make-room (Phase 5): while a card from another
+                // column hovers here, a gap the dragged card's
+                // height glides open at the insertion slot and
+                // the other cards shift to make room (150ms).
+                // In the source column the dragged card's own
+                // slot is the room (painted as a placeholder).
+                let drag_id = egui::DragAndDrop::payload::<DragItem>(ui.ctx()).and_then(|p| {
+                    match &*p {
+                        DragItem::Card(id) => Some(id.clone()),
+                        DragItem::Task(_) => None,
+                    }
+                });
+                let drag_state_id = egui::Id::new(("col_drag", &col.id));
+                let prev_drag: ColDragState = ui
+                    .ctx()
+                    .data(|d| d.get_temp(drag_state_id))
+                    .unwrap_or_default();
+                let pointer = ui.ctx().pointer_latest_pos();
+                let insertion: Option<usize> = match (&drag_id, pointer, prev_drag.zone) {
+                    (Some(id), Some(pos), Some(zone))
+                        if zone.contains(pos)
+                            && !cards.iter().any(|c| &c.card_id == id) =>
+                    {
+                        // Base positions: undo last frame's gap.
+                        let base: Vec<egui::Rect> = prev_drag
+                            .rects
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (_, r))| {
+                                if prev_drag.gap_slot.is_some_and(|g| i >= g) {
+                                    r.translate(egui::vec2(0.0, -prev_drag.gap_h))
+                                } else {
+                                    *r
+                                }
+                            })
+                            .collect();
+                        Some(
+                            base.iter()
+                                .position(|r| pos.y < r.center().y)
+                                .unwrap_or(cards.len()),
+                        )
+                    }
+                    _ => None,
+                };
+                let drag_h = drag_id
+                    .as_ref()
+                    .and_then(|id| {
+                        ui.ctx()
+                            .data(|d| d.get_temp::<f32>(egui::Id::new(("card_h", id))))
+                    })
+                    .unwrap_or(64.0);
+                let mut gap_now = 0.0f32;
                 let (zone, hover) = components::drop_zone::<DragItem, _>(
                     ui,
                     |ui| {
@@ -977,12 +1071,36 @@ impl SutraApp {
                                     );
                                     ui.add_space(tokens::S1);
                                 }
-                                for card in &cards {
+                                for (slot, card) in cards.iter().enumerate() {
+                                    // Make-room gap before this slot.
+                                    let gap_target = if insertion == Some(slot) {
+                                        drag_h + tokens::S2
+                                    } else {
+                                        0.0
+                                    };
+                                    let gap_h = crate::motion::value(
+                                        ui.ctx(),
+                                        egui::Id::new(("col_gap", &col.id, slot)),
+                                        gap_target,
+                                        tokens::MOTION_DRAG_SECS,
+                                    );
+                                    if insertion == Some(slot) {
+                                        gap_now = gap_h;
+                                    }
+                                    if gap_h > 0.5 {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), gap_h),
+                                            egui::Sense::hover(),
+                                        );
+                                    }
+                                    let card_drag_id =
+                                        egui::Id::new(("card", &card.card_id));
+                                    let lifted = ui.ctx().is_being_dragged(card_drag_id);
                                     let inner = ui.dnd_drag_source(
-                                        egui::Id::new(("card", &card.card_id)),
+                                        card_drag_id,
                                         DragItem::Card(card.card_id.clone()),
                                         |ui| {
-                                            task_card_face(
+                                            task_card_face_lifted(
                                                 ui,
                                                 pal,
                                                 &card.title,
@@ -992,9 +1110,31 @@ impl SutraApp {
                                                 !card.description.trim().is_empty(),
                                                 card.status == "done",
                                                 card_content_w,
+                                                lifted,
                                             );
                                         },
                                     );
+                                    if lifted {
+                                        // Placeholder where the card
+                                        // was lifted from.
+                                        let r = inner.response.rect;
+                                        ui.painter().rect_filled(
+                                            r,
+                                            tokens::RADIUS_CARD,
+                                            pal.faint,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            r,
+                                            tokens::RADIUS_CARD,
+                                            egui::Stroke::new(1.0, pal.border),
+                                        );
+                                    }
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::new(("card_h", &card.card_id)),
+                                            inner.response.rect.height(),
+                                        )
+                                    });
                                     card_rects.push((card.card_id.clone(), inner.response.rect));
                                     if inner.response.clicked() {
                                         it.open_task = Some(card.task_id.clone());
@@ -1022,9 +1162,42 @@ impl SutraApp {
                                     });
                                     ui.add_space(tokens::S2);
                                 }
+                                // Make-room gap at the end slot.
+                                let end_slot = cards.len();
+                                let gap_target = if insertion == Some(end_slot) {
+                                    drag_h + tokens::S2
+                                } else {
+                                    0.0
+                                };
+                                let gap_h = crate::motion::value(
+                                    ui.ctx(),
+                                    egui::Id::new(("col_gap", &col.id, end_slot)),
+                                    gap_target,
+                                    tokens::MOTION_DRAG_SECS,
+                                );
+                                if insertion == Some(end_slot) {
+                                    gap_now = gap_h;
+                                }
+                                if gap_h > 0.5 {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), gap_h),
+                                        egui::Sense::hover(),
+                                    );
+                                }
                             });
                     },
                 );
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        drag_state_id,
+                        ColDragState {
+                            rects: card_rects.clone(),
+                            zone: Some(zone.response.rect),
+                            gap_slot: insertion,
+                            gap_h: gap_now,
+                        },
+                    )
+                });
                 // Clear drop marker (Final Phase 4): the column
                 // outlines and a clay insertion line shows exactly
                 // where the card will land, between/within columns.
@@ -1132,12 +1305,13 @@ impl SutraApp {
         let mut do_save = false;
         let mut do_delete = false;
         let mut do_close = false;
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("card_detail"));
         egui::Window::new("")
             .id(egui::Id::new("card_detail"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(540.0, 600.0))
             .frame(
                 egui::Frame::none()
@@ -1148,6 +1322,7 @@ impl SutraApp {
             )
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if creating { "New to-do" } else { "To-do" })
@@ -1170,15 +1345,19 @@ impl SutraApp {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(tokens::S2);
-                ui.checkbox(&mut self.card_done, "Mark complete");
+                if components::checkbox(ui, &pal, self.card_done, "Mark complete") {
+                    self.card_done = !self.card_done;
+                }
                 ui.add_space(tokens::S2);
 
                 // Column (board placement).
                 components::section_label(ui, &pal, "Column");
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing =
+                        egui::vec2(tokens::CONTROL_GAP, tokens::CONTROL_GAP);
                     for col in self.board_columns.clone() {
                         let selected = self.card_column_id == col.id;
-                        if ui.selectable_label(selected, &col.name).clicked() {
+                        if components::chip_button(ui, &pal, &col.name, selected, None).clicked() {
                             self.card_column_id = col.id.clone();
                         }
                     }
@@ -1192,7 +1371,7 @@ impl SutraApp {
                     .position(|p| *p == self.card_priority)
                     .unwrap_or(0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(340.0, tokens::CONTROL_COMPACT_H),
+                    egui::vec2(340.0, tokens::CONTROL_H),
                     egui::Layout::left_to_right(egui::Align::TOP),
                     |ui| {
                         if let Some(idx) = components::segmented(ui, &pal, &PRIORITY_LABELS, cur) {
@@ -1269,19 +1448,16 @@ impl SutraApp {
                 ui.horizontal(|ui| {
                     if !creating {
                         if self.card_delete_armed {
-                            if ui
-                                .add(egui::Button::new(
-                                    RichText::new("Delete this to-do for good?")
-                                        .color(color::error_text(pal.dark)),
-                                ))
+                            if components::danger_button(ui, &pal, "Delete this to-do for good?")
                                 .clicked()
                             {
                                 do_delete = true;
                             }
-                            if ui.button("Keep").clicked() {
+                            ui.add_space(tokens::CONTROL_GAP);
+                            if components::secondary_button(ui, &pal, "Keep").clicked() {
                                 self.card_delete_armed = false;
                             }
-                        } else if ui.button("Delete to-do").clicked() {
+                        } else if components::ghost_button(ui, &pal, "Delete to-do").clicked() {
                             self.card_delete_armed = true;
                         }
                     }
@@ -1434,12 +1610,13 @@ impl SutraApp {
         let mut do_delete = false;
         let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = true;
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("todo_delete_confirm"));
         egui::Window::new("")
             .id(egui::Id::new("todo_delete_confirm"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(420.0, 0.0))
             .frame(
                 egui::Frame::none()
@@ -1450,6 +1627,7 @@ impl SutraApp {
             )
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.label(
                     RichText::new("Delete this to-do?")
                         .size(tokens::TYPE_H3.size)
@@ -1472,17 +1650,7 @@ impl SutraApp {
                         do_cancel = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Delete to-do")
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(color::error_text(pal.dark)),
-                                )
-                                .min_size(egui::vec2(0.0, tokens::CONTROL_H)),
-                            )
-                            .clicked()
-                        {
+                        if components::danger_button(ui, &pal, "Delete to-do").clicked() {
                             do_delete = true;
                         }
                     });
@@ -1531,12 +1699,13 @@ impl SutraApp {
         let mut choice: Option<sutra_db::ColumnDisposition> = None;
         let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = true;
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("column_delete_confirm"));
         egui::Window::new("")
             .id(egui::Id::new("column_delete_confirm"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(440.0, 0.0))
             .frame(
                 egui::Frame::none()
@@ -1547,6 +1716,7 @@ impl SutraApp {
             )
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.label(
                     RichText::new(format!("Delete the “{}” column?", column.name))
                         .size(tokens::TYPE_H3.size)
@@ -1600,17 +1770,7 @@ impl SutraApp {
                                 if card_n == 1 { "" } else { "s" }
                             )
                         };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(label)
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(color::error_text(pal.dark)),
-                                )
-                                .min_size(egui::vec2(0.0, tokens::CONTROL_H)),
-                            )
-                            .clicked()
-                        {
+                        if components::danger_button(ui, &pal, &label).clicked() {
                             choice = Some(sutra_db::ColumnDisposition::DeleteCards);
                         }
                     });

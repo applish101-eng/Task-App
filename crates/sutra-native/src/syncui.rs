@@ -86,12 +86,13 @@ impl SutraApp {
             .map(|s| s.identity.pairing_code.clone())
             .unwrap_or_default();
 
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("sync_window"));
         egui::Window::new("")
             .id(egui::Id::new("sync_window"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(520.0, 560.0))
             .frame(
                 egui::Frame::none()
@@ -101,6 +102,7 @@ impl SutraApp {
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sync").size(19.0).strong().color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -118,12 +120,13 @@ impl SutraApp {
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     components::section_label(ui, &pal, "Automatic sync");
-                    let mut auto_on = self.sync_auto_enabled;
-                    if ui
-                        .checkbox(&mut auto_on, "Sync automatically in the background")
-                        .changed()
-                    {
-                        toggle_auto = Some(auto_on);
+                    if components::checkbox(
+                        ui,
+                        &pal,
+                        self.sync_auto_enabled,
+                        "Sync automatically in the background",
+                    ) {
+                        toggle_auto = Some(!self.sync_auto_enabled);
                     }
                     let auto_line = if !self.sync_auto_enabled {
                         "Off — use Sync now below to sync manually.".to_string()

@@ -986,40 +986,20 @@ fn render_block(
                             ctx.actions.push(MdAction::ToggleTask(ordinal));
                         }
                         // 16px visual box (skill §4), centred on
-                        // the first line.
+                        // the first line; shared painter draws
+                        // the tick over 200ms (Phase 5).
                         let box_rect = egui::Rect::from_center_size(
                             egui::pos2(rect.left() + tokens::S2 + 4.0, rect.top() + line_c),
                             egui::vec2(16.0, 16.0),
                         );
-                        if *done {
-                            ui.painter()
-                                .rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
-                            let p = ui.painter();
-                            let s = egui::Stroke::new(
-                                1.8_f32,
-                                tokens::color::today_disc(pal.dark).1,
-                            );
-                            p.line_segment(
-                                [
-                                    box_rect.left_top() + egui::vec2(4.0, 8.0),
-                                    box_rect.left_top() + egui::vec2(7.0, 11.0),
-                                ],
-                                s,
-                            );
-                            p.line_segment(
-                                [
-                                    box_rect.left_top() + egui::vec2(7.0, 11.0),
-                                    box_rect.left_top() + egui::vec2(12.0, 4.5),
-                                ],
-                                s,
-                            );
-                        } else {
-                            ui.painter().rect_stroke(
-                                box_rect,
-                                tokens::RADIUS_CHIP,
-                                egui::Stroke::new(1.4_f32, pal.secondary),
-                            );
-                        }
+                        crate::components::paint_checkbox(
+                            ui,
+                            pal,
+                            box_rect,
+                            *done,
+                            resp.hovered(),
+                            egui::Id::new(("md_task_check", ordinal)),
+                        );
                     }
                 }
                 ui.vertical(|ui| {

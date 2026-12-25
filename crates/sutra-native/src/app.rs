@@ -357,6 +357,26 @@ pub struct SutraApp {
     /// away and the tab strip / window edges take over moving,
     /// maximising and resizing (main.rs + centre.rs).
     pub hide_title_bar: bool,
+    /// Settings → Appearance → Animations (Final Phase 5),
+    /// persisted in ui.layout, on by default. Off = every
+    /// change instant. The Windows reduced-motion setting is
+    /// not readable without a new dependency (see motion.rs),
+    /// so this toggle is the switch.
+    pub animations: bool,
+    /// Displayed panel widths while they glide open/closed
+    /// (200ms). None until the first frame snaps them to the
+    /// saved state, so launch never animates.
+    pub left_disp: Option<f32>,
+    pub right_disp: Option<f32>,
+    /// Right-stack panels animating shut: (kind, stack index).
+    /// Rendered clipped until the close finishes, then dropped.
+    pub panel_closing: Vec<(SidePanelKind, usize)>,
+    /// QA: SUTRA_FRAME_LOG=<path> counts update() calls and
+    /// writes "frames elapsed_s" once a second, for idle-CPU
+    /// measurement (repaint only while something moves).
+    pub frame_count: u64,
+    pub frame_log_start: Option<Instant>,
+    pub frame_log_written: f64,
     /// Last decorations state sent to the viewport; the update
     /// loop sends a command only when the choice changes.
     pub decorations_applied: Option<bool>,
@@ -584,6 +604,16 @@ impl SutraApp {
             left_width: tokens::LEFT_PANEL_DEFAULT,
             right_width: tokens::RIGHT_PANEL_DEFAULT,
             hide_title_bar: false,
+            // QA hook: SUTRA_ANIMATIONS=0|1 forces the toggle.
+            animations: std::env::var("SUTRA_ANIMATIONS")
+                .map(|v| v != "0")
+                .unwrap_or(true),
+            left_disp: None,
+            right_disp: None,
+            panel_closing: Vec::new(),
+            frame_count: 0,
+            frame_log_start: None,
+            frame_log_written: -1.0,
             decorations_applied: None,
             panel_drag_start: None,
             dark: true,
@@ -822,7 +852,7 @@ impl SutraApp {
     /// Drawn as a foreground area so the hit strip wins over
     /// panel/centre content on both sides of the edge; callers
     /// skip it while a modal is open.
-    pub fn panel_divider(&mut self, ctx: &egui::Context, right: bool, other_shown_width: f32) {
+    pub fn panel_divider(&mut self, ctx: &egui::Context, right: bool, other_shown_width: f32, shown_width: f32) {
         let screen = ctx.screen_rect();
         let (min, max) = if right {
             (tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX)
@@ -830,10 +860,12 @@ impl SutraApp {
             (tokens::LEFT_PANEL_MIN, tokens::LEFT_PANEL_MAX)
         };
         let width = if right { self.right_width } else { self.left_width };
+        // Edge follows the displayed (gliding) width, so the
+        // strip never floats off the panel mid-animation.
         let edge_x = if right {
-            screen.right() - width
+            screen.right() - shown_width
         } else {
-            screen.left() + width
+            screen.left() + shown_width
         };
         let half = tokens::DIVIDER_HIT / 2.0;
         let rect = Rect::from_min_max(
@@ -1332,6 +1364,10 @@ impl SutraApp {
                     .clamp(tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
                 self.hide_title_bar =
                     v["hide_title_bar"].as_bool().unwrap_or(false);
+                // Animations default on; QA env hook wins.
+                if std::env::var("SUTRA_ANIMATIONS").is_err() {
+                    self.animations = v["animations"].as_bool().unwrap_or(true);
+                }
                 self.dark = v["dark"].as_bool().unwrap_or(false);
                 self.appearance = match v["appearance"].as_str() {
                     Some("dark") => Appearance::Dark,
@@ -1526,6 +1562,7 @@ impl SutraApp {
             "left_width": self.left_width,
             "right_width": self.right_width,
             "hide_title_bar": self.hide_title_bar,
+            "animations": self.animations,
             "dark": self.dark,
             "appearance": if self.follow_system {
                 "system"
@@ -2830,7 +2867,9 @@ impl SutraApp {
             return;
         }
         let pal = self.pal();
-        scrim(ctx, "settings_scrim", 128);
+        // Fade and small rise (150ms); scrim fades with it.
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("settings_window"));
+        scrim(ctx, "settings_scrim", (128.0 * fade) as u8);
         let screen = ctx.screen_rect();
         let width = MODAL_W.min(screen.width() - tokens::S8);
         let max_h = screen.height() * 0.8;
@@ -2848,7 +2887,7 @@ impl SutraApp {
             .resizable(false)
             .fixed_pos(egui::pos2(
                 screen.center().x - width / 2.0,
-                screen.top() + screen.height() * 0.1,
+                screen.top() + screen.height() * 0.1 + rise,
             ))
             .frame(
                 egui::Frame::none()
@@ -2864,6 +2903,7 @@ impl SutraApp {
                     }),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.set_width(width - tokens::S6 * 2.0);
                 ui.horizontal(|ui| {
                     ui.label(
@@ -3027,9 +3067,19 @@ impl SutraApp {
             }
         }
         ui.add_space(tokens::S4);
-        let mut hide_title = self.hide_title_bar;
-        if ui.checkbox(&mut hide_title, "Hide title bar").changed() {
-            self.set_hide_title_bar(hide_title);
+        if components::checkbox(ui, pal, self.animations, "Animations") {
+            self.animations = !self.animations;
+            self.layout_dirty = true;
+        }
+        settings_helper(
+            ui,
+            pal,
+            "Smooth hover, panels and popups. Off makes every change instant.",
+        );
+        ui.add_space(tokens::S4);
+        if components::checkbox(ui, pal, self.hide_title_bar, "Hide title bar") {
+            let hide = !self.hide_title_bar;
+            self.set_hide_title_bar(hide);
         }
         settings_helper(
             ui,
@@ -3069,7 +3119,7 @@ impl SutraApp {
                 ui.horizontal(|ui| {
                     for (name, rgb) in crate::background::PRESETS {
                         let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(tokens::CONTROL_COMPACT_H, tokens::CONTROL_COMPACT_H),
+                            egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
                             Sense::click(),
                         );
                         ui.painter().rect_filled(
@@ -3096,7 +3146,16 @@ impl SutraApp {
                 ui.add_space(tokens::S3);
                 ui.horizontal(|ui| {
                     let mut rgb = self.bg.solid;
-                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    // Colour swatch button at icon-button size:
+                    // egui sizes it from interact_size.
+                    let color_resp = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().interact_size =
+                                egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN);
+                            ui.color_edit_button_srgb(&mut rgb)
+                        })
+                        .inner;
+                    if color_resp.changed() {
                         self.bg.solid = rgb;
                         self.bg.hex_buf = crate::background::format_hex(rgb);
                         self.bg.hex_error = false;
@@ -3230,7 +3289,7 @@ impl SutraApp {
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized(
-                    egui::vec2(84.0, tokens::CONTROL_COMPACT_H),
+                    egui::vec2(84.0, tokens::CONTROL_H),
                     egui::Label::new(
                         RichText::new(label)
                             .size(tokens::TYPE_UI.size)
@@ -3243,11 +3302,7 @@ impl SutraApp {
                     slot.clone()
                 };
                 let combo_w = (ui.available_width() - tokens::S2).max(160.0);
-                egui::ComboBox::from_id_salt(("font_role", label))
-                    .selected_text(shown)
-                    .width(combo_w)
-                    .height(320.0)
-                    .show_ui(ui, |ui| {
+                components::dropdown(ui, pal, ("font_role", label), &shown, combo_w, |ui| {
                         if allow_default
                             && ui
                                 .selectable_label(slot.is_empty(), "Default mono")
@@ -3262,7 +3317,7 @@ impl SutraApp {
                                 font_changed = true;
                             }
                         }
-                    });
+                });
             });
             ui.add_space(tokens::S1);
         }
@@ -3292,12 +3347,14 @@ impl SutraApp {
             );
         }
         ui.add_space(tokens::S2);
-        let mut auto_on = self.sync_auto_enabled;
-        if ui
-            .checkbox(&mut auto_on, "Sync automatically in the background")
-            .changed()
-        {
-            self.set_auto_sync(auto_on);
+        if components::checkbox(
+            ui,
+            pal,
+            self.sync_auto_enabled,
+            "Sync automatically in the background",
+        ) {
+            let on = !self.sync_auto_enabled;
+            self.set_auto_sync(on);
         }
         let peers: Vec<String> = self
             .sync_peers
@@ -3686,17 +3743,20 @@ impl SutraApp {
             open_hit = hits.get(self.search_selected).cloned();
         }
 
-        scrim(ctx, "search_scrim", 115);
+        // Fade and small rise (150ms); scrim fades with it.
+        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("search_overlay"));
+        scrim(ctx, "search_scrim", (115.0 * fade) as u8);
         let screen = ctx.screen_rect();
         let width = MODAL_W.min(screen.width() - tokens::S8);
         let pos = egui::pos2(
             screen.center().x - width / 2.0,
-            screen.top() + screen.height() * 0.15,
+            screen.top() + screen.height() * 0.15 + rise,
         );
         let area = egui::Area::new(egui::Id::new("search_overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(Stroke::new(1.0_f32, pal.border))
@@ -3712,7 +3772,7 @@ impl SutraApp {
                         ui.set_width(width - tokens::S3 * 2.0);
                         ui.horizontal(|ui| {
                             let (icon_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(tokens::S4, tokens::CONTROL_COMPACT_H),
+                                egui::vec2(tokens::S4, tokens::CONTROL_H),
                                 Sense::hover(),
                             );
                             crate::icons::paint(
@@ -3725,7 +3785,7 @@ impl SutraApp {
                                 pal.secondary,
                             );
                             let resp = ui.add_sized(
-                                [ui.available_width(), tokens::CONTROL_COMPACT_H],
+                                [ui.available_width(), tokens::CONTROL_H],
                                 egui::TextEdit::singleline(&mut self.search_query)
                                     .frame(false)
                                     .hint_text("Search notes and to-dos…")
@@ -3773,12 +3833,23 @@ impl SutraApp {
                                                 tokens::RADIUS_CONTROL,
                                                 pal.accent_bg,
                                             );
-                                        } else if resp.hovered() {
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                tokens::RADIUS_CONTROL,
-                                                pal.hover,
+                                        } else {
+                                            let t = crate::motion::hover_t(
+                                                ui,
+                                                resp.id,
+                                                resp.hovered(),
                                             );
+                                            if t > 0.0 {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    tokens::RADIUS_CONTROL,
+                                                    crate::motion::lerp(
+                                                        egui::Color32::TRANSPARENT,
+                                                        pal.hover,
+                                                        t,
+                                                    ),
+                                                );
+                                            }
                                         }
                                         let text_w =
                                             rect.width() - tokens::S4 * 2.0 - 56.0;

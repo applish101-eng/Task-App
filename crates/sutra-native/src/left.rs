@@ -39,24 +39,27 @@ fn plain_text_row(
     active: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 32.0),
+        egui::vec2(ui.available_width(), crate::tokens::ROW_H),
         egui::Sense::click(),
     );
-    let fill = if active {
-        pal.accent_bg
-    } else if resp.hovered() {
-        pal.hover
+    if active {
+        ui.painter()
+            .rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
     } else {
-        egui::Color32::TRANSPARENT
-    };
-    if fill != egui::Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, 6.0, fill);
+        let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+        if t > 0.0 {
+            ui.painter().rect_filled(
+                rect,
+                crate::tokens::RADIUS_CONTROL,
+                crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+            );
+        }
     }
     ui.painter().text(
-        egui::pos2(rect.left() + 32.0, rect.center().y),
+        egui::pos2(rect.left() + crate::tokens::S8, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.0),
+        crate::tokens::TYPE_UI.font_id(),
         if active || resp.hovered() {
             pal.text
         } else {
@@ -100,18 +103,21 @@ fn render_vault_entries(
         let is_open = !is_folder && active_rel == Some(rel.as_str());
         let is_collapsed = collapsed.contains(&rel);
         let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 32.0),
+            egui::vec2(ui.available_width(), crate::tokens::ROW_H),
             egui::Sense::click(),
         );
-        let fill = if is_open {
-            pal.accent_bg
-        } else if resp.hovered() {
-            pal.hover
+        if is_open {
+            ui.painter()
+                .rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
         } else {
-            egui::Color32::TRANSPARENT
-        };
-        if fill != egui::Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 6.0, fill);
+            let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+            if t > 0.0 {
+                ui.painter().rect_filled(
+                    rect,
+                    crate::tokens::RADIUS_CONTROL,
+                    crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                );
+            }
         }
         // Obsidian-style rows: no file/folder icons, no indent
         // guides. Folder chevron sits LEFT of the folder name
@@ -143,8 +149,11 @@ fn render_vault_entries(
         if is_renaming {
             if let Some((_, buf)) = rename_buf.as_mut() {
                 let edit_rect = Rect::from_min_size(
-                    egui::pos2(text_x, rect.top() + 2.0),
-                    egui::vec2((rect.right() - text_x - 2.0).max(40.0), 28.0),
+                    egui::pos2(text_x, rect.top()),
+                    egui::vec2(
+                        (rect.right() - text_x - 2.0).max(40.0),
+                        crate::tokens::ROW_H,
+                    ),
                 );
                 let resp2 = ui.put(
                     edit_rect,
@@ -199,17 +208,26 @@ fn render_vault_entries(
                 }
             });
         }
-        if is_folder && !is_collapsed {
+        if is_folder {
             if let Some(children) = children {
-                render_vault_entries(
+                // Folders glide open/closed (200ms); the body
+                // keeps rendering, clipped, until fully shut.
+                crate::motion::collapsible(
                     ui,
-                    pal,
-                    children,
-                    depth + 1,
-                    active_rel,
-                    collapsed,
-                    rename_buf,
-                    it,
+                    egui::Id::new(("vault_folder", &rel)),
+                    !is_collapsed,
+                    |ui| {
+                        render_vault_entries(
+                            ui,
+                            pal,
+                            children,
+                            depth + 1,
+                            active_rel,
+                            collapsed,
+                            rename_buf,
+                            it,
+                        );
+                    },
                 );
             }
         }
@@ -217,7 +235,7 @@ fn render_vault_entries(
 }
 
 impl SutraApp {
-    pub fn show_left(&mut self, ctx: &egui::Context) {
+    pub fn show_left(&mut self, ctx: &egui::Context, shown_width: f32) {
         // Whether the sidebar shows at all is decided in main.rs
         // (effective_panels: centre minimum, right collapses
         // first). Width comes from the saved preference and the
@@ -257,7 +275,9 @@ impl SutraApp {
 
         egui::SidePanel::left("left_panel")
             .resizable(false)
-            .exact_width(self.left_width)
+            // Displayed width: glides between rail and saved
+            // width on open/close (main.rs), exact otherwise.
+            .exact_width(shown_width)
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
@@ -269,8 +289,13 @@ impl SutraApp {
                 // Top icon row only (Obsidian-style): Home / Search /
                 // New note left, appearance + collapse right. Words
                 // live in tooltips. Vault name is bottom-left now.
+                // Five 32px icon buttons need 160px + gaps; at
+                // the narrowest sidebar the appearance shortcut
+                // (also in Settings) steps aside instead of
+                // clipping the collapse button.
+                let show_appearance = ui.available_width() >= 176.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = crate::tokens::S1;
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -301,15 +326,20 @@ impl SutraApp {
                             Appearance::Dark => Icon::Moon,
                             Appearance::Glass => Icon::Glass,
                         };
-                        let theme_resp = components::icon_button(
-                            ui,
-                            &pal,
-                            theme_icon,
-                            &format!("Appearance: {} — click to switch, right-click for options", self.appearance.name()),
-                        );
-                        if theme_resp.clicked() {
+                        let theme_resp = if show_appearance {
+                            Some(components::icon_button(
+                                ui,
+                                &pal,
+                                theme_icon,
+                                &format!("Appearance: {} — click to switch, right-click for options", self.appearance.name()),
+                            ))
+                        } else {
+                            None
+                        };
+                        if theme_resp.as_ref().is_some_and(|r| r.clicked()) {
                             cycle_theme = true;
                         }
+                        if let Some(theme_resp) = &theme_resp {
                         theme_resp.context_menu(|ui| {
                             for a in [Appearance::Light, Appearance::Dark, Appearance::Glass] {
                                 let label = if a == self.appearance {
@@ -323,6 +353,7 @@ impl SutraApp {
                                 }
                             }
                         });
+                        }
                     });
                 });
                 ui.add_space(16.0);
@@ -452,7 +483,7 @@ impl SutraApp {
                         for (id, title) in &archived_pages {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(title).size(13.0).color(pal.secondary));
-                                if ui.small_button("Restore").clicked() {
+                                if components::ghost_button(ui, &pal, "Restore").clicked() {
                                     it.restore = Some(id.clone());
                                 }
                             });
@@ -540,14 +571,18 @@ impl SutraApp {
             }
             if self.vault_popup.open {
                 let mut close_menu = false;
+                // Fade and small rise (150ms).
+                let (fade, rise) =
+                    crate::motion::popup_t(ctx, egui::Id::new("vault_switcher_menu"));
                 let area = egui::Area::new(egui::Id::new("vault_switcher_menu"))
                     .order(egui::Order::Foreground)
                     .pivot(Align2::LEFT_BOTTOM)
                     .fixed_pos(egui::pos2(
                         trigger.left(),
-                        trigger.top() - crate::tokens::POPUP_GAP,
+                        trigger.top() - crate::tokens::POPUP_GAP + rise,
                     ))
                     .show(ctx, |ui| {
+                        ui.set_opacity(fade);
                         egui::Frame::none()
                             .fill(pal.elevated)
                             .stroke(egui::Stroke::new(1.0, pal.border))
@@ -586,12 +621,23 @@ impl SutraApp {
                                             crate::tokens::RADIUS_CONTROL,
                                             pal.accent_bg,
                                         );
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            crate::tokens::RADIUS_CONTROL,
-                                            pal.hover,
+                                    } else {
+                                        let t = crate::motion::hover_t(
+                                            ui,
+                                            resp.id,
+                                            resp.hovered(),
                                         );
+                                        if t > 0.0 {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                crate::tokens::RADIUS_CONTROL,
+                                                crate::motion::lerp(
+                                                    egui::Color32::TRANSPARENT,
+                                                    pal.hover,
+                                                    t,
+                                                ),
+                                            );
+                                        }
                                     }
                                     ui.painter().text(
                                         egui::pos2(rect.left() + 8.0, rect.top() + 4.0),

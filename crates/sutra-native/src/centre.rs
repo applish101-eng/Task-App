@@ -172,7 +172,15 @@ fn stat_tile(
 ) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(width, tokens::S8 * 2.0), Sense::click());
-    let fill = if resp.hovered() { pal.hover } else { pal.faint };
+    let fill = crate::motion::state_fill(
+        ui,
+        resp.id,
+        pal.faint,
+        pal.hover,
+        pal.accent_bg,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
     ui.painter()
         .rect_filled(rect, tokens::RADIUS_CARD, fill);
     ui.painter().text(
@@ -242,6 +250,12 @@ pub struct OutlineState {
     scroll_units: usize,
     scroll_accum: f32,
     ensure_selected: bool,
+    /// Smooth scroll to a heading (Phase 5, ≤250ms):
+    /// (from, to, start time) for the rendered/source offsets.
+    jump_rnd: Option<(f32, f32, f64)>,
+    jump_src: Option<(f32, f32, f64)>,
+    /// Last frame's editor scroll offset, the jump's start.
+    last_off: f32,
 }
 
 const OUTLINE_ID: &str = "lifeos_outline";
@@ -893,21 +907,17 @@ fn render_tab(
     active: bool,
     closable: bool,
     tab_w: f32,
-) -> TabClick {
+) -> (TabClick, Rect) {
     let font = FontId::proportional(12.5);
     let text_w = tab_w - 22.0 - if closable { 24.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 32.0), Sense::click());
-    if active {
-        ui.painter().hline(
-            rect.left()..=rect.right(),
-            rect.bottom() - 1.0,
-            Stroke::new(2.0, pal.text),
-        );
-    }
-    let color = if active || resp.hovered() {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tokens::ROW_H), Sense::click());
+    // Hover brightens over 100ms; the active underline is
+    // painted by the strip so it can slide between tabs.
+    let hover_t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+    let color = if active {
         pal.text
     } else {
-        pal.muted
+        crate::motion::lerp(pal.muted, pal.text, hover_t)
     };
     let icon_rect = Rect::from_min_size(
         rect.min + egui::vec2(0.0, 9.0),
@@ -957,7 +967,33 @@ fn render_tab(
         }
     }
     resp.on_hover_text(label);
-    click
+    (click, rect)
+}
+
+/// The active tab's cream underline, sliding to the newly
+/// active tab over 150ms (Phase 5). Position and width glide
+/// in screen space; first sight snaps.
+fn paint_tab_underline(ui: &egui::Ui, pal: &Palette, rects: &[Rect], active: usize) {
+    let Some(target) = rects.get(active) else {
+        return;
+    };
+    let x = crate::motion::value(
+        ui.ctx(),
+        egui::Id::new("tab_underline_x"),
+        target.left(),
+        tokens::MOTION_SLIDE_SECS,
+    );
+    let w = crate::motion::value(
+        ui.ctx(),
+        egui::Id::new("tab_underline_w"),
+        target.width(),
+        tokens::MOTION_SLIDE_SECS,
+    );
+    ui.painter().hline(
+        x..=(x + w),
+        target.bottom() - 1.0,
+        Stroke::new(2.0, pal.text),
+    );
 }
 
 impl SutraApp {
@@ -1058,8 +1094,9 @@ impl SutraApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 ui.add_space(16.0);
+                let mut rects = Vec::new();
                 for (i, (icon, label, closable, tab_w)) in tabs.iter().enumerate() {
-                    match render_tab(
+                    let (click, rect) = render_tab(
                         ui,
                         &pal,
                         *icon,
@@ -1067,12 +1104,15 @@ impl SutraApp {
                         i == self.active_tab,
                         *closable,
                         *tab_w,
-                    ) {
+                    );
+                    rects.push(rect);
+                    match click {
                         TabClick::Close => close = Some(i),
                         TabClick::Activate => activate = Some(i),
                         TabClick::None => {}
                     }
                 }
+                paint_tab_underline(ui, &pal, &rects, self.active_tab);
                 // Empty strip remainder. Only a window handle
                 // while the title bar is hidden; otherwise inert
                 // space, exactly as before.
@@ -1113,10 +1153,11 @@ impl SutraApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 18.0;
                         ui.add_space(16.0);
+                        let mut rects = Vec::new();
                         for (i, (icon, label, closable, tab_w)) in
                             tabs.iter().enumerate()
                         {
-                            match render_tab(
+                            let (click, rect) = render_tab(
                                 ui,
                                 &pal,
                                 *icon,
@@ -1124,12 +1165,15 @@ impl SutraApp {
                                 i == self.active_tab,
                                 *closable,
                                 *tab_w,
-                            ) {
+                            );
+                            rects.push(rect);
+                            match click {
                                 TabClick::Close => close = Some(i),
                                 TabClick::Activate => activate = Some(i),
                                 TabClick::None => {}
                             }
                         }
+                        paint_tab_underline(ui, &pal, &rects, self.active_tab);
                     });
                 });
         }
@@ -1289,14 +1333,42 @@ impl SutraApp {
         if gutter_fits {
             ui.set_max_width(editor_rect.width() - OUTLINE_GUTTER);
         }
-        // Pending jump targets (one-shot scroll offsets).
+        // Pending jump targets. With animations on, the editor
+        // glides to the heading over at most 250ms (Phase 5);
+        // off, it lands instantly as before.
         let rnd_targets = outline_targets(&outline.entries, &outline.rnd_pos);
         let (mut pending_rnd, mut pending_src) = (None, None);
+        let now = ui.ctx().input(|i| i.time);
         if let Some(idx) = outline.pending.take() {
             if let Some(entry) = outline.entries.get(idx) {
-                pending_rnd = rnd_targets.get(idx).copied();
-                pending_src = Some(entry.line as f32 * tokens::TYPE_SOURCE.line_height);
+                let to_rnd = rnd_targets.get(idx).copied();
+                let to_src = entry.line as f32 * tokens::TYPE_SOURCE.line_height;
+                if crate::motion::enabled(ui.ctx()) {
+                    if let Some(to) = to_rnd {
+                        outline.jump_rnd = Some((outline.last_off, to, now));
+                    }
+                    outline.jump_src = Some((sync.last_src.max(outline.last_off), to_src, now));
+                } else {
+                    pending_rnd = to_rnd;
+                    pending_src = Some(to_src);
+                }
             }
+        }
+        let jump_offset = |jump: &mut Option<(f32, f32, f64)>| -> Option<f32> {
+            let (from, to, start) = (*jump)?;
+            let t = ((now - start) as f32 / tokens::MOTION_SCROLL_SECS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                *jump = None;
+                return Some(to);
+            }
+            ui.ctx().request_repaint();
+            Some(from + (to - from) * crate::motion::ease_out(t))
+        };
+        if pending_rnd.is_none() {
+            pending_rnd = jump_offset(&mut outline.jump_rnd);
+        }
+        if pending_src.is_none() {
+            pending_src = jump_offset(&mut outline.jump_src);
         }
         let mut cap_off = 0.0f32;
         let mut cap_pos: Vec<(u8, f32)> = Vec::new();
@@ -1398,6 +1470,7 @@ impl SutraApp {
         if !cap_pos.is_empty() {
             outline.rnd_pos = cap_pos;
         }
+        outline.last_off = cap_off;
         if has_outline {
             self.outline_ui(ui, &pal, mode, editor_rect, gutter_fits, cap_off, &mut outline);
         }
@@ -1616,10 +1689,16 @@ impl SutraApp {
         let mut jump: Option<usize> = None;
         let mut hovered_row: Option<usize> = None;
         let mut scrollbar_to: Option<usize> = None;
+        // Fade and small rise (150ms). The hover zone below
+        // uses the area's real rect, rise included, so the
+        // trigger+gap+popover union stays one hover area.
+        let (fade, rise) =
+            crate::motion::popup_t(ui.ctx(), egui::Id::new("lifeos_outline_popover"));
         let area = egui::Area::new(egui::Id::new("lifeos_outline_popover"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pop_pos)
+            .fixed_pos(pop_pos + egui::vec2(0.0, rise))
             .show(ui.ctx(), |ui| {
+                ui.set_opacity(fade);
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(Stroke::new(1.0, pal.border))
@@ -1664,12 +1743,29 @@ impl SutraApp {
                                     Sense::click(),
                                 );
                                 let is_selected = i == selected;
-                                if is_selected || resp.hovered() {
+                                if is_selected {
                                     ui.painter().rect_filled(
                                         rect,
                                         tokens::RADIUS_CONTROL,
                                         pal.hover,
                                     );
+                                } else {
+                                    let t = crate::motion::hover_t(
+                                        ui,
+                                        resp.id,
+                                        resp.hovered(),
+                                    );
+                                    if t > 0.0 {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            tokens::RADIUS_CONTROL,
+                                            crate::motion::lerp(
+                                                egui::Color32::TRANSPARENT,
+                                                pal.hover,
+                                                t,
+                                            ),
+                                        );
+                                    }
                                 }
                                 let color = if i == current || is_selected {
                                     pal.text
@@ -2090,6 +2186,7 @@ impl SutraApp {
                                     let action = components::task_row_due(
                                         ui,
                                         &pal,
+                                        id,
                                         title,
                                         false,
                                         meta.as_deref(),
@@ -2114,12 +2211,23 @@ impl SutraApp {
                                         egui::vec2(ui.available_width(), tokens::ROW_H),
                                         Sense::click(),
                                     );
-                                    if resp.hovered() {
+                                    let t = crate::motion::hover_t(
+                                        ui,
+                                        resp.id,
+                                        resp.hovered(),
+                                    );
+                                    if t > 0.0 {
                                         ui.painter().rect_filled(
                                             rect,
                                             tokens::RADIUS_CONTROL,
-                                            pal.hover,
+                                            crate::motion::lerp(
+                                                egui::Color32::TRANSPARENT,
+                                                pal.hover,
+                                                t,
+                                            ),
                                         );
+                                    }
+                                    if resp.hovered() {
                                         ui.ctx().set_cursor_icon(
                                             egui::CursorIcon::PointingHand,
                                         );
@@ -2152,6 +2260,7 @@ impl SutraApp {
                                 let action = components::task_row_due(
                                     ui,
                                     &pal,
+                                    id,
                                     title,
                                     *done,
                                     meta.as_deref(),
@@ -2456,7 +2565,7 @@ impl SutraApp {
                             });
                             ui.add_space(tokens::S4);
                             ui.allocate_ui_with_layout(
-                                egui::vec2(280.0, tokens::CONTROL_COMPACT_H),
+                                egui::vec2(280.0, tokens::CONTROL_H),
                                 egui::Layout::left_to_right(egui::Align::TOP),
                                 |ui| {
                                     if let Some(idx) = components::segmented(
@@ -2554,12 +2663,23 @@ impl SutraApp {
                                         ),
                                         Sense::click(),
                                     );
-                                    if resp.hovered() {
+                                    let t = crate::motion::hover_t(
+                                        ui,
+                                        resp.id,
+                                        resp.hovered(),
+                                    );
+                                    if t > 0.0 {
                                         ui.painter().rect_filled(
                                             rect,
                                             tokens::RADIUS_CONTROL,
-                                            pal.hover,
+                                            crate::motion::lerp(
+                                                egui::Color32::TRANSPARENT,
+                                                pal.hover,
+                                                t,
+                                            ),
                                         );
+                                    }
+                                    if resp.hovered() {
                                         ui.ctx().set_cursor_icon(
                                             egui::CursorIcon::PointingHand,
                                         );
@@ -2628,9 +2748,6 @@ impl SutraApp {
                                         completed_toggled = true;
                                     }
                                     ui.add_space(tokens::S2);
-                                    if !completed_open {
-                                        continue;
-                                    }
                                 } else {
                                     group_header(
                                         ui,
@@ -2639,11 +2756,22 @@ impl SutraApp {
                                         group_rows.len(),
                                     );
                                 }
+                                // Completed glides open/closed
+                                // (200ms); other groups are
+                                // always fully open.
+                                let rows_open =
+                                    group != TaskGroup::Completed || completed_open;
+                                crate::motion::collapsible(
+                                    ui,
+                                    egui::Id::new(("task_group", group.label())),
+                                    rows_open,
+                                    |ui| {
                                 for row in group_rows {
                                     let meta = row.due.as_deref().and_then(due_label);
                                     let action = components::task_row_due(
                                         ui,
                                         &pal,
+                                        &row.id,
                                         &row.title,
                                         row.done,
                                         meta.as_deref(),
@@ -2663,6 +2791,8 @@ impl SutraApp {
                                         deletes.push((row.id.clone(), row.title.clone()));
                                     }
                                 }
+                                    },
+                                );
                             }
                             if self.task_filter == 1 && open_n == 0 && total_n > 0 {
                                 ui.horizontal(|ui| {
