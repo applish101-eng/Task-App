@@ -31,7 +31,7 @@ fn side_summary(payload_json: &str) -> String {
     }
     if let Some(field) = v.get("field").and_then(|s| s.as_str()) {
         if field == "placement" {
-            return "Moved to another place on the board".to_string();
+            return "Moved to another place in the Kanban".to_string();
         }
         return match v.get(field) {
             Some(serde_json::Value::Null) => "(cleared)".to_string(),
@@ -49,10 +49,10 @@ fn side_summary(payload_json: &str) -> String {
 fn entity_label(entity_type: &str, field: Option<&str>) -> String {
     let what = match entity_type {
         "page" => "Page",
-        "task" => "Task",
+        "task" => "To-do",
         "event" => "Event",
-        "board_column" => "Board column",
-        "board_card" => "Board card",
+        "board_column" => "Kanban column",
+        "board_card" => "Kanban card",
         _ => "Item",
     };
     match field {

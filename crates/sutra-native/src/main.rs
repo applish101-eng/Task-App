@@ -207,6 +207,13 @@ impl eframe::App for SutraApp {
         self.window_resize_handles(ctx);
         self.settings_window(ctx);
         self.search_overlay(ctx);
+        // To-do detail editor + delete confirmations: global, so
+        // opening a to-do from Calendar, search, Home, Schedule or
+        // the right panel shows the same editor as Kanban
+        // (Final Phase 4 — it used to render only in the board tab).
+        self.card_detail_window(ctx);
+        self.todo_delete_dialog(ctx);
+        self.column_delete_dialog(ctx);
 
         if self.layout_dirty {
             self.save_layout();

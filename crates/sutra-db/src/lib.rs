@@ -15,13 +15,17 @@ use std::sync::Mutex;
 
 pub mod boards;
 pub mod sync;
-pub use boards::{BoardCard, BoardColumn};
+pub use boards::{BoardCard, BoardColumn, ColumnDisposition};
 pub use sync::{ApplyReport, ConflictOut, OpRecord, PeerOut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 pub const MIGRATION_0002: &str = include_str!("../migrations/0002_board_last_op.sql");
 pub const MIGRATION_0003: &str = include_str!("../migrations/0003_peer_address.sql");
+pub const MIGRATION_0004: &str = include_str!("../migrations/0004_card_prev_column.sql");
+
+/// Highest schema version this build knows how to migrate to.
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug)]
 pub enum DbError {
@@ -171,8 +175,75 @@ impl Db {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
         let db = Db { conn: Mutex::new(conn) };
-        db.migrate()?;
+        db.migrate_with_backup(path)?;
         Ok(db)
+    }
+
+    /// Migrate, but never migrate an existing database unbacked
+    /// (Final Phase 4 rule: any migration needs a backup and a
+    /// recovery path). When the file already holds a schema older
+    /// than this build's, a verified `VACUUM INTO` copy is written
+    /// beside it as `<name>.pre-v<N>-backup-<unix-ms>.db` BEFORE any
+    /// migration runs; if the backup cannot be written or fails its
+    /// integrity check, opening fails and the original file is left
+    /// untouched. Recovery: close the app, replace the database
+    /// file with that backup copy, reopen (the older schema is
+    /// exactly as it was). Fresh files (no schema yet) need no
+    /// backup — there is no user data to lose.
+    fn migrate_with_backup(&self, path: &Path) -> Result<()> {
+        let applied = {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let has_table: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = 'schema_migrations'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n > 0)
+                .unwrap_or(false);
+            if has_table {
+                conn.query_row(
+                    "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?
+            } else {
+                0
+            }
+        };
+        if applied > 0 && applied < SCHEMA_VERSION {
+            let stamp = now_ms();
+            let backup = path.with_file_name(format!(
+                "{}.pre-v{}-backup-{}.db",
+                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sutra.db".into()),
+                SCHEMA_VERSION,
+                stamp
+            ));
+            self.backup_to(&backup).map_err(|e| {
+                DbError::Migration(format!(
+                    "pre-migration backup to {} failed ({e}); database left untouched",
+                    backup.display()
+                ))
+            })?;
+            // Verify the backup actually opens and is intact before
+            // touching the original — an unverified backup is no
+            // recovery path.
+            let check = Connection::open(&backup).and_then(|c| {
+                c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            });
+            match check {
+                Ok(ref s) if s == "ok" => {}
+                other => {
+                    return Err(DbError::Migration(format!(
+                        "pre-migration backup {} failed verification ({other:?}); \
+                         database left untouched",
+                        backup.display()
+                    )));
+                }
+            }
+        }
+        self.migrate()
     }
 
     pub fn open_in_memory() -> Result<Db> {
@@ -226,6 +297,15 @@ impl Db {
             tx.execute_batch(MIGRATION_0003)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+                params![now_ms()],
+            )?;
+            tx.commit()?;
+        }
+        if applied < 4 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_0004)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
                 params![now_ms()],
             )?;
             tx.commit()?;
@@ -672,18 +752,36 @@ impl Db {
     }
 
     pub fn create_task(&self, workspace_id: &str, title: &str) -> Result<String> {
+        self.create_todo(workspace_id, title, None)
+    }
+
+    /// Create a to-do and place it on the Kanban in ONE transaction
+    /// (Final Phase 4: one record, many views — never a copy, and
+    /// never a to-do that exists in the list but not the Kanban).
+    /// New to-dos land in the "To Do" column; `due_date` is the
+    /// civil AD date the creating view was showing (Schedule day,
+    /// Calendar day, right-panel date, Today), or None for Anytime.
+    /// Every creation path in the app goes through here or
+    /// `add_card` (created inside a chosen column).
+    pub fn create_todo(
+        &self,
+        workspace_id: &str,
+        title: &str,
+        due_date: Option<&str>,
+    ) -> Result<String> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let device = self.device_id_inner(&conn)?;
         let tx = conn.transaction()?;
         let id = new_uuid(&tx)?;
         let now = now_ms();
         tx.execute(
-            "INSERT INTO tasks (id, workspace_id, title, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![id, workspace_id, title, now],
+            "INSERT INTO tasks (id, workspace_id, title, due_date, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, workspace_id, title, due_date, now],
         )?;
         let payload = serde_json::json!({
             "workspace_id": workspace_id, "title": title, "status": "todo",
+            "due_date": due_date,
         }).to_string();
         let op_id = Self::write_op(&tx, &device, "task", &id, "create", &payload, &[])?;
         tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![op_id, id])?;
@@ -692,6 +790,12 @@ impl Db {
              VALUES ('task', ?1, ?2, '')",
             params![id, title],
         )?;
+        // Placement in the default open column, same transaction.
+        let board_id = Self::ensure_board_tx(&tx, &device, workspace_id)?;
+        if let Some(column_id) = Self::default_column_tx(&tx, &board_id, false) {
+            let key = Self::append_key_tx(&tx, &column_id)?;
+            Self::write_placement_tx(&tx, &device, &board_id, &id, &column_id, &key, None)?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -713,24 +817,89 @@ impl Db {
         Ok(out)
     }
 
+    /// Tick / untick a to-do (Final Phase 4): status and Kanban
+    /// column change together, in one transaction, whichever view
+    /// the tick came from. Ticking moves the card to Done and
+    /// remembers its column; unticking returns it to that column
+    /// (falling back to "To Do" if the remembered column is gone).
+    /// With no Done column the status still changes and the card
+    /// stays where it is.
     pub fn set_task_status(&self, task_id: &str, status: &str) -> Result<()> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let device = self.device_id_inner(&conn)?;
         let tx = conn.transaction()?;
-        let now = now_ms();
-        let completed = if status == "done" { Some(now) } else { None };
-        let n = tx.execute(
-            "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?3, version = version + 1
-             WHERE id = ?4 AND deleted_at IS NULL",
-            params![status, completed, now, task_id])?;
-        if n == 0 {
-            return Err(DbError::NotFound(format!("task {task_id}")));
+        let workspace_id: String = tx.query_row(
+            "SELECT workspace_id FROM tasks WHERE id = ?1 AND deleted_at IS NULL",
+            params![task_id],
+            |r| r.get(0),
+        )?;
+        Self::set_status_tx(&tx, &device, task_id, status)?;
+        let board_id = Self::ensure_board_tx(&tx, &device, &workspace_id)?;
+        let placement = Self::placement_tx(&tx, &board_id, task_id);
+        if status == "done" {
+            if let Some(done_col) = Self::column_by_name_tx(&tx, &board_id, boards::DONE_COLUMN) {
+                match &placement {
+                    Some((_, col, _)) if *col == done_col => {}
+                    Some((_, col, _)) => {
+                        let key = Self::append_key_tx(&tx, &done_col)?;
+                        Self::write_placement_tx(
+                            &tx, &device, &board_id, task_id, &done_col, &key,
+                            Some(Some(col.as_str())),
+                        )?;
+                    }
+                    None => {
+                        let prev = Self::default_column_tx(&tx, &board_id, false)
+                            .filter(|id| id != &done_col);
+                        let key = Self::append_key_tx(&tx, &done_col)?;
+                        Self::write_placement_tx(
+                            &tx, &device, &board_id, task_id, &done_col, &key,
+                            Some(prev.as_deref()),
+                        )?;
+                    }
+                }
+            } else if placement.is_none() {
+                // No Done column: still guarantee a placement.
+                if let Some(col) = Self::default_column_tx(&tx, &board_id, true) {
+                    let key = Self::append_key_tx(&tx, &col)?;
+                    Self::write_placement_tx(
+                        &tx, &device, &board_id, task_id, &col, &key, None,
+                    )?;
+                }
+            }
+        } else {
+            match &placement {
+                Some((_, col, prev))
+                    if Self::column_name_tx(&tx, col).as_deref()
+                        == Some(boards::DONE_COLUMN) =>
+                {
+                    let target = prev
+                        .clone()
+                        .filter(|id| {
+                            Self::column_name_tx(&tx, id)
+                                .is_some_and(|n| n != boards::DONE_COLUMN)
+                        })
+                        .or_else(|| Self::default_column_tx(&tx, &board_id, false));
+                    if let Some(target) = target {
+                        if target != *col {
+                            let key = Self::append_key_tx(&tx, &target)?;
+                            Self::write_placement_tx(
+                                &tx, &device, &board_id, task_id, &target, &key,
+                                Some(None),
+                            )?;
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(col) = Self::default_column_tx(&tx, &board_id, false) {
+                        let key = Self::append_key_tx(&tx, &col)?;
+                        Self::write_placement_tx(
+                            &tx, &device, &board_id, task_id, &col, &key, None,
+                        )?;
+                    }
+                }
+            }
         }
-        let payload = serde_json::json!({ "field": "status", "status": status }).to_string();
-        let parent = Self::last_op_of(&tx, "tasks", task_id);
-        let op_id = Self::write_op(&tx, &device, "task", task_id, "update", &payload,
-                                   &parent.into_iter().collect::<Vec<_>>())?;
-        tx.execute("UPDATE tasks SET last_op_id = ?1 WHERE id = ?2", params![op_id, task_id])?;
         tx.commit()?;
         Ok(())
     }
@@ -1079,10 +1248,82 @@ mod tests {
     #[test]
     fn migration_is_idempotent_and_versioned() {
         let db = fresh();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(db.integrity_check().unwrap());
+    }
+
+    #[test]
+    fn migration_from_v3_backs_up_first_and_keeps_data() {
+        // Craft a v3 database exactly as the previous build left
+        // it, with user data, then open it with this build.
+        let dir = std::env::temp_dir().join(format!(
+            "lifeos-phase4-migration-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sutra.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATION_0001).unwrap();
+            conn.execute_batch(MIGRATION_0002).unwrap();
+            conn.execute_batch(MIGRATION_0003).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                   version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+                 INSERT INTO schema_migrations VALUES (1, 1), (2, 2), (3, 3);
+                 INSERT INTO workspaces (id, name, created_at, updated_at)
+                   VALUES ('ws-1', 'Personal', 1, 1);
+                 INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at)
+                   VALUES ('t-1', 'ws-1', 'Keep me', 'todo', 1, 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        // Data intact, and the legacy to-do can be placed.
+        let tasks = db.list_tasks("ws-1").unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Keep me");
+        db.place_unplaced_tasks("ws-1").unwrap();
+        let board = db.get_or_create_board("ws-1").unwrap();
+        assert_eq!(db.list_board_cards(&board).unwrap().len(), 1);
+        drop(db);
+        // Exactly one verified pre-migration backup beside the db,
+        // still at v3 (the recovery path).
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().contains(".pre-v4-backup-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "backups: {backups:?}");
+        let backup = Connection::open(&backups[0]).unwrap();
+        let v: i64 = backup
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        let title: String = backup
+            .query_row("SELECT title FROM tasks WHERE id = 't-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title, "Keep me");
+        drop(backup);
+        // Reopening the migrated db makes no second backup.
+        let db = Db::open(&path).unwrap();
+        drop(db);
+        let count = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".pre-v4-backup-"))
+            .count();
+        assert_eq!(count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

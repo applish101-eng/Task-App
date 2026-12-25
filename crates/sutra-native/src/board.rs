@@ -26,8 +26,8 @@ pub const PRIORITY_LABELS: [&str; 5] = ["None", "Low", "Medium", "High", "Urgent
 /// Visible board names in one place: Phase 4 renames "Board" to
 /// "Kanban" (title, tab, switcher) by changing these two
 /// constants and the tab label — no other string surgery.
-pub const BOARD_TITLE: &str = "Board";
-pub const BOARD_VIEW_LABELS: [&str; 3] = ["Board", "Schedule", "List"];
+pub const BOARD_TITLE: &str = "Kanban";
+pub const BOARD_VIEW_LABELS: [&str; 3] = ["Kanban", "Schedule", "List"];
 /// Toolbar geometry (Final Phase 3): view switcher left,
 /// Search/Priority/New card right, all 32px high.
 const SWITCHER_W: f32 = 300.0;
@@ -51,6 +51,48 @@ mod toolbar_tests {
         assert!(!toolbar_wraps(SWITCHER_W + tokens::S4 + group, group));
         assert!(toolbar_wraps(SWITCHER_W + tokens::S4 + group - 1.0, group));
         assert!(toolbar_wraps(432.0, group)); // 1024 window centre content
+    }
+}
+
+/// Map a drop position among the *visible* cards of a column
+/// (search/priority filter may hide some) to the index move_card
+/// expects among *all* cards in the column, excluding the dragged
+/// card. Dropping before a visible card lands before that card;
+/// dropping after the last visible card lands at the very end.
+pub fn drop_index(all_ids: &[String], visible_other_ids: &[String], visible_index: usize) -> usize {
+    match visible_other_ids.get(visible_index) {
+        Some(before_id) => all_ids
+            .iter()
+            .position(|id| id == before_id)
+            .unwrap_or(all_ids.len()),
+        None => all_ids.len(),
+    }
+}
+
+#[cfg(test)]
+mod drop_index_tests {
+    use super::drop_index;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn unfiltered_drop_index_is_identity() {
+        let all = ids(&["a", "b", "c"]);
+        assert_eq!(drop_index(&all, &all, 0), 0);
+        assert_eq!(drop_index(&all, &all, 2), 2);
+        assert_eq!(drop_index(&all, &all, 3), 3);
+    }
+
+    #[test]
+    fn filtered_drop_lands_before_the_visible_card() {
+        // Column a,b,c,d; filter shows b,d; dragged card is elsewhere.
+        let all = ids(&["a", "b", "c", "d"]);
+        let visible = ids(&["b", "d"]);
+        assert_eq!(drop_index(&all, &visible, 0), 1); // before b
+        assert_eq!(drop_index(&all, &visible, 1), 3); // before d
+        assert_eq!(drop_index(&all, &visible, 2), 4); // end
     }
 }
 
@@ -532,8 +574,9 @@ impl SutraApp {
             };
         }
         if create_new {
-            if let Some(first) = self.board_columns.first() {
-                let col = first.id.clone();
+            // New to-dos go to the "To Do" column unless created
+            // inside another column (Final Phase 4).
+            if let Some(col) = self.default_todo_column_id() {
                 self.open_card_create(&col);
             }
         }
@@ -545,7 +588,10 @@ impl SutraApp {
             _ => self.board_columns_view(ui),
         }
 
-        self.card_detail_window(ui.ctx());
+        // The detail editor + delete confirmations render once,
+        // globally (main.rs), so opening a to-do from Calendar,
+        // search, Home or the right panel shows it too — it used
+        // to render only inside this view.
     }
 }
 
@@ -593,6 +639,7 @@ struct ColIntents {
     delete_col: Option<String>,
     move_col: Option<(String, i32)>,
     toggle_collapse: Option<String>,
+    delete_task: Option<(String, String)>,
 }
 
 impl Default for ColIntents {
@@ -608,6 +655,7 @@ impl Default for ColIntents {
             delete_col: None,
             move_col: None,
             toggle_collapse: None,
+            delete_task: None,
         }
     }
 }
@@ -655,13 +703,16 @@ impl SutraApp {
             if let Some(db) = &self.db {
                 let _ = db.move_card(&card_id, &column_id, index);
             }
+            // Moving into/out of Done also ticked/unticked it.
             self.reload_board();
+            self.reload_tasks();
         }
         if let Some((card_id, column_id)) = it.menu_move {
             if let Some(db) = &self.db {
                 let _ = db.move_card(&card_id, &column_id, usize::MAX);
             }
             self.reload_board();
+            self.reload_tasks();
         }
         if let Some(col_id) = it.rename_start {
             let name = columns
@@ -705,10 +756,12 @@ impl SutraApp {
             self.reload_board();
         }
         if let Some(col_id) = it.delete_col {
-            if let Some(db) = &self.db {
-                let _ = db.delete_board_column(&col_id);
-            }
-            self.reload_board();
+            // Ask where its cards go before deleting (Phase 4);
+            // the dialog renders globally with the editor.
+            self.pending_delete_column = Some(col_id);
+        }
+        if let Some((task_id, title)) = it.delete_task {
+            self.pending_delete_todo = Some((task_id, title));
         }
     }
 
@@ -872,7 +925,7 @@ impl SutraApp {
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Delete column (cards move to the first column)").clicked() {
+                                if ui.button("Delete column…").clicked() {
                                     it.delete_col = Some(col.id.clone());
                                     ui.close_menu();
                                 }
@@ -958,31 +1011,83 @@ impl SutraApp {
                                                 ui.close_menu();
                                             }
                                         }
+                                        ui.separator();
+                                        if ui.button("Delete to-do…").clicked() {
+                                            it.delete_task = Some((
+                                                card.task_id.clone(),
+                                                card.title.clone(),
+                                            ));
+                                            ui.close_menu();
+                                        }
                                     });
                                     ui.add_space(tokens::S2);
                                 }
                             });
                     },
                 );
-                if hover.is_some() {
+                // Clear drop marker (Final Phase 4): the column
+                // outlines and a clay insertion line shows exactly
+                // where the card will land, between/within columns.
+                let drag_card_id = match &hover {
+                    Some(payload) => match &**payload {
+                        DragItem::Card(id) => Some(id.clone()),
+                        DragItem::Task(_) => None,
+                    },
+                    None => None,
+                };
+                if let Some(drag_id) = &drag_card_id {
                     ui.painter().rect_stroke(
                         zone.response.rect,
                         tokens::RADIUS_CARD,
                         egui::Stroke::new(1.5, pal.accent),
                     );
+                    let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                    let others: Vec<&(String, egui::Rect)> = card_rects
+                        .iter()
+                        .filter(|(cid, _)| cid != drag_id)
+                        .collect();
+                    let index = others
+                        .iter()
+                        .position(|(_, rect)| pos.y < rect.center().y)
+                        .unwrap_or(others.len());
+                    let y = if let Some((_, rect)) = others.get(index) {
+                        rect.top() - tokens::S1
+                    } else if let Some((_, rect)) = others.last() {
+                        rect.bottom() + tokens::S1
+                    } else {
+                        zone.response.rect.top() + tokens::S1
+                    };
+                    let x0 = zone.response.rect.left();
+                    let x1 = zone.response.rect.right();
+                    ui.painter().hline(
+                        x0..=x1,
+                        y,
+                        egui::Stroke::new(2.0, pal.accent),
+                    );
+                    ui.painter()
+                        .circle_filled(egui::pos2(x0 + tokens::S1, y), tokens::S1, pal.accent);
                 }
                 if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
                     if let DragItem::Card(card_id) = &*payload {
                         let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
-                        let others: Vec<&egui::Rect> = card_rects
+                        let others: Vec<&(String, egui::Rect)> = card_rects
                             .iter()
                             .filter(|(cid, _)| cid != card_id)
-                            .map(|(_, rect)| rect)
                             .collect();
-                        let index = others
+                        let visible_index = others
                             .iter()
-                            .position(|rect| pos.y < rect.center().y)
+                            .position(|(_, rect)| pos.y < rect.center().y)
                             .unwrap_or(others.len());
+                        // The filter may hide cards: map the visible
+                        // position to the full column order.
+                        let all_ids: Vec<String> = all_cards
+                            .iter()
+                            .map(|c| c.card_id.clone())
+                            .filter(|id| id != card_id)
+                            .collect();
+                        let visible_ids: Vec<String> =
+                            others.iter().map(|(cid, _)| cid.clone()).collect();
+                        let index = drop_index(&all_ids, &visible_ids, visible_index);
                         it.drop_move = Some((card_id.clone(), col.id.clone(), index));
                     }
                 }
@@ -1045,7 +1150,7 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(if creating { "New card" } else { "Card" })
+                        RichText::new(if creating { "New to-do" } else { "To-do" })
                             .size(tokens::TYPE_CAPTION.size)
                             .strong()
                             .color(pal.secondary),
@@ -1061,7 +1166,7 @@ impl SutraApp {
                     egui::TextEdit::singleline(&mut self.card_title_buf)
                         .font(egui::TextStyle::Heading)
                         .frame(false)
-                        .hint_text("Card title")
+                        .hint_text("To-do title")
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(tokens::S2);
@@ -1166,7 +1271,7 @@ impl SutraApp {
                         if self.card_delete_armed {
                             if ui
                                 .add(egui::Button::new(
-                                    RichText::new("Delete this card for good?")
+                                    RichText::new("Delete this to-do for good?")
                                         .color(color::error_text(pal.dark)),
                                 ))
                                 .clicked()
@@ -1176,7 +1281,7 @@ impl SutraApp {
                             if ui.button("Keep").clicked() {
                                 self.card_delete_armed = false;
                             }
-                        } else if ui.button("Delete card").clicked() {
+                        } else if ui.button("Delete to-do").clicked() {
                             self.card_delete_armed = true;
                         }
                     }
@@ -1212,7 +1317,7 @@ impl SutraApp {
         if do_save {
             let title = self.card_title_buf.trim().to_string();
             if title.is_empty() {
-                self.card_err = Some("The card needs a title.".to_string());
+                self.card_err = Some("The to-do needs a title.".to_string());
                 return;
             }
             let parse_field = |buf: &str| -> Option<Option<String>> {
@@ -1237,7 +1342,7 @@ impl SutraApp {
             if creating {
                 let Some(board) = self.board_id.clone() else { return };
                 let column = if self.card_column_id.is_empty() {
-                    self.board_columns.first().map(|c| c.id.clone())
+                    self.default_todo_column_id()
                 } else {
                     Some(self.card_column_id.clone())
                 };
@@ -1270,17 +1375,22 @@ impl SutraApp {
                     .find(|t| t.id == task_id)
                     .map(|t| t.status == "done")
                     .unwrap_or(false);
-                if self.card_done != current_done {
-                    let _ = db.set_task_status(
-                        &task_id,
-                        if self.card_done { "done" } else { "todo" },
-                    );
-                }
-                // Placement: move an existing card, or place an unplaced task.
-                if !self.card_column_id.is_empty() {
+                // Column and tick are two spellings of the same
+                // fact (Done = complete). If the column choice
+                // changed, it wins and the tick follows it;
+                // otherwise a changed tick moves the card (to Done,
+                // or back to its previous column). Applying both
+                // would let them undo each other.
+                let column_changed = !self.card_column_id.is_empty()
+                    && match self.card_of(&task_id) {
+                        Some(card) => card.column_id != self.card_column_id,
+                        None => true,
+                    };
+                if column_changed {
                     match self.card_of(&task_id) {
-                        Some(card) if card.column_id != self.card_column_id => {
-                            let _ = db.move_card(&card.card_id, &self.card_column_id, usize::MAX);
+                        Some(card) => {
+                            let card_id = card.card_id.clone();
+                            let _ = db.move_card(&card_id, &self.card_column_id, usize::MAX);
                         }
                         None => {
                             if let Some(board) = &self.board_id {
@@ -1291,8 +1401,12 @@ impl SutraApp {
                                 );
                             }
                         }
-                        _ => {}
                     }
+                } else if self.card_done != current_done {
+                    let _ = db.set_task_status(
+                        &task_id,
+                        if self.card_done { "done" } else { "todo" },
+                    );
                 }
             }
             self.open_card = None;
@@ -1300,6 +1414,217 @@ impl SutraApp {
             self.card_err = None;
             self.reload_board();
             self.reload_tasks();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Delete confirmations (Final Phase 4): one shared confirmation for
+// deleting a to-do from any view, and the where-do-its-cards-go
+// choice for deleting a Kanban column. Rendered globally (main.rs)
+// alongside the detail editor.
+// ---------------------------------------------------------------------------
+
+impl SutraApp {
+    pub fn todo_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some((task_id, title)) = self.pending_delete_todo.clone() else {
+            return;
+        };
+        let pal = self.pal();
+        let mut do_delete = false;
+        let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut open = true;
+        egui::Window::new("")
+            .id(egui::Id::new("todo_delete_confirm"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(420.0, 0.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S6)),
+            )
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Delete this to-do?")
+                        .size(tokens::TYPE_H3.size)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.add_space(tokens::S2);
+                ui.label(
+                    RichText::new(format!(
+                        "“{title}” will be removed from Kanban, To Do, Schedule, \
+                         Calendar and the right panel."
+                    ))
+                    .size(tokens::TYPE_UI.size)
+                    .color(pal.secondary),
+                );
+                ui.add_space(tokens::S4);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::secondary_button(ui, &pal, "Keep").clicked() {
+                        do_cancel = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Delete to-do")
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(color::error_text(pal.dark)),
+                                )
+                                .min_size(egui::vec2(0.0, tokens::CONTROL_H)),
+                            )
+                            .clicked()
+                        {
+                            do_delete = true;
+                        }
+                    });
+                });
+            });
+        if do_delete {
+            if let Some(db) = &self.db {
+                let _ = db.delete_task(&task_id);
+            }
+            if self.open_card.as_deref() == Some(task_id.as_str()) {
+                self.open_card = None;
+            }
+            self.pending_delete_todo = None;
+            self.reload_board();
+            self.reload_tasks();
+        } else if do_cancel || !open {
+            self.pending_delete_todo = None;
+        }
+    }
+
+    pub fn column_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(column_id) = self.pending_delete_column.clone() else {
+            return;
+        };
+        let Some(column) = self
+            .board_columns
+            .iter()
+            .find(|c| c.id == column_id)
+            .cloned()
+        else {
+            self.pending_delete_column = None;
+            return;
+        };
+        let pal = self.pal();
+        let card_n = self
+            .board_cards
+            .iter()
+            .filter(|c| c.column_id == column_id)
+            .count();
+        let others: Vec<sutra_db::BoardColumn> = self
+            .board_columns
+            .iter()
+            .filter(|c| c.id != column_id)
+            .cloned()
+            .collect();
+        let mut choice: Option<sutra_db::ColumnDisposition> = None;
+        let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut open = true;
+        egui::Window::new("")
+            .id(egui::Id::new("column_delete_confirm"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(440.0, 0.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S6)),
+            )
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Delete the “{}” column?", column.name))
+                        .size(tokens::TYPE_H3.size)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.add_space(tokens::S2);
+                if card_n == 0 {
+                    ui.label(
+                        RichText::new("It has no cards.")
+                            .size(tokens::TYPE_UI.size)
+                            .color(pal.secondary),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "It has {card_n} card{}. Where should they go?",
+                            if card_n == 1 { "" } else { "s" }
+                        ))
+                        .size(tokens::TYPE_UI.size)
+                        .color(pal.secondary),
+                    );
+                    ui.add_space(tokens::S3);
+                    for other in &others {
+                        if components::secondary_button_wide(
+                            ui,
+                            &pal,
+                            &format!("Move cards to “{}”", other.name),
+                        )
+                        .clicked()
+                        {
+                            choice = Some(sutra_db::ColumnDisposition::MoveTo(
+                                other.id.clone(),
+                            ));
+                        }
+                        ui.add_space(tokens::S2);
+                    }
+                }
+                ui.add_space(tokens::S2);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::secondary_button(ui, &pal, "Cancel").clicked() {
+                        do_cancel = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if card_n == 0 {
+                            "Delete column".to_string()
+                        } else {
+                            format!(
+                                "Delete column and its {card_n} to-do{}",
+                                if card_n == 1 { "" } else { "s" }
+                            )
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(label)
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(color::error_text(pal.dark)),
+                                )
+                                .min_size(egui::vec2(0.0, tokens::CONTROL_H)),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(sutra_db::ColumnDisposition::DeleteCards);
+                        }
+                    });
+                });
+            });
+        if let Some(disposition) = choice {
+            if let Some(db) = &self.db {
+                let _ = db.delete_board_column_with(&column_id, &disposition);
+            }
+            self.pending_delete_column = None;
+            self.reload_board();
+            self.reload_tasks();
+        } else if do_cancel || !open {
+            self.pending_delete_column = None;
         }
     }
 }

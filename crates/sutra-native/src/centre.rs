@@ -96,7 +96,7 @@ fn iso_days(iso: &str) -> Option<i64> {
 }
 
 /// Due-badge state for a task row, same rules as board cards.
-fn due_state(done: bool, due: Option<&str>, today_iso: &str) -> Option<DueState> {
+pub(crate) fn due_state(done: bool, due: Option<&str>, today_iso: &str) -> Option<DueState> {
     let due = due?;
     if done {
         return Some(DueState::Done);
@@ -1001,8 +1001,8 @@ impl SutraApp {
         match tab {
             TabView::Home => (Icon::Home, "Home".to_string()),
             TabView::Calendar => (Icon::Calendar, "Calendar".to_string()),
-            TabView::Tasks => (Icon::Tasks, "Tasks".to_string()),
-            TabView::Board => (Icon::Board, "Board".to_string()),
+            TabView::Tasks => (Icon::Tasks, "To Do".to_string()),
+            TabView::Board => (Icon::Board, "Kanban".to_string()),
             TabView::Page(id) => (Icon::Page, self.page_title(id)),
             TabView::Note(rel) => (
                 Icon::Page,
@@ -1994,6 +1994,8 @@ impl SutraApp {
         }
         let mut act = Act::None;
         let mut toggles: Vec<(String, bool)> = Vec::new();
+        let mut opens: Vec<String> = Vec::new();
+        let mut deletes: Vec<(String, String)> = Vec::new();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -2052,8 +2054,8 @@ impl SutraApp {
                                     &pal,
                                     tile_w,
                                     &open_n.to_string(),
-                                    &plural(open_n, "Open task", "Open tasks"),
-                                    "Open Tasks",
+                                    &plural(open_n, "Open to-do", "Open to-dos"),
+                                    "Open To Do",
                                 )
                                 .clicked()
                                 {
@@ -2085,15 +2087,22 @@ impl SutraApp {
                                 group_header(ui, &pal, "Overdue", overdue_total);
                                 for (id, title, due) in &overdue {
                                     let meta = due.as_deref().and_then(due_label);
-                                    if let Some(new_done) = components::task_row_due(
+                                    let action = components::task_row_due(
                                         ui,
                                         &pal,
                                         title,
                                         false,
                                         meta.as_deref(),
                                         due_state(false, due.as_deref(), &today_iso),
-                                    ) {
+                                    );
+                                    if let Some(new_done) = action.toggle {
                                         toggles.push((id.clone(), new_done));
+                                    }
+                                    if action.open {
+                                        opens.push(id.clone());
+                                    }
+                                    if action.delete {
+                                        deletes.push((id.clone(), title.clone()));
                                     }
                                 }
                                 if overdue_total > overdue.len() {
@@ -2140,15 +2149,22 @@ impl SutraApp {
                             );
                             for (id, title, done, due) in &due_today {
                                 let meta = due.as_deref().and_then(due_label);
-                                if let Some(new_done) = components::task_row_due(
+                                let action = components::task_row_due(
                                     ui,
                                     &pal,
                                     title,
                                     *done,
                                     meta.as_deref(),
                                     due_state(*done, due.as_deref(), &today_iso),
-                                ) {
+                                );
+                                if let Some(new_done) = action.toggle {
                                     toggles.push((id.clone(), new_done));
+                                }
+                                if action.open {
+                                    opens.push(id.clone());
+                                }
+                                if action.delete {
+                                    deletes.push((id.clone(), title.clone()));
                                 }
                             }
                             for title in &events_today {
@@ -2216,7 +2232,7 @@ impl SutraApp {
                                 {
                                     act = Act::NewNote;
                                 }
-                                if components::secondary_button(ui, &pal, "Open tasks")
+                                if components::secondary_button(ui, &pal, "Open To Do")
                                     .clicked()
                                 {
                                     act = Act::Tasks;
@@ -2229,6 +2245,12 @@ impl SutraApp {
 
         for (id, done) in toggles {
             self.toggle_task(&id, done);
+        }
+        for id in opens {
+            self.open_card_detail(&id);
+        }
+        for (id, title) in deletes {
+            self.pending_delete_todo = Some((id, title));
         }
         match act {
             Act::None => {}
@@ -2392,6 +2414,8 @@ impl SutraApp {
         }
 
         let mut toggles: Vec<(String, bool)> = Vec::new();
+        let mut opens: Vec<String> = Vec::new();
+        let mut deletes: Vec<(String, String)> = Vec::new();
         let mut add = false;
         let mut completed_toggled = false;
 
@@ -2410,7 +2434,7 @@ impl SutraApp {
                             ui.add_space(tokens::S4);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = tokens::S3;
-                                page_title(ui, &pal, "Tasks", 120.0);
+                                page_title(ui, &pal, "To Do", 120.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(
                                         ui.available_width(),
@@ -2454,7 +2478,7 @@ impl SutraApp {
                                 let btn_w = ui
                                     .fonts(|f| {
                                         f.layout_no_wrap(
-                                            "Add task".to_string(),
+                                            "Add to-do".to_string(),
                                             tokens::TYPE_UI.font_id(),
                                             pal.text,
                                         )
@@ -2468,10 +2492,10 @@ impl SutraApp {
                                     ui,
                                     &pal,
                                     &mut self.new_task,
-                                    "Add a task and press Enter…",
+                                    "Add a to-do and press Enter…",
                                     input_w,
                                 );
-                                if components::primary_button(ui, &pal, "Add task")
+                                if components::primary_button(ui, &pal, "Add to-do")
                                     .clicked()
                                 {
                                     add = true;
@@ -2489,7 +2513,7 @@ impl SutraApp {
                                     ui.add_space(tokens::S2);
                                     ui.label(
                                         RichText::new(
-                                            "No tasks yet — add your first one above.",
+                                            "No to-dos yet — add your first one above.",
                                         )
                                         .size(tokens::TYPE_UI.size)
                                         .color(pal.secondary),
@@ -2617,7 +2641,7 @@ impl SutraApp {
                                 }
                                 for row in group_rows {
                                     let meta = row.due.as_deref().and_then(due_label);
-                                    if let Some(new_done) = components::task_row_due(
+                                    let action = components::task_row_due(
                                         ui,
                                         &pal,
                                         &row.title,
@@ -2628,8 +2652,15 @@ impl SutraApp {
                                             row.due.as_deref(),
                                             &today_iso,
                                         ),
-                                    ) {
+                                    );
+                                    if let Some(new_done) = action.toggle {
                                         toggles.push((row.id.clone(), new_done));
+                                    }
+                                    if action.open {
+                                        opens.push(row.id.clone());
+                                    }
+                                    if action.delete {
+                                        deletes.push((row.id.clone(), row.title.clone()));
                                     }
                                 }
                             }
@@ -2637,7 +2668,7 @@ impl SutraApp {
                                 ui.horizontal(|ui| {
                                     ui.add_space(tokens::S2);
                                     ui.label(
-                                        RichText::new("No open tasks.")
+                                        RichText::new("No open to-dos.")
                                             .size(tokens::TYPE_UI.size)
                                             .color(pal.secondary),
                                     );
@@ -2654,17 +2685,18 @@ impl SutraApp {
         }
         if add && !self.new_task.trim().is_empty() {
             let title = self.new_task.trim().to_string();
-            let created = match &self.db {
-                Some(db) => db.create_task(&self.workspace_id, &title).ok(),
-                None => None,
-            };
-            if created.is_some() {
-                self.new_task.clear();
-                self.reload_tasks();
-            }
+            self.new_task.clear();
+            // Lands in the Kanban "To Do" column too (Phase 4).
+            self.create_todo_everywhere(&title, None);
         }
         for (id, done) in toggles {
             self.toggle_task(&id, done);
+        }
+        for id in opens {
+            self.open_card_detail(&id);
+        }
+        for (id, title) in deletes {
+            self.pending_delete_todo = Some((id, title));
         }
     }
 }

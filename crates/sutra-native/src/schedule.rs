@@ -173,7 +173,9 @@ impl SutraApp {
             .cloned()
             .collect();
         let mut reschedule: Option<(String, Option<String>)> = None; // task, new due
-        let mut add_to: Option<String> = None; // iso date
+        // Some(None) = add in Unscheduled, Some(Some(iso)) = that day.
+        let mut add_to: Option<Option<String>> = None;
+        let mut delete_task: Option<(String, String)> = None;
         let avail_h = ui.available_height();
 
         egui::ScrollArea::horizontal()
@@ -193,7 +195,8 @@ impl SutraApp {
                         avail_h,
                         &mut open_task,
                         &mut reschedule,
-                        &mut None,
+                        &mut add_to,
+                        &mut delete_task,
                     );
                     for i in 0..7 {
                         let day = add_days(sunday, i);
@@ -217,6 +220,7 @@ impl SutraApp {
                             &mut open_task,
                             &mut reschedule,
                             &mut add_to,
+                            &mut delete_task,
                         );
                     }
                 });
@@ -233,22 +237,21 @@ impl SutraApp {
             self.reload_board();
         }
         if let Some(iso) = add_to {
-            let key = format!("sched_{iso}");
+            let key = format!("sched_{}", iso.as_deref().unwrap_or("none"));
             let title = self
                 .new_card_text
                 .get(&key)
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
             if !title.is_empty() {
-                if let Some(db) = &self.db {
-                    if let Ok(task_id) = db.create_task(&self.workspace_id, &title) {
-                        let _ = db.set_task_due_date(&task_id, Some(&iso));
-                    }
-                }
                 self.new_card_text.remove(&key);
-                self.reload_tasks();
-                self.reload_board();
+                // One record: also in Kanban "To Do", To Do list,
+                // Calendar/right panel for that date (Phase 4).
+                self.create_todo_everywhere(&title, iso.as_deref());
             }
+        }
+        if let Some((task_id, title)) = delete_task {
+            self.pending_delete_todo = Some((task_id, title));
         }
     }
 
@@ -264,7 +267,8 @@ impl SutraApp {
         avail_h: f32,
         open_task: &mut Option<String>,
         reschedule: &mut Option<(String, Option<String>)>,
-        add_to: &mut Option<String>,
+        add_to: &mut Option<Option<String>>,
+        delete_task: &mut Option<(String, String)>,
     ) {
         let today_iso = iso_of(crate::calendar::today_ad());
         let is_today = iso.as_deref() == Some(today_iso.as_str());
@@ -325,7 +329,7 @@ impl SutraApp {
 
                         // Header/subtitle/input/padding reserve;
                         // the card list scrolls in what is left.
-                        let reserve = if iso.is_some() { 112.0 } else { 72.0 };
+                        let reserve = 112.0;
                         let (zone, hover) = components::drop_zone::<DragItem, _>(
                             ui,
                             |ui| {
@@ -383,6 +387,19 @@ impl SutraApp {
                                             if inner.response.clicked() {
                                                 *open_task = Some(t.id.clone());
                                             }
+                                            inner.response.context_menu(|ui| {
+                                                if ui.button("Open").clicked() {
+                                                    *open_task = Some(t.id.clone());
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Delete to-do…").clicked() {
+                                                    *delete_task = Some((
+                                                        t.id.clone(),
+                                                        t.title.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                            });
                                         }
                                     });
                             },
@@ -402,9 +419,12 @@ impl SutraApp {
                             }
                         }
 
-                        if let Some(iso) = &iso {
+                        {
                             ui.add_space(crate::tokens::S2);
-                            let key = format!("sched_{iso}");
+                            let key = format!(
+                                "sched_{}",
+                                iso.as_deref().unwrap_or("none")
+                            );
                             let text = self.new_card_text.entry(key).or_default();
                             // Shared input: 32 high, 12 side
                             // padding, placeholder centred.
@@ -412,7 +432,7 @@ impl SutraApp {
                                 ui,
                                 pal,
                                 text,
-                                "Add a task…",
+                                "Add a to-do…",
                                 inner_w,
                             );
                             if resp.lost_focus()
@@ -434,6 +454,9 @@ impl SutraApp {
         let pal = self.pal();
         let mut open_task: Option<String> = None;
         let mut toggle: Option<String> = None;
+        let mut delete_task: Option<(String, String)> = None;
+        let today = crate::calendar::today_ad();
+        let today_iso = iso_of(today);
         egui::ScrollArea::vertical()
             .id_salt("board_list")
             .auto_shrink([false, false])
@@ -486,6 +509,19 @@ impl SutraApp {
                             if resp.clicked() {
                                 open_task = Some(card.task_id.clone());
                             }
+                            resp.context_menu(|ui| {
+                                if ui.button("Open").clicked() {
+                                    open_task = Some(card.task_id.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Delete to-do…").clicked() {
+                                    delete_task = Some((
+                                        card.task_id.clone(),
+                                        card.title.clone(),
+                                    ));
+                                    ui.close_menu();
+                                }
+                            });
                             if !card.description.trim().is_empty() {
                                 let excerpt: String =
                                     card.description.chars().take(48).collect();
@@ -531,15 +567,33 @@ impl SutraApp {
                                     }
                                     if let Some(iso) = &card.due_date {
                                         if let Some(label) = crate::board::due_label(iso) {
-                                            ui.label(
-                                                RichText::new(label)
-                                                    .size(12.0)
-                                                    .color(pal.secondary),
+                                            // Same due badge as Kanban
+                                            // cards and to-do rows, so
+                                            // overdue reads overdue in
+                                            // List too (Phase 4).
+                                            let state = crate::centre::due_state(
+                                                done,
+                                                Some(iso.as_str()),
+                                                &today_iso,
                                             );
-                                            // Breathing room, and a
-                                            // usable drop target on
-                                            // an empty day.
-                                            ui.add_space(crate::tokens::S6);
+                                            match state {
+                                                Some(state) => {
+                                                    let badge =
+                                                        crate::tokens::due_badge(
+                                                            state, pal.dark,
+                                                        );
+                                                    components::badge_pill(
+                                                        ui, badge.bg, badge.fg, &label,
+                                                    );
+                                                }
+                                                None => {
+                                                    ui.label(
+                                                        RichText::new(label)
+                                                            .size(12.0)
+                                                            .color(pal.secondary),
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -563,11 +617,11 @@ impl SutraApp {
                 .find(|t| t.id == task_id)
                 .map(|t| t.status == "done")
                 .unwrap_or(false);
-            if let Some(db) = &self.db {
-                let _ = db.set_task_status(&task_id, if done { "todo" } else { "done" });
-            }
-            self.reload_board();
-            self.reload_tasks();
+            // Tick <-> Done column, previous column on untick.
+            self.toggle_task(&task_id, !done);
+        }
+        if let Some((task_id, title)) = delete_task {
+            self.pending_delete_todo = Some((task_id, title));
         }
     }
 }

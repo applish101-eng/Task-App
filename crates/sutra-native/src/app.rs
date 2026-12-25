@@ -375,6 +375,10 @@ pub struct SutraApp {
     /// Inline quick-add input revealed by the To Do "+" button.
     pub quick_add_open: bool,
     pub quick_add_focus: bool,
+    /// Today panel quick-add (creates a to-do due today).
+    pub today_task: String,
+    pub today_add_open: bool,
+    pub today_add_focus: bool,
     /// Right-side panel stack, top first. Icon row toggles panels
     /// onto the top; headers drag to reorder.
     pub panel_stack: Vec<SidePanelKind>,
@@ -410,6 +414,8 @@ pub struct SutraApp {
     pub cal_events_to: String,
     pub cal_scroll_pending: bool,
     pub cal_drag: Option<crate::calws::CalDrag>,
+    /// In-flight drag of a to-do bar in the calendar all-day strip.
+    pub cal_task_drag: Option<crate::calws::CalDrag>,
     // Event editor window state.
     pub ev_open: bool,
     pub ev_id: Option<String>,
@@ -445,6 +451,11 @@ pub struct SutraApp {
     pub card_err: Option<String>,
     pub card_delete_armed: bool,
     pub card_env_done: bool,
+    /// To-do awaiting delete confirmation (id, title) — one shared
+    /// confirmation for every view that deletes (Final Phase 4).
+    pub pending_delete_todo: Option<(String, String)>,
+    /// Kanban column awaiting the where-do-its-cards-go choice.
+    pub pending_delete_column: Option<String>,
 
     pub pomodoro: Pomodoro,
     pub id_counter: u64,
@@ -624,6 +635,7 @@ impl SutraApp {
             cal_events_to: String::new(),
             cal_scroll_pending: true,
             cal_drag: None,
+            cal_task_drag: None,
             ev_open: false,
             ev_id: None,
             ev_title: String::new(),
@@ -649,6 +661,9 @@ impl SutraApp {
             quick_task: String::new(),
             quick_add_open: false,
             quick_add_focus: false,
+            today_task: String::new(),
+            today_add_open: false,
+            today_add_focus: false,
             // Default stack matches the old fixed sections so the
             // first run looks familiar. QA hook:
             // SUTRA_DETACH=calendar|today|todo|timer floats that panel.
@@ -697,6 +712,8 @@ impl SutraApp {
             card_err: None,
             card_delete_armed: false,
             card_env_done: false,
+            pending_delete_todo: None,
+            pending_delete_column: None,
             pomodoro: Pomodoro::new(),
             id_counter: 0,
             sync_shared: None,
@@ -1283,7 +1300,7 @@ impl SutraApp {
                         Everything you write is stored in a local SQLite database on this computer. \
                         No account, no cloud.\n\
                         Left: your pages and navigation. Centre: open pages in tabs. \
-                        Right: today's calendar, tasks and focus timer.";
+                        Right: today's calendar, to-dos and focus timer.";
             let blocks: Vec<BlockIn> = body
                 .lines()
                 .enumerate()
@@ -1646,6 +1663,12 @@ impl SutraApp {
 
     pub fn reload_board(&mut self) {
         if let Some(db) = &self.db {
+            // One dataset (Final Phase 4): repair any to-do with
+            // no Kanban placement (pre-Phase-4 rows, sync arrivals)
+            // before reading the board, so Kanban can never miss a
+            // to-do the other views show. Cheap when nothing is
+            // unplaced; writes sync ops for what it fixes.
+            let _ = db.place_unplaced_tasks(&self.workspace_id);
             if let Ok(board_id) = db.get_or_create_board(&self.workspace_id) {
                 self.board_id = Some(board_id.clone());
                 if let Ok(cols) = db.list_board_columns(&board_id) {
@@ -1697,6 +1720,15 @@ impl SutraApp {
             self.card_delete_armed = false;
             self.card_err = None;
             self.open_card = Some(task_id.to_string());
+        }
+    }
+
+    /// Open the detail editor in create mode for a due date
+    /// (Calendar "Add to-do"): default column, date prefilled.
+    pub fn open_card_create_due(&mut self, due_iso: &str) {
+        if let Some(col) = self.default_todo_column_id() {
+            self.open_card_create(&col);
+            self.card_due_buf = due_iso.to_string();
         }
     }
 
@@ -1975,7 +2007,34 @@ impl SutraApp {
     pub fn toggle_task(&mut self, task_id: &str, done: bool) {
         if let Some(db) = &self.db {
             if db.set_task_status(task_id, if done { "done" } else { "todo" }).is_ok() {
+                // The tick also moved the Kanban card (Done /
+                // previous column) in the same transaction.
                 self.reload_tasks();
+                self.reload_board();
+            }
+        }
+    }
+
+    /// The column new to-dos land in: "To Do" when it exists,
+    /// otherwise the first non-Done column, otherwise the first.
+    pub fn default_todo_column_id(&self) -> Option<String> {
+        self.board_columns
+            .iter()
+            .find(|c| c.name == "To Do")
+            .or_else(|| self.board_columns.iter().find(|c| c.name != "Done"))
+            .or_else(|| self.board_columns.first())
+            .map(|c| c.id.clone())
+    }
+
+    /// Create a to-do from any view (Schedule day, Calendar,
+    /// right panel, Today, To Do list) and refresh every view's
+    /// cache at once — the record is already in the Kanban's
+    /// "To Do" column when this returns.
+    pub fn create_todo_everywhere(&mut self, title: &str, due_date: Option<&str>) {
+        if let Some(db) = &self.db {
+            if db.create_todo(&self.workspace_id, title, due_date).is_ok() {
+                self.reload_tasks();
+                self.reload_board();
             }
         }
     }
@@ -3275,7 +3334,7 @@ impl SutraApp {
         settings_heading(ui, pal, "Help", false);
         let rows = [
             ("Ctrl+H", "Home / dashboard"),
-            ("Ctrl+K", "Search notes and tasks"),
+            ("Ctrl+K", "Search notes and to-dos"),
             ("Ctrl+N", "New note in the open note's folder"),
             ("Ctrl+E", "Cycle Source / Split / Rendered"),
             ("Ctrl+Shift+O", "Note outline"),
@@ -3286,6 +3345,10 @@ impl SutraApp {
             ("Double-click tab strip", "Maximise (title bar hidden)"),
             ("Alt+F4", "Close window"),
             ("Click a block", "Edit it in place; Esc to finish"),
+            ("Drag a Kanban card", "Move it; Done column = complete"),
+            ("Tick a to-do", "Moves it to Done; untick returns it"),
+            ("Right-click a to-do", "Open it, or delete with confirmation"),
+            ("Drag in Calendar/Schedule", "Moves the to-do to that day"),
             ("↑ / ↓ + Enter", "Move and open in search"),
             ("Double-click", "Calendar panel title opens Calendar"),
             ("Esc", "Close search / settings / popups"),
@@ -3537,8 +3600,8 @@ impl SutraApp {
                         rel.clone(),
                     ),
                     TabView::Page(id) => (self.page_title(id), "Recent".to_string()),
-                    TabView::Tasks => ("Tasks".to_string(), "Recent tab".to_string()),
-                    TabView::Board => ("Board".to_string(), "Recent tab".to_string()),
+                    TabView::Tasks => ("To Do".to_string(), "Recent tab".to_string()),
+                    TabView::Board => ("Kanban".to_string(), "Recent tab".to_string()),
                     TabView::Calendar => ("Calendar".to_string(), "Recent tab".to_string()),
                     TabView::Home => unreachable!(),
                 };
@@ -3588,7 +3651,7 @@ impl SutraApp {
             }
             for (etype, eid, title) in &self.search_results {
                 hits.push(Hit {
-                    kind: if etype == "page" { "Page" } else { "Task" },
+                    kind: if etype == "page" { "Page" } else { "To-do" },
                     id: eid.clone(),
                     title: title.clone(),
                     detail: String::new(),
@@ -3665,7 +3728,7 @@ impl SutraApp {
                                 [ui.available_width(), tokens::CONTROL_COMPACT_H],
                                 egui::TextEdit::singleline(&mut self.search_query)
                                     .frame(false)
-                                    .hint_text("Search notes and tasks…")
+                                    .hint_text("Search notes and to-dos…")
                                     .font(FontId::proportional(tokens::TYPE_BODY.size)),
                             );
                             if self.search_focus {

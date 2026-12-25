@@ -113,6 +113,9 @@ fn cat_tint(pal: &Palette, category: &str, color: Option<&str>) -> egui::Color32
 enum CalAction {
     OpenEvent(EventRow),
     OpenTask(String),
+    DeleteTask(String, String),
+    /// Dragging a to-do bar to another day changes its due date.
+    RescheduleTask { id: String, day_delta: i64 },
     CreateAt(AdDate, i64),
     CommitDrag { id: String, day_delta: i64, min_delta: i64 },
 }
@@ -271,9 +274,17 @@ impl SutraApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
                 if components::primary_button(ui, &pal, "Add event").clicked() {
                     let day = if self.cal_mode == 2 { self.cal_anchor } else { today_ad() };
                     self.open_event_new(day, Some(540));
+                }
+                // Creating a to-do in Calendar (Final Phase 4): same
+                // record, due the day being viewed, in Kanban's
+                // "To Do" column.
+                if components::secondary_button(ui, &pal, "Add to-do").clicked() {
+                    let day = if self.cal_mode == 2 { self.cal_anchor } else { today_ad() };
+                    self.open_card_create_due(&iso_of(day));
                 }
             });
         });
@@ -352,9 +363,6 @@ impl SutraApp {
             }
         }
         for t in &self.tasks {
-            if t.status == "done" {
-                continue;
-            }
             if let Some(due) = &t.due_date {
                 if let Some(bs) = parse_ad(due).and_then(|ad| bs_of(ad)) {
                     annotations.entry((bs.year, bs.month, bs.day)).or_default().push(t.title.clone());
@@ -462,6 +470,10 @@ struct StripItem {
     label: String,
     tint: egui::Color32,
     task: bool,
+    /// To-dos: completed (struck, quiet) / overdue (clay badge
+    /// colours) so state reads the same here as everywhere.
+    done: bool,
+    overdue: bool,
     action: CalAction,
 }
 
@@ -625,6 +637,8 @@ impl SutraApp {
                         label: ev.title.clone(),
                         tint,
                         task: false,
+                        done: false,
+                        overdue: false,
                         action: CalAction::OpenEvent(ev.clone()),
                     });
                 }
@@ -633,13 +647,16 @@ impl SutraApp {
         for (di, day) in days.iter().enumerate() {
             let iso = iso_of(*day);
             for t in &self.tasks {
-                if t.status != "done" && t.due_date.as_deref() == Some(iso.as_str()) {
+                if t.due_date.as_deref() == Some(iso.as_str()) {
+                    let done = t.status == "done";
                     items.push(StripItem {
                         start: di,
                         end: di,
                         label: t.title.clone(),
                         tint: pal.faint,
                         task: true,
+                        done,
+                        overdue: !done && iso.as_str() < today_iso.as_str(),
                         action: CalAction::OpenTask(t.id.clone()),
                     });
                 }
@@ -686,6 +703,7 @@ impl SutraApp {
                 tokens::TYPE_CAPTION.font_id(),
                 meta,
             );
+            let mut task_drag = self.cal_task_drag.clone();
             for (idx, lane) in &placed {
                 if *lane >= 3 {
                     continue;
@@ -693,21 +711,85 @@ impl SutraApp {
                 let it = &items[*idx];
                 let x0 = strip.left() + GUTTER_W + it.start as f32 * col_w;
                 let x1 = strip.left() + GUTTER_W + (it.end + 1) as f32 * col_w;
-                let r = egui::Rect::from_min_size(
+                let mut r = egui::Rect::from_min_size(
                     egui::pos2(x0 + 3.0, strip.top() + tokens::S1 + *lane as f32 * row_step),
                     egui::vec2(x1 - x0 - 6.0, bar_h),
                 );
-                let resp = ui.interact(r, egui::Id::new(("cal_bar", idx)), egui::Sense::click());
-                p.rect_filled(r, tokens::RADIUS_CHIP, it.tint);
-                let text_x = if it.task {
-                    p.rect_stroke(
-                        egui::Rect::from_min_size(
-                            r.min + egui::vec2(tokens::S2, tokens::S2),
-                            egui::vec2(tokens::S2, tokens::S2),
-                        ),
-                        2.0,
-                        egui::Stroke::new(1.2, pal.secondary),
+                // To-do bars drag to another day (Phase 4); event
+                // bars keep click-to-open (timed events drag in
+                // the grid below).
+                let task_id = match &it.action {
+                    CalAction::OpenTask(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let is_task_dragged = task_id.is_some()
+                    && task_drag.as_ref().map(|d| &d.id) == task_id.as_ref();
+                let mut day_delta = 0i64;
+                if is_task_dragged {
+                    if let Some(d) = &task_drag {
+                        day_delta = (d.acc.x / col_w).round() as i64;
+                        r = r.translate(egui::vec2(day_delta as f32 * col_w, 0.0));
+                    }
+                }
+                let resp = ui.interact(
+                    r,
+                    egui::Id::new(("cal_bar", idx)),
+                    if it.task {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        egui::Sense::click()
+                    },
+                );
+                if let Some(id) = &task_id {
+                    if resp.drag_started() {
+                        task_drag = Some(CalDrag { id: id.clone(), acc: egui::Vec2::ZERO });
+                    }
+                    if is_task_dragged && resp.dragged() {
+                        if let Some(d) = &mut task_drag {
+                            d.acc += resp.drag_delta();
+                        }
+                    }
+                }
+                // Overdue to-dos wear the clay due-badge colours;
+                // done ones go quiet. Same states as every view.
+                let (bar_fill, bar_text) = if it.overdue {
+                    let badge = tokens::due_badge(
+                        crate::tokens::DueState::Overdue1,
+                        pal.dark,
                     );
+                    (badge.bg, badge.fg)
+                } else if it.done {
+                    (pal.faint, pal.secondary)
+                } else {
+                    (it.tint, pal.text)
+                };
+                p.rect_filled(r, tokens::RADIUS_CHIP, bar_fill);
+                let text_x = if it.task {
+                    let box_rect = egui::Rect::from_min_size(
+                        r.min + egui::vec2(tokens::S2, tokens::S2),
+                        egui::vec2(tokens::S2, tokens::S2),
+                    );
+                    p.rect_stroke(
+                        box_rect,
+                        2.0,
+                        egui::Stroke::new(1.2, bar_text),
+                    );
+                    if it.done {
+                        p.line_segment(
+                            [
+                                box_rect.min + egui::vec2(1.5, 4.0),
+                                box_rect.min + egui::vec2(3.5, 6.0),
+                            ],
+                            egui::Stroke::new(1.4, bar_text),
+                        );
+                        p.line_segment(
+                            [
+                                box_rect.min + egui::vec2(3.5, 6.0),
+                                box_rect.min + egui::vec2(6.5, 2.0),
+                            ],
+                            egui::Stroke::new(1.4, bar_text),
+                        );
+                    }
                     r.left() + tokens::S2 + tokens::S2 + tokens::S1
                 } else {
                     r.left() + tokens::S2
@@ -719,7 +801,12 @@ impl SutraApp {
                     egui::TextFormat {
                         font_id: tokens::TYPE_CAPTION.font_id(),
                         line_height: Some(tokens::TYPE_CAPTION.line_height),
-                        color: pal.text,
+                        color: bar_text,
+                        strikethrough: if it.done {
+                            egui::Stroke::new(1.0, bar_text)
+                        } else {
+                            egui::Stroke::NONE
+                        },
                         ..Default::default()
                     },
                 );
@@ -729,16 +816,38 @@ impl SutraApp {
                 p.galley(
                     egui::pos2(text_x, r.center().y - galley.size().y / 2.0),
                     galley,
-                    pal.text,
+                    bar_text,
                 );
-                if resp.clicked() {
+                if resp.drag_stopped() && is_task_dragged {
+                    if let Some(id) = &task_id {
+                        actions.push(CalAction::RescheduleTask {
+                            id: id.clone(),
+                            day_delta,
+                        });
+                    }
+                    task_drag = None;
+                } else if resp.clicked() {
                     actions.push(match &it.action {
                         CalAction::OpenEvent(ev) => CalAction::OpenEvent(ev.clone()),
                         CalAction::OpenTask(id) => CalAction::OpenTask(id.clone()),
                         _ => unreachable!(),
                     });
                 }
+                if let Some(id) = &task_id {
+                    let label = it.label.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button("Open").clicked() {
+                            actions.push(CalAction::OpenTask(id.clone()));
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete to-do…").clicked() {
+                            actions.push(CalAction::DeleteTask(id.clone(), label.clone()));
+                            ui.close_menu();
+                        }
+                    });
+                }
             }
+            self.cal_task_drag = task_drag;
             if has_hidden {
                 for (di, n) in hidden.iter().enumerate() {
                     if *n > 0 {
@@ -996,6 +1105,23 @@ impl SutraApp {
             match action {
                 CalAction::OpenEvent(ev) => self.open_event_edit(&ev),
                 CalAction::OpenTask(id) => self.open_card_detail(&id),
+                CalAction::DeleteTask(id, title) => {
+                    self.pending_delete_todo = Some((id, title));
+                }
+                CalAction::RescheduleTask { id, day_delta } => {
+                    if day_delta != 0 {
+                        if let Some(t) = self.tasks.iter().find(|t| t.id == id).cloned() {
+                            if let Some(due) = t.due_date.as_deref().and_then(parse_ad) {
+                                let new_due = iso_of(add_days(due, day_delta));
+                                if let Some(db) = &self.db {
+                                    let _ = db.set_task_due_date(&id, Some(&new_due));
+                                }
+                                self.reload_tasks();
+                                self.reload_board();
+                            }
+                        }
+                    }
+                }
                 CalAction::CreateAt(day, mins) => self.open_event_new(day, Some(mins.clamp(0, 1380))),
                 CalAction::CommitDrag { id, day_delta, min_delta } => {
                     self.commit_event_drag(&id, day_delta, min_delta);

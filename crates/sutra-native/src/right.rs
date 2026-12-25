@@ -30,9 +30,10 @@ const WEEKDAYS: [&str; 7] = [
 struct PanelData {
     marked: HashSet<(i32, u32, u32)>,
     selected_iso: String,
-    due_tasks: Vec<(String, String, bool)>,
-    anytime: Vec<(String, String, bool)>,
-    today_tasks: Vec<(String, String, bool)>,
+    due_tasks: Vec<(String, String, bool, Option<String>)>,
+    anytime: Vec<(String, String, bool, Option<String>)>,
+    today_tasks: Vec<(String, String, bool, Option<String>)>,
+    today_iso: String,
     today_events: Vec<String>,
     weekday: &'static str,
     today_weekday: &'static str,
@@ -42,8 +43,12 @@ struct PanelData {
 #[derive(Default)]
 struct PanelIntents {
     toggles: Vec<(String, bool)>,
+    opens: Vec<String>,
+    deletes: Vec<(String, String)>,
     add_quick: bool,
+    add_today: bool,
     toggle_quick_add: bool,
+    toggle_today_add: bool,
     date_clicked: Option<BsDate>,
     go: Option<TabView>,
     go_today_note: bool,
@@ -58,6 +63,37 @@ struct PanelIntents {
     detached_pos: Vec<(SidePanelKind, [f32; 2])>,
 }
 
+/// One to-do row in a right panel: tick, click to edit,
+/// right-click delete (confirmed centrally), and the same due
+/// badge as every other view so overdue looks overdue here too.
+fn panel_todo_row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    today_iso: &str,
+    row: &(String, String, bool, Option<String>),
+    it: &mut PanelIntents,
+) {
+    let (id, title, done, due) = row;
+    let meta = due.as_deref().and_then(crate::board::due_label);
+    let action = components::task_row_due(
+        ui,
+        pal,
+        title,
+        *done,
+        meta.as_deref(),
+        crate::centre::due_state(*done, due.as_deref(), today_iso),
+    );
+    if let Some(new_done) = action.toggle {
+        it.toggles.push((id.clone(), new_done));
+    }
+    if action.open {
+        it.opens.push(id.clone());
+    }
+    if action.delete {
+        it.deletes.push((id.clone(), title.clone()));
+    }
+}
+
 impl SutraApp {
     fn panel_data(&self) -> PanelData {
         let selected_iso = self.selected_ad_iso();
@@ -67,20 +103,20 @@ impl SutraApp {
             .tasks
             .iter()
             .filter(|t| t.due_date.as_deref() == Some(selected_iso.as_str()))
-            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
+            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", t.due_date.clone()))
             .collect();
         let anytime = self
             .tasks
             .iter()
             .filter(|t| t.due_date.is_none() && t.status != "done")
             .take(6)
-            .map(|t| (t.id.clone(), t.title.clone(), false))
+            .map(|t| (t.id.clone(), t.title.clone(), false, None))
             .collect();
         let today_tasks = self
             .tasks
             .iter()
             .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
-            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
+            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", t.due_date.clone()))
             .collect();
         let today_events = self
             .events
@@ -104,6 +140,7 @@ impl SutraApp {
         PanelData {
             marked: self.marked_days(),
             selected_iso,
+            today_iso,
             due_tasks,
             anytime,
             today_tasks,
@@ -190,7 +227,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::ListChecks,
-                        "Tasks — open as tab",
+                        "To Do — open as tab",
                         active == TabView::Tasks,
                     )
                     .clicked()
@@ -201,7 +238,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::Board,
-                        "Board — open as tab",
+                        "Kanban — open as tab",
                         active == TabView::Board,
                     )
                     .clicked()
@@ -514,12 +551,24 @@ impl SutraApp {
                     }
                     // Per-panel header extras, left of detach/close.
                     match kind {
+                        SidePanelKind::Today => {
+                            if components::icon_button(
+                                ui,
+                                pal,
+                                Icon::Plus,
+                                "Add a to-do for today",
+                            )
+                            .clicked()
+                            {
+                                it.toggle_today_add = true;
+                            }
+                        }
                         SidePanelKind::Todo => {
                             if components::icon_button(
                                 ui,
                                 pal,
                                 Icon::Plus,
-                                "Add a task for this date",
+                                "Add a to-do for this date",
                             )
                             .clicked()
                             {
@@ -580,11 +629,8 @@ impl SutraApp {
                         );
                     });
                 }
-                for (id, title, done) in &data.today_tasks {
-                    if let Some(new_done) = components::task_row(ui, pal, title, *done, None)
-                    {
-                        it.toggles.push((id.clone(), new_done));
-                    }
+                for row in &data.today_tasks {
+                    panel_todo_row(ui, pal, &data.today_iso, row, it);
                 }
                 if data.today_events.is_empty() && data.today_tasks.is_empty() {
                     ui.label(
@@ -592,6 +638,29 @@ impl SutraApp {
                             .size(12.5)
                             .color(pal.muted),
                     );
+                }
+                // Quick-add for today (Final Phase 4: creating in
+                // Today lands in Kanban/To Do/Schedule/Calendar).
+                if self.today_add_open {
+                    ui.add_space(4.0);
+                    let resp = components::text_input(
+                        ui,
+                        pal,
+                        &mut self.today_task,
+                        "Add to-do for today — Enter",
+                        f32::INFINITY,
+                    );
+                    if self.today_add_focus {
+                        resp.request_focus();
+                        self.today_add_focus = false;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        it.add_today = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.today_add_open = false;
+                        self.today_task.clear();
+                    }
                 }
                 ui.add_space(8.0);
                 if components::secondary_button_wide(ui, pal, "Open today's note").clicked() {
@@ -638,11 +707,8 @@ impl SutraApp {
                         .color(pal.secondary),
                 );
                 ui.add_space(4.0);
-                for (id, title, done) in &data.due_tasks {
-                    if let Some(new_done) = components::task_row(ui, pal, title, *done, None)
-                    {
-                        it.toggles.push((id.clone(), new_done));
-                    }
+                for row in &data.due_tasks {
+                    panel_todo_row(ui, pal, &data.today_iso, row, it);
                 }
                 if data.due_tasks.is_empty() {
                     ui.label(
@@ -659,7 +725,7 @@ impl SutraApp {
                         ui,
                         pal,
                         &mut self.quick_task,
-                        "Add task — Enter",
+                        "Add to-do — Enter",
                         f32::INFINITY,
                     );
                     if self.quick_add_focus {
@@ -682,12 +748,8 @@ impl SutraApp {
                             .strong()
                             .color(pal.muted),
                     );
-                    for (id, title, done) in &data.anytime {
-                        if let Some(new_done) =
-                            components::task_row(ui, pal, title, *done, None)
-                        {
-                            it.toggles.push((id.clone(), new_done));
-                        }
+                    for row in &data.anytime {
+                        panel_todo_row(ui, pal, &data.today_iso, row, it);
                     }
                 }
             }
@@ -849,6 +911,12 @@ impl SutraApp {
                 self.quick_add_focus = true;
             }
         }
+        if it.toggle_today_add {
+            self.today_add_open = !self.today_add_open;
+            if self.today_add_open {
+                self.today_add_focus = true;
+            }
+        }
         if it.go_today_note {
             self.open_today();
         }
@@ -863,21 +931,28 @@ impl SutraApp {
         for (id, done) in it.toggles {
             self.toggle_task(&id, done);
         }
+        for id in it.opens {
+            self.open_card_detail(&id);
+        }
+        for (id, title) in it.deletes {
+            self.pending_delete_todo = Some((id, title));
+        }
         if it.add_quick {
             self.quick_add_open = false;
             if !self.quick_task.trim().is_empty() {
                 let title = self.quick_task.trim().to_string();
-                let created = match &self.db {
-                    Some(db) => db.create_task(&self.workspace_id, &title).ok(),
-                    None => None,
-                };
-                if let Some(task_id) = created {
-                    if let Some(db) = &self.db {
-                        let _ = db.set_task_due_date(&task_id, Some(selected_iso));
-                    }
-                    self.quick_task.clear();
-                    self.reload_tasks();
-                }
+                self.quick_task.clear();
+                self.create_todo_everywhere(&title, Some(selected_iso));
+            }
+        }
+        if it.add_today {
+            self.today_add_open = false;
+            if !self.today_task.trim().is_empty() {
+                let title = self.today_task.trim().to_string();
+                self.today_task.clear();
+                let today = today_ad();
+                let iso = format!("{:04}-{:02}-{:02}", today.year, today.month, today.day);
+                self.create_todo_everywhere(&title, Some(&iso));
             }
         }
     }
@@ -930,7 +1005,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::ListChecks,
-                        "Tasks — open as tab",
+                        "To Do — open as tab",
                         active == TabView::Tasks,
                     )
                     .clicked()
@@ -941,7 +1016,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::Board,
-                        "Board — open as tab",
+                        "Kanban — open as tab",
                         active == TabView::Board,
                     )
                     .clicked()

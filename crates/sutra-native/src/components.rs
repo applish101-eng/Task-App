@@ -401,13 +401,23 @@ impl HoverPopup {
 /// the meta renders as a due badge (tokens, 4.5:1); without one
 /// it is quiet secondary text. Returns the new done state when
 /// the checkbox is clicked.
+/// What a to-do row asked for this frame (Final Phase 4: the same
+/// row everywhere — tick, click to edit, right-click to delete
+/// with confirmation).
+#[derive(Default)]
+pub struct RowAction {
+    pub toggle: Option<bool>,
+    pub open: bool,
+    pub delete: bool,
+}
+
 pub fn task_row(
     ui: &mut Ui,
     pal: &Palette,
     title: &str,
     done: bool,
     meta: Option<&str>,
-) -> Option<bool> {
+) -> RowAction {
     task_row_due(ui, pal, title, done, meta, None)
 }
 
@@ -418,10 +428,10 @@ pub fn task_row_due(
     done: bool,
     meta: Option<&str>,
     due_state: Option<DueState>,
-) -> Option<bool> {
-    let (rect, _) = ui.allocate_exact_size(
+) -> RowAction {
+    let (rect, row_resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), tokens::ROW_H),
-        Sense::hover(),
+        Sense::click(),
     );
     if ui.rect_contains_pointer(rect) {
         ui.painter()
@@ -552,11 +562,23 @@ pub fn task_row_due(
         ui.interact(title_rect, ui.next_auto_id(), Sense::hover())
             .on_hover_text(title);
     }
+    let mut action = RowAction::default();
     if cb_resp.clicked() {
-        Some(!done)
-    } else {
-        None
+        action.toggle = Some(!done);
+    } else if row_resp.clicked() {
+        action.open = true;
     }
+    row_resp.context_menu(|ui| {
+        if ui.button("Open").clicked() {
+            action.open = true;
+            ui.close_menu();
+        }
+        if ui.button("Delete to-do…").clicked() {
+            action.delete = true;
+            ui.close_menu();
+        }
+    });
+    action
 }
 
 /// One line of text that truncates with an ellipsis instead of
