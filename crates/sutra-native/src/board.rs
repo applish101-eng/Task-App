@@ -23,6 +23,37 @@ pub const COL_W: f32 = 248.0;
 pub const PRIORITIES: [&str; 5] = ["none", "low", "medium", "high", "urgent"];
 pub const PRIORITY_LABELS: [&str; 5] = ["None", "Low", "Medium", "High", "Urgent"];
 
+/// Visible board names in one place: Phase 4 renames "Board" to
+/// "Kanban" (title, tab, switcher) by changing these two
+/// constants and the tab label — no other string surgery.
+pub const BOARD_TITLE: &str = "Board";
+pub const BOARD_VIEW_LABELS: [&str; 3] = ["Board", "Schedule", "List"];
+/// Toolbar geometry (Final Phase 3): view switcher left,
+/// Search/Priority/New card right, all 32px high.
+const SWITCHER_W: f32 = 300.0;
+const SEARCH_W: f32 = 160.0;
+
+/// The toolbar wraps when switcher + gap + the right-hand group
+/// no longer fit: the group moves to a second row, left aligned.
+pub fn toolbar_wraps(available: f32, group_w: f32) -> bool {
+    available < SWITCHER_W + tokens::S4 + group_w
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_wraps_only_when_group_does_not_fit() {
+        // Typical group: 160 search + ~110 priority + ~92 new + gaps.
+        let group = 378.0;
+        assert!(!toolbar_wraps(773.0, group)); // 1365 window centre content
+        assert!(!toolbar_wraps(SWITCHER_W + tokens::S4 + group, group));
+        assert!(toolbar_wraps(SWITCHER_W + tokens::S4 + group - 1.0, group));
+        assert!(toolbar_wraps(432.0, group)); // 1024 window centre content
+    }
+}
+
 /// What is being dragged: a board card (by placement id) or a bare task
 /// (schedule view, by task id).
 #[derive(Clone, Debug)]
@@ -271,6 +302,60 @@ impl SutraApp {
         true
     }
 
+    /// "Add column" button, or the expanded name input + Add /
+    /// Cancel (Enter commits, Esc cancels). Rendered left to
+    /// right; the caller decides whether it sits on the title
+    /// row's right edge or on its own row. Returns (add, cancel).
+    fn add_column_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        input_w: f32,
+    ) -> (bool, bool) {
+        let mut add = false;
+        let mut cancel = false;
+        if self.adding_column {
+            // Inside a right-to-left caller the row would flip;
+            // pin the reading order with an explicit layout.
+            ui.allocate_ui_with_layout(
+                egui::vec2(input_w + 144.0, tokens::CONTROL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    let resp = components::text_input(
+                        ui,
+                        pal,
+                        &mut self.new_column_text,
+                        "Column name",
+                        input_w,
+                    );
+                    if self.adding_column_focus {
+                        resp.request_focus();
+                        self.adding_column_focus = false;
+                    }
+                    if resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        add = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                    if components::secondary_button(ui, pal, "Add").clicked() {
+                        add = true;
+                    }
+                    if components::secondary_button(ui, pal, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                },
+            );
+        } else if components::secondary_button(ui, pal, "Add column").clicked() {
+            self.adding_column = true;
+            self.adding_column_focus = true;
+        }
+        (add, cancel)
+    }
+
     pub fn board_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
 
@@ -286,116 +371,52 @@ impl SutraApp {
 
         ui.add_space(tokens::S4);
         // ---- header ----
-        // One header pattern across screens: title + subtitle on the
-        // shared left edge, no icon tile (Calendar/Tasks/Notes have
-        // none). At narrow widths the counts subtitle is dropped so
-        // the search field keeps a usable width (one row throughout).
-        let narrow = ui.available_width() < 640.0;
-        let mut create_new = false;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Board").size(crate::theme::T_TITLE).strong().color(pal.text));
-                if !narrow {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} cards · {} columns",
-                            self.board_cards.len(),
-                            self.board_columns.len()
-                        ))
-                        .size(tokens::TYPE_CAPTION.size)
-                        .color(color::meta_on_canvas(pal.dark)),
-                    );
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::primary_button(ui, &pal, "New card").clicked() {
-                    create_new = true;
-                }
-                // Priority filter: cycles All → Urgent → High → … → None.
-                let filter_label = match &self.board_priority_filter {
-                    None => "Priority: All".to_string(),
-                    Some(p) => format!("Priority: {p}"),
-                };
-                if components::secondary_button(ui, &pal, &filter_label).clicked() {
-                    self.board_priority_filter = match &self.board_priority_filter {
-                        None => Some("urgent".to_string()),
-                        Some(p) if p == "urgent" => Some("high".to_string()),
-                        Some(p) if p == "high" => Some("medium".to_string()),
-                        Some(p) if p == "medium" => Some("low".to_string()),
-                        Some(p) if p == "low" => Some("none".to_string()),
-                        _ => None,
-                    };
-                }
-                // Same 32px height as the buttons beside it, text
-                // vertically centred.
-                components::text_input(ui, &pal, &mut self.board_search, "Search cards", 160.0);
-            });
-        });
-        if create_new {
-            if let Some(first) = self.board_columns.first() {
-                let col = first.id.clone();
-                self.open_card_create(&col);
-            }
-        }
-        ui.add_space(tokens::S3);
-
-        // ---- view selector + column tools ----
-        // The new-column input stays collapsed behind its button (it
-        // squeezed the header at narrow widths); clicking "Add column"
-        // expands it in place, Enter/Add commits, Cancel/Esc closes it.
+        // Title + counts on the shared left edge; "Add column"
+        // (board mode only) sits on the title row's right edge so
+        // the toolbar row below holds exactly the switcher and
+        // the Search/Priority/New card group (Final Phase 3).
+        // The new-column input stays collapsed behind its button;
+        // expanding it at a narrow width puts it on its own row
+        // under the title instead of squeezing the title.
+        let avail = ui.available_width();
         let mut add_column = false;
         let mut cancel_add_column = false;
+        let adding_wide = self.adding_column && avail >= 640.0;
         ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(300.0, tokens::CONTROL_COMPACT_H),
-                egui::Layout::left_to_right(egui::Align::TOP),
-                |ui| {
-                    if let Some(idx) = components::segmented(
-                        ui,
-                        &pal,
-                        &["Board", "Schedule", "List"],
-                        self.board_mode as usize,
-                    ) {
-                        if idx as u8 != self.board_mode {
-                            self.board_mode = idx as u8;
-                            self.layout_dirty = true;
-                        }
-                    }
-                },
-            );
-            if self.board_mode == 0 {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(BOARD_TITLE)
+                        .size(crate::theme::T_TITLE)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} cards · {} columns",
+                        self.board_cards.len(),
+                        self.board_columns.len()
+                    ))
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(color::meta_on_canvas(pal.dark)),
+                );
+            });
+            if self.board_mode == 0 && (!self.adding_column || adding_wide) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.adding_column {
-                        if components::secondary_button(ui, &pal, "Cancel").clicked() {
-                            cancel_add_column = true;
-                        }
-                        if components::secondary_button(ui, &pal, "Add").clicked() {
-                            add_column = true;
-                        }
-                        let resp = components::text_input(
-                            ui,
-                            &pal,
-                            &mut self.new_column_text,
-                            "Column name",
-                            170.0,
-                        );
-                        if self.adding_column_focus {
-                            resp.request_focus();
-                            self.adding_column_focus = false;
-                        }
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            add_column = true;
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            cancel_add_column = true;
-                        }
-                    } else if components::secondary_button(ui, &pal, "Add column").clicked() {
-                        self.adding_column = true;
-                        self.adding_column_focus = true;
-                    }
+                    let (add, cancel) = self.add_column_controls(ui, &pal, 170.0);
+                    add_column = add;
+                    cancel_add_column = cancel;
                 });
             }
         });
+        if self.board_mode == 0 && self.adding_column && !adding_wide {
+            ui.add_space(tokens::S2);
+            let input_w = (avail - 160.0).clamp(120.0, 170.0);
+            ui.horizontal(|ui| {
+                let (add, cancel) = self.add_column_controls(ui, &pal, input_w);
+                add_column = add;
+                cancel_add_column = cancel;
+            });
+        }
         if cancel_add_column {
             self.adding_column = false;
             self.new_column_text.clear();
@@ -410,6 +431,111 @@ impl SutraApp {
                 self.reload_board();
             }
             self.adding_column = false;
+        }
+        ui.add_space(tokens::S3);
+
+        // ---- toolbar (Final Phase 3) ----
+        // One row under the title: view switcher left, Search
+        // cards / Priority / New card right, every control 32px
+        // high. When the group no longer fits beside the
+        // switcher it wraps onto a second row, left aligned, in
+        // the same reading order.
+        let filter_label = match &self.board_priority_filter {
+            None => "Priority: All".to_string(),
+            Some(p) => format!("Priority: {p}"),
+        };
+        let text_w = |ui: &egui::Ui, label: &str| {
+            ui.fonts(|f| {
+                f.layout_no_wrap(
+                    label.to_string(),
+                    tokens::TYPE_UI.font_id(),
+                    pal.text,
+                )
+                .size()
+                .x
+            }) + 24.0 // button side padding (components::painted_button)
+        };
+        let group_w = SEARCH_W
+            + text_w(ui, &filter_label)
+            + text_w(ui, "New card")
+            + 2.0 * tokens::S2;
+        let mut create_new = false;
+        let mut cycle_priority = false;
+        let wraps = toolbar_wraps(ui.available_width(), group_w);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S2;
+            ui.allocate_ui_with_layout(
+                egui::vec2(SWITCHER_W, tokens::CONTROL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if let Some(idx) = components::segmented(
+                        ui,
+                        &pal,
+                        &BOARD_VIEW_LABELS,
+                        self.board_mode as usize,
+                    ) {
+                        if idx as u8 != self.board_mode {
+                            self.board_mode = idx as u8;
+                            self.layout_dirty = true;
+                        }
+                    }
+                },
+            );
+            if !wraps {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    // Right-to-left: New card first lands rightmost.
+                    if components::primary_button(ui, &pal, "New card").clicked() {
+                        create_new = true;
+                    }
+                    if components::secondary_button(ui, &pal, &filter_label).clicked() {
+                        cycle_priority = true;
+                    }
+                    components::text_input(
+                        ui,
+                        &pal,
+                        &mut self.board_search,
+                        "Search cards",
+                        SEARCH_W,
+                    );
+                });
+            }
+        });
+        if wraps {
+            ui.add_space(tokens::S2);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                components::text_input(
+                    ui,
+                    &pal,
+                    &mut self.board_search,
+                    "Search cards",
+                    SEARCH_W,
+                );
+                if components::secondary_button(ui, &pal, &filter_label).clicked() {
+                    cycle_priority = true;
+                }
+                if components::primary_button(ui, &pal, "New card").clicked() {
+                    create_new = true;
+                }
+            });
+        }
+        if cycle_priority {
+            // Cycles All → Urgent → High → … → None.
+            self.board_priority_filter = match &self.board_priority_filter {
+                None => Some("urgent".to_string()),
+                Some(p) if p == "urgent" => Some("high".to_string()),
+                Some(p) if p == "high" => Some("medium".to_string()),
+                Some(p) if p == "medium" => Some("low".to_string()),
+                Some(p) if p == "low" => Some("none".to_string()),
+                _ => None,
+            };
+        }
+        if create_new {
+            if let Some(first) = self.board_columns.first() {
+                let col = first.id.clone();
+                self.open_card_create(&col);
+            }
         }
         ui.add_space(tokens::S3);
 

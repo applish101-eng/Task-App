@@ -70,21 +70,43 @@ impl eframe::App for SutraApp {
             theme::paint_glass_backdrop(ctx);
         }
 
-        // Keyboard shortcuts: Ctrl+H home, Ctrl+K search overlay,
-        // Ctrl+B bold in the editor (centre.rs intercepts it),
-        // Ctrl+Shift+B left sidebar (right panel collapses from
-        // its icon button), Ctrl+E cycle editor views, Ctrl+N
-        // new note.
-        let (toggle_left, toggle_mode, new_note, go_home, toggle_search, toggle_outline) =
-            ctx.input(|i| {
-                let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl && i.modifiers.shift;
-                let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
-                let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
-                let h = i.key_pressed(egui::Key::H) && i.modifiers.ctrl;
-                let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
-                let o = i.key_pressed(egui::Key::O) && i.modifiers.ctrl && i.modifiers.shift;
-                (b, e, n, h, k, o)
-            });
+        // Keyboard shortcuts: Ctrl+H home, Ctrl+Shift+H hide/show
+        // title bar, Ctrl+K search overlay, Ctrl+B bold in the
+        // editor (centre.rs intercepts it), Ctrl+Shift+B left
+        // sidebar (right panel collapses from its icon button or
+        // by dragging its divider), Ctrl+E cycle editor views,
+        // Ctrl+N new note.
+        let (
+            toggle_left,
+            toggle_mode,
+            new_note,
+            go_home,
+            toggle_search,
+            toggle_outline,
+            toggle_title_bar,
+        ) = ctx.input(|i| {
+            let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl && i.modifiers.shift;
+            let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
+            let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
+            let h = i.key_pressed(egui::Key::H) && i.modifiers.ctrl && !i.modifiers.shift;
+            let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
+            let o = i.key_pressed(egui::Key::O) && i.modifiers.ctrl && i.modifiers.shift;
+            let title = i.key_pressed(egui::Key::H) && i.modifiers.ctrl && i.modifiers.shift;
+            (b, e, n, h, k, o, title)
+        });
+        if toggle_title_bar {
+            let hide = !self.hide_title_bar;
+            self.set_hide_title_bar(hide);
+        }
+        // Apply the title-bar choice to the OS window. The window
+        // is created with the saved choice (see main), so this
+        // only fires on an actual toggle.
+        if self.decorations_applied != Some(!self.hide_title_bar) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
+                !self.hide_title_bar,
+            ));
+            self.decorations_applied = Some(!self.hide_title_bar);
+        }
         if go_home {
             self.open_view(app::TabView::Home);
         }
@@ -136,11 +158,18 @@ impl eframe::App for SutraApp {
             self.sync_window(ctx);
         }
 
-        // Narrow windows force rails so the centre always stays usable;
-        // the stored preferences are untouched and return when widened.
+        // Narrow windows collapse panels to rails so the centre
+        // keeps its 480px minimum — right first, then left
+        // (Final Phase 3). Display only: saved widths/open state
+        // are untouched and return when the window widens.
         let width = ctx.screen_rect().width();
-        let left_eff = self.left_open && width >= 620.0;
-        let right_eff = self.right_open && width >= 940.0;
+        let (left_eff, right_eff) = app::effective_panels(
+            width,
+            self.left_open,
+            self.left_width,
+            self.right_open,
+            self.right_width,
+        );
 
         if left_eff {
             self.show_left(ctx);
@@ -153,6 +182,29 @@ impl eframe::App for SutraApp {
             self.show_right_rail(ctx);
         }
         self.show_centre(ctx);
+        // Divider drag strips over the panel edges (not while a
+        // modal is up — the modal owns the pointer then).
+        if !self.settings_open && !self.search_open && !self.sync_open {
+            if left_eff {
+                let other = if right_eff {
+                    self.right_width
+                } else {
+                    app::RAIL_W
+                };
+                self.panel_divider(ctx, false, other);
+            }
+            if right_eff {
+                let other = if left_eff {
+                    self.left_width
+                } else {
+                    app::RAIL_W
+                };
+                self.panel_divider(ctx, true, other);
+            }
+        }
+        // Hidden title bar: own edge/corner resize handles (the
+        // OS border is gone with the decorations).
+        self.window_resize_handles(ctx);
         self.settings_window(ctx);
         self.search_overlay(ctx);
 
@@ -183,7 +235,10 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("LifeOS")
             .with_inner_size(inner)
-            .with_min_inner_size([360.0, 560.0]),
+            .with_min_inner_size([360.0, 560.0])
+            // Born with the saved title-bar choice, so a hidden
+            // title bar never flashes on restart (Final Phase 3).
+            .with_decorations(!SutraApp::saved_hide_title_bar()),
         ..Default::default()
     };
     eframe::run_native(

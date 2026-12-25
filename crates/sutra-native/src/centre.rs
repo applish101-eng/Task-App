@@ -877,6 +877,89 @@ impl SutraApp {
     }
 }
 
+enum TabClick {
+    None,
+    Activate,
+    Close,
+}
+
+/// One tab in the strip: icon + truncated label, active = cream
+/// bottom border only, × on hover/active (Home has none).
+fn render_tab(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    closable: bool,
+    tab_w: f32,
+) -> TabClick {
+    let font = FontId::proportional(12.5);
+    let text_w = tab_w - 22.0 - if closable { 24.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 32.0), Sense::click());
+    if active {
+        ui.painter().hline(
+            rect.left()..=rect.right(),
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, pal.text),
+        );
+    }
+    let color = if active || resp.hovered() {
+        pal.text
+    } else {
+        pal.muted
+    };
+    let icon_rect = Rect::from_min_size(
+        rect.min + egui::vec2(0.0, 9.0),
+        egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+    );
+    crate::icons::paint(ui.painter(), icon, icon_rect, color);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = text_w;
+    job.wrap.max_rows = 1;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter()
+        .galley(rect.min + egui::vec2(22.0, 9.0), galley, color);
+    let close_rect = Rect::from_min_size(
+        egui::pos2(rect.right() - 20.0, rect.top() + 6.0),
+        egui::vec2(20.0, 20.0),
+    );
+    if closable && (active || resp.hovered()) {
+        crate::icons::paint(
+            ui.painter(),
+            Icon::X,
+            Rect::from_center_size(
+                close_rect.center(),
+                egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+            ),
+            pal.muted,
+        );
+    }
+    let mut click = TabClick::None;
+    if resp.clicked() {
+        let on_close = closable
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|pos| close_rect.expand(2.0).contains(pos));
+        if on_close {
+            click = TabClick::Close;
+        } else if !active {
+            click = TabClick::Activate;
+        }
+    }
+    resp.on_hover_text(label);
+    click
+}
+
 impl SutraApp {
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
@@ -941,91 +1024,115 @@ impl SutraApp {
         let pal = self.pal();
         let mut activate: Option<usize> = None;
         let mut close: Option<usize> = None;
+        // Measure first: when the tabs fit, the strip is a plain
+        // row and the empty remainder is a real widget — with the
+        // title bar hidden it drags the window and double-click
+        // maximises (Final Phase 3). When tabs overflow there is
+        // no empty part, so the scrolling strip stays as before.
+        let tabs: Vec<(Icon, String, bool, f32)> = self
+            .tabs
+            .clone()
+            .iter()
+            .map(|tab| {
+                let (icon, label) = self.tab_label_icon(tab);
+                let closable = *tab != TabView::Home;
+                let font = FontId::proportional(12.5);
+                let text_w = ui
+                    .fonts(|f| {
+                        f.layout_no_wrap(label.clone(), font, pal.text)
+                            .size()
+                            .x
+                    })
+                    .min(130.0);
+                let tab_w = 22.0 + text_w + if closable { 24.0 } else { 0.0 };
+                (icon, label, closable, tab_w)
+            })
+            .collect();
+        // + one gap of slack for the inset's own item spacing.
+        let tabs_w: f32 = 16.0
+            + tabs.iter().map(|t| t.3).sum::<f32>()
+            + 18.0 * tabs.len() as f32;
+        let fits = tabs_w <= ui.available_width();
         ui.add_space(8.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("tab_strip")
-            .max_height(36.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                    ui.add_space(16.0);
-                    for (i, tab) in self.tabs.clone().iter().enumerate() {
-                        let (icon, label) = self.tab_label_icon(tab);
-                        let active = i == self.active_tab;
-                        let closable = *tab != TabView::Home;
-                        let font = FontId::proportional(12.5);
-                        let text_w = ui
-                            .fonts(|f| {
-                                f.layout_no_wrap(label.clone(), font.clone(), pal.text)
-                                    .size()
-                                    .x
-                            })
-                            .min(130.0);
-                        let tab_w = 22.0 + text_w + if closable { 24.0 } else { 0.0 };
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(tab_w, 32.0), Sense::click());
-                        // Simple tabs: no fill, no neumorphism.
-                        // Active = 2 px cream bottom border only;
-                        // inactive = plain muted text/icon.
-                        if active {
-                            ui.painter().hline(
-                                rect.left()..=rect.right(),
-                                rect.bottom() - 1.0,
-                                Stroke::new(2.0, pal.text),
+        if fits {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.add_space(16.0);
+                for (i, (icon, label, closable, tab_w)) in tabs.iter().enumerate() {
+                    match render_tab(
+                        ui,
+                        &pal,
+                        *icon,
+                        label,
+                        i == self.active_tab,
+                        *closable,
+                        *tab_w,
+                    ) {
+                        TabClick::Close => close = Some(i),
+                        TabClick::Activate => activate = Some(i),
+                        TabClick::None => {}
+                    }
+                }
+                // Empty strip remainder. Only a window handle
+                // while the title bar is hidden; otherwise inert
+                // space, exactly as before.
+                let rest = ui.available_width();
+                if rest > 0.0 {
+                    let (_, resp) = ui.allocate_exact_size(
+                        egui::vec2(rest, 32.0),
+                        if self.hide_title_bar {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    if self.hide_title_bar {
+                        if resp.double_clicked() {
+                            let maximized = ui
+                                .ctx()
+                                .input(|i| i.viewport().maximized)
+                                .unwrap_or(false);
+                            ui.ctx().send_viewport_cmd(
+                                egui::ViewportCommand::Maximized(!maximized),
                             );
+                        } else if resp.drag_started() {
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
-                        let color = if active || resp.hovered() { pal.text } else { pal.muted };
-                        let icon_rect = Rect::from_min_size(
-                            rect.min + egui::vec2(0.0, 9.0),
-                            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+                        resp.on_hover_text(
+                            "Drag to move window · double-click to maximise",
                         );
-                        crate::icons::paint(ui.painter(), icon, icon_rect, color);
-                        // Truncated label (layout job, one row).
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(
-                            &label,
-                            0.0,
-                            egui::TextFormat {
-                                font_id: font,
-                                color,
-                                ..Default::default()
-                            },
-                        );
-                        job.wrap.max_width = text_w;
-                        job.wrap.max_rows = 1;
-                        let galley = ui.fonts(|f| f.layout_job(job));
-                        ui.painter()
-                            .galley(rect.min + egui::vec2(22.0, 9.0), galley, color);
-                        let close_rect = Rect::from_min_size(
-                            egui::pos2(rect.right() - 20.0, rect.top() + 6.0),
-                            egui::vec2(20.0, 20.0),
-                        );
-                        if closable && (active || resp.hovered()) {
-                            crate::icons::paint(
-                                ui.painter(),
-                                Icon::X,
-                                Rect::from_center_size(
-                                    close_rect.center(),
-                                    egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
-                                ),
-                                pal.muted,
-                            );
-                        }
-                        if resp.clicked() {
-                            let on_close = closable
-                                && resp
-                                    .interact_pointer_pos()
-                                    .is_some_and(|pos| close_rect.expand(2.0).contains(pos));
-                            if on_close {
-                                close = Some(i);
-                            } else if !active {
-                                activate = Some(i);
+                    }
+                }
+            });
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("tab_strip")
+                .max_height(36.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        ui.add_space(16.0);
+                        for (i, (icon, label, closable, tab_w)) in
+                            tabs.iter().enumerate()
+                        {
+                            match render_tab(
+                                ui,
+                                &pal,
+                                *icon,
+                                label,
+                                i == self.active_tab,
+                                *closable,
+                                *tab_w,
+                            ) {
+                                TabClick::Close => close = Some(i),
+                                TabClick::Activate => activate = Some(i),
+                                TabClick::None => {}
                             }
                         }
-                        resp.on_hover_text(&label);
-                    }
+                    });
                 });
-            });
+        }
         ui.add_space(8.0);
         if let Some(i) = close {
             self.close_tab(i);

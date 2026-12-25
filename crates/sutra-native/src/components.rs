@@ -532,10 +532,62 @@ pub fn task_row_due(
     let title_y = rect.center().y - galley.size().y / 2.0;
     ui.painter()
         .galley(egui::pos2(title_x, title_y), galley, title_color);
+    // A truncated title carries its full text as a tooltip
+    // (Final Phase 3: long titles truncate, never clip silently).
+    let natural_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(
+                title.to_string(),
+                tokens::TYPE_UI.font_id(),
+                title_color,
+            )
+            .size()
+            .x
+        });
+    if natural_w > (rect.right() - title_x - reserve).max(40.0) {
+        let title_rect = Rect::from_min_max(
+            egui::pos2(title_x, rect.top()),
+            egui::pos2(rect.right() - reserve, rect.bottom()),
+        );
+        ui.interact(title_rect, ui.next_auto_id(), Sense::hover())
+            .on_hover_text(title);
+    }
     if cb_resp.clicked() {
         Some(!done)
     } else {
         None
+    }
+}
+
+/// One line of text that truncates with an ellipsis instead of
+/// wrapping or clipping, with the full text as a tooltip when
+/// truncated (Final Phase 3 right-panel reflow). Height is the
+/// UI line height; width is whatever the caller allocated.
+pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, tokens::TYPE_UI.line_height),
+        Sense::hover(),
+    );
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font.clone(),
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(rect.min, galley, color);
+    let natural_w = ui
+        .fonts(|f| f.layout_no_wrap(text.to_string(), font, color).size().x);
+    if natural_w > width {
+        resp.on_hover_text(text);
     }
 }
 
@@ -607,14 +659,18 @@ pub fn section_extra(
     ui.add_space(8.0);
 }
 
-/// Segmented control: equal segments on a faint track; the selected segment
-/// is an elevated pill. Returns the clicked index.
+/// Segmented control: equal segments on a faint track; the
+/// selected segment is an elevated pill. 32px outside with 28px
+/// segments, so it shares a centre line with buttons and inputs
+/// in the same toolbar row (Final Phase 3 board header; the one
+/// height everywhere). Returns the clicked index.
 pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 28.0),
+        egui::vec2(ui.available_width(), tokens::CONTROL_H),
         Sense::click(),
     );
-    ui.painter().rect_filled(rect, R_SM, pal.faint);
+    ui.painter()
+        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
     let seg_w = rect.width() / labels.len() as f32;
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
@@ -630,7 +686,7 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
             seg.center(),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(12.0),
+            tokens::TYPE_UI.font_id(),
             if i == selected { pal.text } else { pal.muted },
         );
         if resp.clicked() {

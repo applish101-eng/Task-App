@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use eframe::egui::{self, RichText, Stroke};
 use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
-use crate::app::{SidePanelKind, SutraApp, TabView, CENTRE_MIN, RAIL_W};
+use crate::app::{SidePanelKind, SutraApp, TabView};
 use crate::tokens;
 use crate::calendar::{self, today_ad};
 use crate::components;
@@ -120,47 +120,41 @@ impl SutraApp {
     }
 
     pub fn show_right(&mut self, ctx: &egui::Context) {
-        // Centre minimum (skill §3): below 480px of centre, the
-        // right panel collapses to its rail first. right_open is
-        // untouched, so widening (or split view's manual-reopen
-        // pattern) restores the panel exactly as it was.
-        let width = ctx.screen_rect().width();
-        let left_w = if self.left_open
-            && width >= 620.0
-            && width - self.left_width - RAIL_W >= CENTRE_MIN
-        {
-            self.left_width
-        } else {
-            RAIL_W
-        };
-        if width - left_w - self.right_width < CENTRE_MIN {
-            self.show_right_rail(ctx);
-            return;
-        }
+        // Whether the panel shows at all is decided in main.rs
+        // (effective_panels: centre minimum, right collapses
+        // first, saved width untouched). Width is the saved
+        // preference (220–420) driven by the divider drag in
+        // app.rs — exact_width, not egui's own panel resize, so
+        // drag-to-collapse and the centre cap are exact.
         let pal = self.pal();
         let data = self.panel_data();
         let active = self.active_view();
         let stack = self.panel_stack.clone();
 
-        let mut new_w: Option<f32> = None;
         let mut collapse = false;
         let mut it = PanelIntents::default();
 
         egui::SidePanel::right("right_panel")
-            .resizable(true)
-            .default_width(self.right_width)
-            .width_range(220.0..=380.0)
+            .resizable(false)
+            .exact_width(self.right_width)
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
                     .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
-                new_w = Some(ui.max_rect().width() + 2.0 * tokens::S3);
                 ui.add_space(4.0);
-                // Icon row: panel toggles, separator, centre openers.
+                // Icon row: panel toggles, separator, centre
+                // openers, collapse. Seven 28px buttons are 196px
+                // — exactly the content width at the 220px panel
+                // minimum — so the gaps and separator shrink away
+                // as the panel narrows instead of clipping the
+                // collapse button (Final Phase 3 reflow).
+                let row_w = ui.available_width();
+                let sep_w = if row_w >= 220.0 { tokens::S2 } else { 0.0 };
+                let gap = ((row_w - 196.0 - sep_w) / 7.0).clamp(0.0, tokens::S1);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = gap;
                     for kind in SidePanelKind::ALL {
                         let tip = if self.panel_open(kind) {
                             format!("Hide {} panel", kind.label())
@@ -179,14 +173,19 @@ impl SutraApp {
                             it.toggle_panel = Some(kind);
                         }
                     }
-                    // Separator between panel toggles and centre views.
-                    let (sep, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 28.0), egui::Sense::hover());
-                    ui.painter().vline(
-                        sep.center().x,
-                        sep.top() + 5.0..=sep.bottom() - 5.0,
-                        Stroke::new(1.0, pal.border),
-                    );
+                    // Separator between panel toggles and centre
+                    // views (dropped at the narrowest widths).
+                    if sep_w > 0.0 {
+                        let (sep, _) = ui.allocate_exact_size(
+                            egui::vec2(sep_w, 28.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.top() + 5.0..=sep.bottom() - 5.0,
+                            Stroke::new(1.0, pal.border),
+                        );
+                    }
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -214,7 +213,7 @@ impl SutraApp {
                             ui,
                             &pal,
                             Icon::PanelLeft,
-                            "Collapse panel (Ctrl+Shift+B)",
+                            "Collapse panel",
                         )
                         .clicked()
                         {
@@ -296,12 +295,6 @@ impl SutraApp {
 
         self.show_detached_panels(ctx, &pal, &data, &mut it);
 
-        if let Some(w) = new_w {
-            if (w - self.right_width).abs() > 2.0 {
-                self.right_width = w;
-                self.layout_dirty = true;
-            }
-        }
         if collapse {
             self.right_open = false;
             self.layout_dirty = true;
@@ -574,8 +567,17 @@ impl SutraApp {
                 ui.add_space(8.0);
                 for title in &data.today_events {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
                         ui.label(RichText::new("•").color(pal.accent));
-                        ui.label(RichText::new(title).size(13.0).color(pal.text));
+                        // Long titles truncate with a tooltip as
+                        // the panel narrows, never clip or wrap
+                        // the row taller (Final Phase 3).
+                        components::truncated_label(
+                            ui,
+                            title,
+                            tokens::TYPE_UI.font_id(),
+                            pal.text,
+                        );
                     });
                 }
                 for (id, title, done) in &data.today_tasks {
@@ -657,7 +659,7 @@ impl SutraApp {
                         ui,
                         pal,
                         &mut self.quick_task,
-                        "Task for this date — Enter to add",
+                        "Add task — Enter",
                         f32::INFINITY,
                     );
                     if self.quick_add_focus {
@@ -714,9 +716,12 @@ impl SutraApp {
                     );
                     // Reset is the small secondary beside the
                     // primary; primary takes the remaining width.
+                    // The floor stays low so the row still fits at
+                    // the 220px panel minimum (188px of content)
+                    // instead of clipping Reset (Final Phase 3).
                     let reset_w = 56.0;
                     let primary_w =
-                        (ui.available_width() - reset_w - tokens::S2).max(64.0);
+                        (ui.available_width() - reset_w - tokens::S2).max(40.0);
                     let label = if self.pomodoro.running { "Pause" } else { "Start" };
                     if ui
                         .add_sized(
@@ -894,7 +899,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::PanelLeft,
-                        "Open right panel (Ctrl+Shift+B)",
+                        "Open right panel",
                     )
                     .clicked()
                     {

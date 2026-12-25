@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Align2, FontId, Rect, RichText};
 
-use crate::app::{paint_status_mark, SutraApp, TabView, CENTRE_MIN, RAIL_W};
+use crate::app::{paint_status_mark, SutraApp, TabView};
 use crate::components;
 use crate::icons::{self, Icon};
 use crate::theme::Appearance;
@@ -218,14 +218,12 @@ fn render_vault_entries(
 
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
-        // Centre minimum (skill §3): the right panel collapses
-        // first (right.rs); if the centre would still be under
-        // 480px with the right rail, the left collapses too.
-        // left_open is untouched — widening restores the sidebar.
-        if ctx.screen_rect().width() - self.left_width - RAIL_W < CENTRE_MIN {
-            self.show_left_rail(ctx);
-            return;
-        }
+        // Whether the sidebar shows at all is decided in main.rs
+        // (effective_panels: centre minimum, right collapses
+        // first). Width comes from the saved preference and the
+        // divider drag in app.rs — exact_width, not egui's own
+        // panel resize, so drag-to-collapse and the centre cap
+        // behave exactly as specified.
         let pal = self.pal();
         let favorites: Vec<String> = self
             .favorites
@@ -244,7 +242,6 @@ impl SutraApp {
         let vault_name = self.vault.as_ref().map(|v| v.display_name());
 
         let mut it = Intents::default();
-        let mut new_w: Option<f32> = None;
         let mut toggle_left = false;
         let mut cycle_theme = false;
         let mut open_settings = false;
@@ -259,18 +256,14 @@ impl SutraApp {
             .map(|v| v.root.display().to_string());
 
         egui::SidePanel::left("left_panel")
-            .resizable(true)
-            .default_width(self.left_width)
-            .width_range(180.0..=340.0)
+            .resizable(false)
+            .exact_width(self.left_width)
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
-                // max_rect is inside the frame margin; add it back so the
-                // persisted width is the panel's full width.
-                new_w = Some(ui.max_rect().width() + 24.0);
                 ui.add_space(4.0);
                 let active = self.active_view();
                 // Top icon row only (Obsidian-style): Home / Search /
@@ -300,7 +293,7 @@ impl SutraApp {
                         it.new_note = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
+                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+Shift+B)").clicked() {
                             toggle_left = true;
                         }
                         let theme_icon = match self.appearance {
@@ -686,12 +679,6 @@ impl SutraApp {
         if let Some(path) = it.switch_vault {
             self.switch_vault(&path);
         }
-        if let Some(w) = new_w {
-            if (w - self.left_width).abs() > 2.0 {
-                self.left_width = w;
-                self.layout_dirty = true;
-            }
-        }
         if toggle_left {
             self.left_open = false;
             self.layout_dirty = true;
@@ -768,7 +755,7 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
-                    if components::icon_button(ui, &pal, Icon::PanelLeft, "Open sidebar (Ctrl+B)").clicked() {
+                    if components::icon_button(ui, &pal, Icon::PanelLeft, "Open sidebar (Ctrl+Shift+B)").clicked() {
                         self.left_open = true;
                         self.layout_dirty = true;
                     }

@@ -21,6 +21,102 @@ use crate::tokens;
 pub const CENTRE_MIN: f32 = 480.0;
 /// Collapsed sidebar rail width (both sides).
 pub const RAIL_W: f32 = 48.0;
+
+/// Which side panels actually show at a given window width
+/// (Final Phase 3): the centre keeps at least CENTRE_MIN, the
+/// right panel collapses to its rail first, then the left.
+/// Purely a display decision — the saved open/width preferences
+/// are never touched, so widening restores them exactly.
+/// Returns (left_shown, right_shown).
+pub fn effective_panels(
+    window_w: f32,
+    left_open: bool,
+    left_width: f32,
+    right_open: bool,
+    right_width: f32,
+) -> (bool, bool) {
+    let centre = |l: bool, r: bool| {
+        window_w
+            - if l { left_width } else { RAIL_W }
+            - if r { right_width } else { RAIL_W }
+    };
+    let (mut l, mut r) = (left_open, right_open);
+    if centre(l, r) < CENTRE_MIN && r {
+        r = false;
+    }
+    if centre(l, r) < CENTRE_MIN && l {
+        l = false;
+    }
+    (l, r)
+}
+
+/// What a divider drag means (Final Phase 3): the pointer asks
+/// for `desired` px of panel; well below the minimum collapses
+/// to the rail, otherwise the width clamps to [min, max] — where
+/// max is already capped by the caller so the centre keeps its
+/// minimum while dragging.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DividerOutcome {
+    Width(f32),
+    Collapse,
+}
+
+pub fn divider_outcome(desired: f32, min: f32, max: f32) -> DividerOutcome {
+    if desired < min - tokens::DIVIDER_COLLAPSE_OVERSHOOT {
+        DividerOutcome::Collapse
+    } else {
+        DividerOutcome::Width(desired.clamp(min, max.max(min)))
+    }
+}
+
+#[cfg(test)]
+mod panel_layout_tests {
+    use super::*;
+
+    #[test]
+    fn wide_window_shows_both_panels_as_saved() {
+        assert_eq!(effective_panels(1365.0, true, 232.0, true, 272.0), (true, true));
+        // A manually collapsed panel stays collapsed when wide.
+        assert_eq!(effective_panels(1365.0, true, 232.0, false, 272.0), (true, false));
+        assert_eq!(effective_panels(1365.0, false, 232.0, true, 272.0), (false, true));
+    }
+
+    #[test]
+    fn narrow_window_collapses_right_first_then_left() {
+        // 1024: centre 520 with both open — nothing collapses.
+        assert_eq!(effective_panels(1024.0, true, 232.0, true, 272.0), (true, true));
+        // 900: centre 396 both open; right rail gives 620.
+        assert_eq!(effective_panels(900.0, true, 232.0, true, 272.0), (true, false));
+        // 700: even with the right rail the centre is 420, so the
+        // left collapses too (centre 604).
+        assert_eq!(effective_panels(700.0, true, 232.0, true, 272.0), (false, false));
+        // Wide saved panels collapse sooner: 1100 with a 420 right
+        // panel leaves 448, so the right rails despite the width.
+        assert_eq!(effective_panels(1100.0, true, 232.0, true, 420.0), (true, false));
+        // Right manually closed, left too wide for the window:
+        // the left still rails to protect the centre.
+        assert_eq!(effective_panels(700.0, true, 340.0, false, 272.0), (false, false));
+    }
+
+    #[test]
+    fn divider_clamps_and_collapses_well_below_minimum() {
+        let (min, max) = (tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
+        assert_eq!(divider_outcome(300.0, min, max), DividerOutcome::Width(300.0));
+        assert_eq!(divider_outcome(999.0, min, max), DividerOutcome::Width(max));
+        // Just below the minimum still clamps to it (no collapse).
+        assert_eq!(divider_outcome(min - 4.0, min, max), DividerOutcome::Width(min));
+        assert_eq!(
+            divider_outcome(min - tokens::DIVIDER_COLLAPSE_OVERSHOOT, min, max),
+            DividerOutcome::Width(min)
+        );
+        // Well below collapses.
+        assert_eq!(
+            divider_outcome(min - tokens::DIVIDER_COLLAPSE_OVERSHOOT - 1.0, min, max),
+            DividerOutcome::Collapse
+        );
+        assert_eq!(divider_outcome(40.0, min, max), DividerOutcome::Collapse);
+    }
+}
 /// Settings modal / search palette width (skill §9).
 const MODAL_W: f32 = 560.0;
 
@@ -226,6 +322,9 @@ pub struct SutraApp {
     /// QA: SUTRA_OPEN_SETTINGS=background scrolls Settings to the
     /// Background section on first open.
     pub settings_scroll_bg: bool,
+    /// QA: SUTRA_OPEN_SETTINGS=appearance scrolls Settings to the
+    /// Appearance section (hide-title-bar toggle) on first open.
+    pub settings_scroll_appearance: bool,
     /// Vault switcher popup (bottom of sidebar): hover opens,
     /// click pins, Esc/outside click closes (Final Phase 2).
     pub vault_popup: crate::components::HoverPopup,
@@ -253,6 +352,18 @@ pub struct SutraApp {
     /// Custom background (Settings → Appearance → Background),
     /// persisted per device in ui.layout, never synced.
     pub bg: crate::background::BgState,
+    /// Settings → Appearance → "Hide title bar" (Ctrl+Shift+H),
+    /// persisted in ui.layout. When on, the OS decorations go
+    /// away and the tab strip / window edges take over moving,
+    /// maximising and resizing (main.rs + centre.rs).
+    pub hide_title_bar: bool,
+    /// Last decorations state sent to the viewport; the update
+    /// loop sends a command only when the choice changes.
+    pub decorations_applied: Option<bool>,
+    /// Width a panel had when its divider drag started, so a
+    /// drag-to-collapse restores that width instead of saving
+    /// the squeezed one. (is_right, width)
+    pub panel_drag_start: Option<(bool, f32)>,
     pub layout_dirty: bool,
 
     // Right panel
@@ -439,6 +550,8 @@ impl SutraApp {
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             settings_scroll_bg: std::env::var("SUTRA_OPEN_SETTINGS")
                 .is_ok_and(|v| v == "background"),
+            settings_scroll_appearance: std::env::var("SUTRA_OPEN_SETTINGS")
+                .is_ok_and(|v| v == "appearance"),
             // QA hook: SUTRA_OPEN_VAULT_MENU=1 pins it open.
             vault_popup: {
                 let mut popup = crate::components::HoverPopup::default();
@@ -457,8 +570,11 @@ impl SutraApp {
             status: String::new(),
             left_open: true,
             right_open: true,
-            left_width: 232.0,
-            right_width: 272.0,
+            left_width: tokens::LEFT_PANEL_DEFAULT,
+            right_width: tokens::RIGHT_PANEL_DEFAULT,
+            hide_title_bar: false,
+            decorations_applied: None,
+            panel_drag_start: None,
             dark: true,
             appearance: match std::env::var("SUTRA_THEME").as_deref() {
                 Ok("dark") => Appearance::Dark,
@@ -602,6 +718,31 @@ impl SutraApp {
         };
         app.dark = app.appearance.is_dark();
         app.open_db();
+        // QA hooks (win over the saved layout, like SUTRA_THEME):
+        // SUTRA_RIGHT_WIDTH / SUTRA_LEFT_WIDTH force a panel width
+        // for reflow screenshots; SUTRA_HIDE_TITLE_BAR=1|0 forces
+        // the title-bar choice.
+        if let Ok(v) = std::env::var("SUTRA_RIGHT_WIDTH") {
+            if let Ok(w) = v.parse::<f32>() {
+                app.right_width =
+                    w.clamp(tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
+                app.right_open = true;
+            }
+        }
+        if let Ok(v) = std::env::var("SUTRA_LEFT_WIDTH") {
+            if let Ok(w) = v.parse::<f32>() {
+                app.left_width =
+                    w.clamp(tokens::LEFT_PANEL_MIN, tokens::LEFT_PANEL_MAX);
+                app.left_open = true;
+            }
+        }
+        if let Ok(v) = std::env::var("SUTRA_HIDE_TITLE_BAR") {
+            app.hide_title_bar = v == "1";
+        }
+        // main.rs already created the window with the saved
+        // decorations choice, so only a later toggle sends a
+        // command (no first-frame title-bar flash either way).
+        app.decorations_applied = Some(!app.hide_title_bar);
         // QA hook: SUTRA_DETACH=<panel id> floats that panel over the
         // centre so detached rendering can be screenshot-verified.
         if let Ok(v) = std::env::var("SUTRA_DETACH") {
@@ -617,6 +758,254 @@ impl SutraApp {
     fn db_path() -> PathBuf {
         let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("Sutra").join("sutra.db")
+    }
+
+    /// Peek the saved hide-title-bar choice before the window is
+    /// created, so a hidden title bar starts hidden (no flash of
+    /// decorations on restart). Read-only in effect: an existing
+    /// database is opened and dropped; a missing one is never
+    /// created here. Any failure means "show the title bar" and
+    /// the real open in `open_db` reports the problem as before.
+    pub fn saved_hide_title_bar() -> bool {
+        if let Ok(v) = std::env::var("SUTRA_HIDE_TITLE_BAR") {
+            return v == "1";
+        }
+        let path = Self::db_path();
+        if !path.exists() {
+            return false;
+        }
+        let Ok(db) = Db::open(&path) else { return false };
+        let Ok(Some(json)) = db.get_setting(LAYOUT_KEY) else {
+            return false;
+        };
+        serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .and_then(|v| v["hide_title_bar"].as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Settings toggle / Ctrl+Shift+H. The update loop turns the
+    /// change into a ViewportCommand::Decorations; the choice
+    /// persists in ui.layout like every other layout preference.
+    pub fn set_hide_title_bar(&mut self, hide: bool) {
+        if self.hide_title_bar != hide {
+            self.hide_title_bar = hide;
+            self.layout_dirty = true;
+        }
+    }
+
+    /// The drag divider on a side panel's inner edge (Final
+    /// Phase 3): 8px hit area centred on the edge, resize
+    /// cursor, width clamped to the panel's range and to what
+    /// keeps the centre at CENTRE_MIN, drag well below the
+    /// minimum collapses to the rail (restoring the width the
+    /// drag started from, so reopening looks as it did).
+    /// `other_shown_width` is the opposite side's effective
+    /// width (panel or rail) for the centre-minimum cap.
+    /// Drawn as a foreground area so the hit strip wins over
+    /// panel/centre content on both sides of the edge; callers
+    /// skip it while a modal is open.
+    pub fn panel_divider(&mut self, ctx: &egui::Context, right: bool, other_shown_width: f32) {
+        let screen = ctx.screen_rect();
+        let (min, max) = if right {
+            (tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX)
+        } else {
+            (tokens::LEFT_PANEL_MIN, tokens::LEFT_PANEL_MAX)
+        };
+        let width = if right { self.right_width } else { self.left_width };
+        let edge_x = if right {
+            screen.right() - width
+        } else {
+            screen.left() + width
+        };
+        let half = tokens::DIVIDER_HIT / 2.0;
+        let rect = Rect::from_min_max(
+            egui::pos2(edge_x - half, screen.top()),
+            egui::pos2(edge_x + half, screen.bottom()),
+        );
+        let pal = self.pal();
+        let id = if right { "right_divider" } else { "left_divider" };
+        let mut outcome: Option<DividerOutcome> = None;
+        let mut drag_started = false;
+        let mut drag_stopped = false;
+        egui::Area::new(egui::Id::new(id))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let (r, resp) =
+                    ui.allocate_exact_size(rect.size(), egui::Sense::drag());
+                if resp.hovered() || resp.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    let color = if resp.dragged() {
+                        pal.accent
+                    } else {
+                        pal.secondary
+                    };
+                    ui.painter().vline(
+                        r.center().x,
+                        r.top()..=r.bottom(),
+                        Stroke::new(2.0, color),
+                    );
+                }
+                drag_started = resp.drag_started();
+                drag_stopped = resp.drag_stopped();
+                if resp.dragged() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let desired = if right {
+                            screen.right() - pos.x
+                        } else {
+                            pos.x - screen.left()
+                        };
+                        // Cap by the centre minimum as well as the
+                        // panel maximum: dragging wider must never
+                        // squeeze the centre into auto-collapse.
+                        let centre_cap =
+                            screen.width() - other_shown_width - CENTRE_MIN;
+                        outcome =
+                            Some(divider_outcome(desired, min, max.min(centre_cap)));
+                    }
+                }
+                resp.on_hover_text(
+                    "Drag to resize panel · drag well past the edge to collapse it",
+                );
+            });
+        if drag_started {
+            self.panel_drag_start = Some((right, width));
+        }
+        match outcome {
+            Some(DividerOutcome::Width(w)) => {
+                if (w - width).abs() > 0.5 {
+                    if right {
+                        self.right_width = w;
+                    } else {
+                        self.left_width = w;
+                    }
+                    self.layout_dirty = true;
+                }
+            }
+            Some(DividerOutcome::Collapse) => {
+                // Restore the pre-drag width: collapsing is a
+                // visibility choice, not a resize to the minimum.
+                if let Some((_, start_w)) = self.panel_drag_start.take() {
+                    if right {
+                        self.right_width = start_w;
+                    } else {
+                        self.left_width = start_w;
+                    }
+                }
+                if right {
+                    self.right_open = false;
+                } else {
+                    self.left_open = false;
+                }
+                self.layout_dirty = true;
+            }
+            None => {}
+        }
+        if drag_stopped {
+            self.panel_drag_start = None;
+        }
+    }
+
+    /// Window edge/corner resize handles for the hidden-title-bar
+    /// mode (Final Phase 3). On Windows, winit decorations-off
+    /// also removes WS_SIZEBOX, so the OS gives no resize border
+    /// at all — these strips send BeginResize instead. Invisible
+    /// (cursor only), foreground so they win at the very edge,
+    /// and skipped while maximised (nothing to resize).
+    pub fn window_resize_handles(&self, ctx: &egui::Context) {
+        if !self.hide_title_bar {
+            return;
+        }
+        if ctx.input(|i| i.viewport().maximized).unwrap_or(false) {
+            return;
+        }
+        use egui::viewport::ResizeDirection as Dir;
+        let s = ctx.screen_rect();
+        let e = tokens::WINDOW_RESIZE_EDGE;
+        let c = tokens::WINDOW_RESIZE_CORNER;
+        // (rect, direction, cursor). Edges stop short of the
+        // corners; corners are added last so they win overlaps.
+        let handles: [(Rect, Dir, egui::CursorIcon); 8] = [
+            (
+                Rect::from_min_max(
+                    egui::pos2(s.left() + c, s.top()),
+                    egui::pos2(s.right() - c, s.top() + e),
+                ),
+                Dir::North,
+                egui::CursorIcon::ResizeNorth,
+            ),
+            (
+                Rect::from_min_max(
+                    egui::pos2(s.left() + c, s.bottom() - e),
+                    egui::pos2(s.right() - c, s.bottom()),
+                ),
+                Dir::South,
+                egui::CursorIcon::ResizeSouth,
+            ),
+            (
+                Rect::from_min_max(
+                    egui::pos2(s.left(), s.top() + c),
+                    egui::pos2(s.left() + e, s.bottom() - c),
+                ),
+                Dir::West,
+                egui::CursorIcon::ResizeWest,
+            ),
+            (
+                Rect::from_min_max(
+                    egui::pos2(s.right() - e, s.top() + c),
+                    egui::pos2(s.right(), s.bottom() - c),
+                ),
+                Dir::East,
+                egui::CursorIcon::ResizeEast,
+            ),
+            (
+                Rect::from_min_size(s.min, egui::vec2(c, c)),
+                Dir::NorthWest,
+                egui::CursorIcon::ResizeNorthWest,
+            ),
+            (
+                Rect::from_min_size(
+                    egui::pos2(s.right() - c, s.top()),
+                    egui::vec2(c, c),
+                ),
+                Dir::NorthEast,
+                egui::CursorIcon::ResizeNorthEast,
+            ),
+            (
+                Rect::from_min_size(
+                    egui::pos2(s.left(), s.bottom() - c),
+                    egui::vec2(c, c),
+                ),
+                Dir::SouthWest,
+                egui::CursorIcon::ResizeSouthWest,
+            ),
+            (
+                Rect::from_min_size(
+                    egui::pos2(s.right() - c, s.bottom() - c),
+                    egui::vec2(c, c),
+                ),
+                Dir::SouthEast,
+                egui::CursorIcon::ResizeSouthEast,
+            ),
+        ];
+        for (i, (rect, dir, cursor)) in handles.into_iter().enumerate() {
+            egui::Area::new(egui::Id::new(("window_resize", i)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .show(ctx, |ui| {
+                    let (_, resp) =
+                        ui.allocate_exact_size(rect.size(), egui::Sense::drag());
+                    if resp.hovered() || resp.dragged() {
+                        ctx.set_cursor_icon(cursor);
+                    }
+                    if resp.drag_started() {
+                        ctx.send_viewport_cmd(
+                            egui::ViewportCommand::BeginResize(dir),
+                        );
+                    }
+                });
+        }
     }
 
     fn open_db(&mut self) {
@@ -917,8 +1306,15 @@ impl SutraApp {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
                 self.left_open = v["left_open"].as_bool().unwrap_or(true);
                 self.right_open = v["right_open"].as_bool().unwrap_or(true);
-                self.left_width = v["left_width"].as_f64().unwrap_or(232.0) as f32;
-                self.right_width = v["right_width"].as_f64().unwrap_or(272.0) as f32;
+                // Clamp to the Phase 3 ranges: a width saved by an
+                // older build (or edited by hand) can never strand
+                // a panel outside what the divider allows.
+                self.left_width = (v["left_width"].as_f64().unwrap_or(232.0) as f32)
+                    .clamp(tokens::LEFT_PANEL_MIN, tokens::LEFT_PANEL_MAX);
+                self.right_width = (v["right_width"].as_f64().unwrap_or(272.0) as f32)
+                    .clamp(tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
+                self.hide_title_bar =
+                    v["hide_title_bar"].as_bool().unwrap_or(false);
                 self.dark = v["dark"].as_bool().unwrap_or(false);
                 self.appearance = match v["appearance"].as_str() {
                     Some("dark") => Appearance::Dark,
@@ -1112,6 +1508,7 @@ impl SutraApp {
             "right_open": self.right_open,
             "left_width": self.left_width,
             "right_width": self.right_width,
+            "hide_title_bar": self.hide_title_bar,
             "dark": self.dark,
             "appearance": if self.follow_system {
                 "system"
@@ -2431,7 +2828,10 @@ impl SutraApp {
                 let scroll = egui::ScrollArea::vertical().max_height(scroll_h);
                 let scroll = if self.settings_scroll_bg {
                     self.settings_scroll_bg = false;
-                    scroll.vertical_scroll_offset(520.0)
+                    scroll.vertical_scroll_offset(560.0)
+                } else if self.settings_scroll_appearance {
+                    self.settings_scroll_appearance = false;
+                    scroll.vertical_scroll_offset(440.0)
                 } else {
                     scroll
                 };
@@ -2567,7 +2967,16 @@ impl SutraApp {
                 _ => self.set_appearance(Appearance::Glass),
             }
         }
-
+        ui.add_space(tokens::S4);
+        let mut hide_title = self.hide_title_bar;
+        if ui.checkbox(&mut hide_title, "Hide title bar").changed() {
+            self.set_hide_title_bar(hide_title);
+        }
+        settings_helper(
+            ui,
+            pal,
+            "No logo or window buttons. Drag the empty part of the tab strip to move the window, double-click it to maximise, drag the window edges to resize, Alt+F4 to close. Ctrl+Shift+H brings the title bar back.",
+        );
 
         // ---- Background (Phase 2): theme / solid / image ----
         ui.add_space(tokens::S4);
@@ -2872,6 +3281,10 @@ impl SutraApp {
             ("Ctrl+Shift+O", "Note outline"),
             ("Ctrl+B", "Bold (in the editor)"),
             ("Ctrl+Shift+B", "Toggle left sidebar"),
+            ("Ctrl+Shift+H", "Hide / show title bar"),
+            ("Drag tab strip", "Move window (title bar hidden)"),
+            ("Double-click tab strip", "Maximise (title bar hidden)"),
+            ("Alt+F4", "Close window"),
             ("Click a block", "Edit it in place; Esc to finish"),
             ("↑ / ↓ + Enter", "Move and open in search"),
             ("Double-click", "Calendar panel title opens Calendar"),

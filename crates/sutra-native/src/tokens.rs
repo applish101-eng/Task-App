@@ -49,6 +49,28 @@ pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 pub const HIT_MIN: f32 = 28.0;
 
+// Side panels (Final Phase 3): drag the divider to resize, drag
+// well past the minimum to collapse to the rail. Widths and the
+// collapsed state persist in ui.layout; an automatic narrow-window
+// collapse never overwrites the saved width.
+pub const LEFT_PANEL_MIN: f32 = 180.0;
+pub const LEFT_PANEL_MAX: f32 = 340.0;
+pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
+pub const RIGHT_PANEL_MIN: f32 = 220.0;
+pub const RIGHT_PANEL_MAX: f32 = 420.0;
+pub const RIGHT_PANEL_DEFAULT: f32 = 272.0;
+/// Divider drag hit area, centred on the panel edge.
+pub const DIVIDER_HIT: f32 = S2;
+/// Dragging this far below the minimum collapses the panel.
+pub const DIVIDER_COLLAPSE_OVERSHOOT: f32 = S8;
+/// Window edge resize handle when the title bar is hidden
+/// (Final Phase 3). Off the spacing scale by necessity: it sits
+/// inside the client area, so it stays thinner than a spacing
+/// step to avoid stealing clicks from panel margins/scrollbars.
+pub const WINDOW_RESIZE_EDGE: f32 = 6.0;
+/// Corner resize squares when the title bar is hidden.
+pub const WINDOW_RESIZE_CORNER: f32 = S3;
+
 // Icon sizes. `icons.rs` keeps its own ICON_SM/MD/LG names with the
 // same values; new code should read them from here.
 pub const ICON_SM: f32 = 14.0;
