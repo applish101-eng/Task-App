@@ -1,13 +1,13 @@
-//! Central workspace: one active view at a time, switched from the
-//! sidebar (there is no tab bar), laid out on a comfortable document
-//! canvas (max ~860 px, centered) except the calendar and board, which
-//! use the full width.
+//! Central workspace: a tab strip across the top (everything opened is
+//! a tab), the active view below it on a comfortable document canvas
+//! (editor width from Settings, centered) except the calendar and
+//! board, which use the full width.
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke};
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, format_bs_en, AdDate};
 
-use crate::app::{SutraApp, TabView};
+use crate::app::{EditorMode, SutraApp, TabView};
 use crate::calendar::today_ad;
 use crate::components;
 use crate::icons::Icon;
@@ -53,10 +53,8 @@ impl SutraApp {
                     return;
                 }
 
-                // No tab bar (removed at the user's request, 2026-12-01):
-                // the sidebar is the only navigation. The tab state in
-                // app.rs still tracks the active view internally.
-                ui.add_space(2.0);
+                // Tab strip: everything opened is a tab (2026-12-25).
+                self.tab_strip(ui);
 
                 // ---- active view ----
                 match self.active_view() {
@@ -71,6 +69,314 @@ impl SutraApp {
                     TabView::Search => self.search_view(ui),
                 }
             });
+    }
+
+    fn tab_label_icon(&self, tab: &TabView) -> (Icon, String) {
+        match tab {
+            TabView::Home => (Icon::Home, "Home".to_string()),
+            TabView::Calendar => (Icon::Calendar, "Calendar".to_string()),
+            TabView::Tasks => (Icon::Tasks, "Tasks".to_string()),
+            TabView::Board => (Icon::Board, "Board".to_string()),
+            TabView::Search => (Icon::Search, "Search".to_string()),
+            TabView::Page(id) => (Icon::Page, self.page_title(id)),
+            TabView::Note(rel) => (
+                Icon::Page,
+                rel.rsplit('/')
+                    .next()
+                    .unwrap_or(rel)
+                    .trim_end_matches(".md")
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Tab strip across the top of the centre: icon + short label per
+    /// open tab, active tab raised warm fill, small × to close (Home
+    /// stays). Opening something already open focuses its tab — that
+    /// logic lives in app.rs open_view.
+    fn tab_strip(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let mut activate: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        ui.add_space(6.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("tab_strip")
+            .max_height(34.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (i, tab) in self.tabs.clone().iter().enumerate() {
+                        let (icon, label) = self.tab_label_icon(tab);
+                        let active = i == self.active_tab;
+                        let closable = *tab != TabView::Home;
+                        let font = FontId::proportional(12.5);
+                        let text_w = ui
+                            .fonts(|f| {
+                                f.layout_no_wrap(label.clone(), font.clone(), pal.text)
+                                    .size()
+                                    .x
+                            })
+                            .min(130.0);
+                        let tab_w = 26.0 + text_w + if closable { 24.0 } else { 10.0 };
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(tab_w, 30.0), Sense::click());
+                        if active {
+                            ui.painter().rect_filled(rect, 8.0, pal.accent_bg);
+                            ui.painter()
+                                .rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 8.0, pal.hover);
+                        }
+                        let color = if active { pal.text } else { pal.secondary };
+                        let icon_rect = Rect::from_min_size(
+                            rect.min + egui::vec2(8.0, 7.0),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        crate::icons::paint(ui.painter(), icon, icon_rect, color);
+                        // Truncated label (layout job, one row).
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            &label,
+                            0.0,
+                            egui::TextFormat {
+                                font_id: font,
+                                color,
+                                ..Default::default()
+                            },
+                        );
+                        job.wrap.max_width = text_w;
+                        job.wrap.max_rows = 1;
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        ui.painter()
+                            .galley(rect.min + egui::vec2(28.0, 8.0), galley, color);
+                        let close_rect = Rect::from_min_size(
+                            egui::pos2(rect.right() - 20.0, rect.top() + 7.0),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        if closable && (active || resp.hovered()) {
+                            crate::icons::paint(
+                                ui.painter(),
+                                Icon::X,
+                                Rect::from_center_size(
+                                    close_rect.center(),
+                                    egui::vec2(11.0, 11.0),
+                                ),
+                                pal.muted,
+                            );
+                        }
+                        if resp.clicked() {
+                            let on_close = closable
+                                && resp
+                                    .interact_pointer_pos()
+                                    .is_some_and(|pos| close_rect.expand(2.0).contains(pos));
+                            if on_close {
+                                close = Some(i);
+                            } else if !active {
+                                activate = Some(i);
+                            }
+                        }
+                        resp.on_hover_text(&label);
+                    }
+                });
+            });
+        ui.add_space(2.0);
+        let y = ui.cursor().top();
+        let r = ui.max_rect();
+        ui.painter()
+            .hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
+        if let Some(i) = close {
+            self.close_tab(i);
+        } else if let Some(i) = activate {
+            self.activate_tab(i);
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Editor body in the chosen view. Source and Split edit the same
+    /// buffer; Split shows rendered live on the right. Column width
+    /// comes from Settings (editor_width).
+    fn editor_body(&mut self, ui: &mut egui::Ui, mode: EditorMode) {
+        let pal = self.pal();
+        let avail_h = ui.available_height();
+        match mode {
+            EditorMode::Rendered => {
+                egui::ScrollArea::vertical()
+                    .id_salt("editor_scroll")
+                    .show(ui, |ui| {
+                        let text = self.body_buf.clone();
+                        crate::markdown::render(ui, &pal, &text);
+                        ui.add_space(40.0);
+                    });
+            }
+            EditorMode::Source => {
+                egui::ScrollArea::vertical()
+                    .id_salt("editor_scroll")
+                    .show(ui, |ui| {
+                        self.source_edit(ui);
+                    });
+            }
+            EditorMode::Split => {
+                let total_w = ui.available_width();
+                let pane_w = ((total_w - 25.0) / 2.0).max(120.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(pane_w, avail_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("editor_scroll_src")
+                                .show(ui, |ui| {
+                                    self.source_edit(ui);
+                                });
+                        },
+                    );
+                    // Hairline divider between the panes.
+                    let (div, _) =
+                        ui.allocate_exact_size(egui::vec2(25.0, avail_h), Sense::hover());
+                    ui.painter().vline(
+                        div.center().x,
+                        div.top()..=div.bottom(),
+                        Stroke::new(1.0, pal.border),
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(pane_w, avail_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("editor_scroll_rnd")
+                                .show(ui, |ui| {
+                                    let text = self.body_buf.clone();
+                                    crate::markdown::render(ui, &pal, &text);
+                                    ui.add_space(40.0);
+                                });
+                        },
+                    );
+                });
+            }
+        }
+    }
+
+    fn source_edit(&mut self, ui: &mut egui::Ui) {
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut self.body_buf)
+                .font(egui::FontId::monospace(13.5))
+                .frame(false)
+                .hint_text("Start writing…")
+                .desired_width(f32::INFINITY)
+                .desired_rows(28),
+        );
+        if resp.changed() {
+            self.dirty = true;
+            self.last_edit = Some(Instant::now());
+        }
+    }
+
+    /// Canvas width for the editor: the Settings column width, doubled
+    /// (plus divider) in Split so each pane keeps the reading width
+    /// when the window allows.
+    fn editor_canvas_w(&self, mode: EditorMode) -> f32 {
+        match mode {
+            EditorMode::Split => self.editor_width * 2.0 + 25.0,
+            _ => self.editor_width,
+        }
+    }
+
+    /// Settings window: editor column width + appearance. Opened from
+    /// the gear at the bottom of the sidebar.
+    pub fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let pal = self.pal();
+        let mut open = true;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                components::section_label(ui, &pal, "Editor");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Editor width").size(13.0).color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} px", self.editor_width.round() as i32))
+                                .size(12.5)
+                                .color(pal.secondary),
+                        );
+                    });
+                });
+                // Custom-painted slider (egui's track matches the
+                // window fill in this palette and disappears).
+                let (track, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 24.0),
+                    Sense::click_and_drag(),
+                );
+                let frac = ((self.editor_width - 560.0) / 440.0).clamp(0.0, 1.0);
+                let rail = Rect::from_min_size(
+                    egui::pos2(track.left() + 8.0, track.center().y - 2.0),
+                    egui::vec2(track.width() - 16.0, 4.0),
+                );
+                ui.painter().rect_filled(rail, 2.0, pal.faint);
+                let filled = Rect::from_min_size(
+                    rail.min,
+                    egui::vec2(rail.width() * frac, rail.height()),
+                );
+                ui.painter().rect_filled(filled, 2.0, pal.accent);
+                let knob = egui::pos2(rail.left() + rail.width() * frac, track.center().y);
+                ui.painter().circle_filled(knob, 8.0, pal.primary);
+                ui.painter()
+                    .circle_stroke(knob, 8.0, Stroke::new(1.0, pal.border));
+                if resp.dragged() || resp.clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let f = ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
+                        let w = ((560.0 + f * 440.0) / 10.0).round() * 10.0;
+                        if (w - self.editor_width).abs() > f32::EPSILON {
+                            self.editor_width = w;
+                            self.layout_dirty = true;
+                        }
+                    }
+                }
+                ui.label(
+                    RichText::new("Margin on the left and right of the note column.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(12.0);
+                components::section_label(ui, &pal, "Appearance");
+                let mut choice: Option<Option<crate::theme::Appearance>> = None;
+                // None = System, Some(a) = explicit appearance.
+                let current: Option<crate::theme::Appearance> = if self.follow_system {
+                    None
+                } else {
+                    Some(self.appearance)
+                };
+                for (label, value) in [
+                    ("System", None),
+                    ("Dark", Some(crate::theme::Appearance::Dark)),
+                    ("Light", Some(crate::theme::Appearance::Light)),
+                    ("Glass", Some(crate::theme::Appearance::Glass)),
+                ] {
+                    if ui.radio(current == value, label).clicked() {
+                        choice = Some(value);
+                    }
+                }
+                if let Some(value) = choice {
+                    match value {
+                        None => {
+                            self.follow_system = true;
+                            self.layout_dirty = true;
+                        }
+                        Some(a) => self.set_appearance(a),
+                    }
+                }
+                ui.add_space(8.0);
+            });
+        if !open {
+            self.settings_open = false;
+        }
     }
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
@@ -187,45 +493,15 @@ impl SutraApp {
             return;
         }
         let mode_key = format!("page:{page_id}");
-        let rendered = self.editor_rendered(&mode_key);
-        let mut open_parent: Option<String> = None;
-        let mut pick_mode: Option<bool> = None;
-        components::canvas(ui, 720.0, |ui| {
+        let mode = self.editor_mode(&mode_key);
+        let mut pick_mode: Option<usize> = None;
+        let canvas_w = self.editor_canvas_w(mode);
+        components::canvas(ui, canvas_w, |ui| {
             ui.add_space(10.0);
-            // Header row: breadcrumb left, save status + mode pill right.
+            // Header row: only the icon view switch, top-right.
             ui.horizontal(|ui| {
-                let parent = self
-                    .pages
-                    .iter()
-                    .find(|p| p.id == page_id)
-                    .and_then(|p| p.parent_id.clone());
-                if let Some(par) = parent {
-                    let par_title = self.page_title(&par);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(&par_title).size(12.0).color(pal.secondary),
-                            )
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
-                        .clicked()
-                    {
-                        open_parent = Some(par);
-                    }
-                    ui.label(RichText::new("/").size(12.0).color(pal.muted));
-                }
-                ui.label(RichText::new("Page").size(12.0).color(pal.muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pick_mode = components::mode_pill(ui, &pal, rendered);
-                    ui.add_space(8.0);
-                    if self.dirty {
-                        ui.label(
-                            RichText::new("Unsaved changes…").size(12.0).color(pal.muted),
-                        );
-                    } else {
-                        ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
-                    }
+                    pick_mode = components::view_switch(ui, &pal, mode.index());
                 });
             });
             ui.add_space(8.0);
@@ -242,33 +518,10 @@ impl SutraApp {
                 self.last_edit = Some(Instant::now());
             }
             ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("editor_scroll")
-                .show(ui, |ui| {
-                    if rendered {
-                        let text = self.body_buf.clone();
-                        crate::markdown::render(ui, &pal, &text);
-                    } else {
-                        let body_resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.body_buf)
-                                .font(egui::FontId::monospace(13.5))
-                                .frame(false)
-                                .hint_text("Start writing…")
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(28),
-                        );
-                        if body_resp.changed() {
-                            self.dirty = true;
-                            self.last_edit = Some(Instant::now());
-                        }
-                    }
-                });
+            self.editor_body(ui, mode);
         });
-        if let Some(r) = pick_mode {
-            self.set_editor_rendered(&mode_key, r);
-        }
-        if let Some(par) = open_parent {
-            self.open_view(TabView::Page(par));
+        if let Some(i) = pick_mode {
+            self.set_editor_mode(&mode_key, EditorMode::from_index(i));
         }
     }
 
@@ -284,34 +537,27 @@ impl SutraApp {
         let file_name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
         let stem = file_name.trim_end_matches(".md").to_string();
         let mode_key = format!("note:{rel}");
-        let rendered = self.editor_rendered(&mode_key);
+        let mode = self.editor_mode(&mode_key);
         let mut reload = false;
-        let mut pick_mode: Option<bool> = None;
-        components::canvas(ui, 720.0, |ui| {
+        let mut pick_mode: Option<usize> = None;
+        let canvas_w = self.editor_canvas_w(mode);
+        components::canvas(ui, canvas_w, |ui| {
             ui.add_space(10.0);
-            // Header row: path breadcrumb left; save status, conflict
-            // Reload and the Source/Rendered pill top-right.
+            // Header row: icon view switch top-right. No path, no save
+            // text — only a real conflict speaks up, with Reload.
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&rel).size(12.0).color(pal.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pick_mode = components::mode_pill(ui, &pal, rendered);
-                    ui.add_space(8.0);
-                    if self.note_conflict {
-                        if components::secondary_button(ui, &pal, "Reload").clicked() {
-                            reload = true;
-                        }
-                        ui.label(
-                            RichText::new("Changed on disk — reload to see the other version")
-                                .size(12.0)
-                                .color(crate::theme::DANGER),
-                        );
-                    } else if self.dirty {
-                        ui.label(
-                            RichText::new("Unsaved changes…").size(12.0).color(pal.muted),
-                        );
-                    } else {
-                        ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
+                if self.note_conflict {
+                    ui.label(
+                        RichText::new("Changed on disk — reload to see the other version")
+                            .size(12.0)
+                            .color(crate::theme::DANGER),
+                    );
+                    if components::secondary_button(ui, &pal, "Reload").clicked() {
+                        reload = true;
                     }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pick_mode = components::view_switch(ui, &pal, mode.index());
                 });
             });
             ui.add_space(8.0);
@@ -322,30 +568,10 @@ impl SutraApp {
                     .color(pal.text),
             );
             ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("editor_scroll")
-                .show(ui, |ui| {
-                    if rendered {
-                        let text = self.body_buf.clone();
-                        crate::markdown::render(ui, &pal, &text);
-                    } else {
-                        let body_resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.body_buf)
-                                .font(egui::FontId::monospace(13.5))
-                                .frame(false)
-                                .hint_text("Start writing…")
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(28),
-                        );
-                        if body_resp.changed() {
-                            self.dirty = true;
-                            self.last_edit = Some(Instant::now());
-                        }
-                    }
-                });
+            self.editor_body(ui, mode);
         });
-        if let Some(r) = pick_mode {
-            self.set_editor_rendered(&mode_key, r);
+        if let Some(i) = pick_mode {
+            self.set_editor_mode(&mode_key, EditorMode::from_index(i));
         }
         if reload {
             self.load_note(&rel);

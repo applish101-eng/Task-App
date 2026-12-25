@@ -12,7 +12,6 @@ use crate::calendar;
 use crate::components;
 use crate::icons::Icon;
 use crate::pomodoro::{Mode, Pomodoro};
-use crate::theme;
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
@@ -93,15 +92,59 @@ impl SutraApp {
                 ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    components::section(ui, &pal, "Calendar", &mut sec_cal, |ui| {
-                        if let Some(d) =
-                            calendar::compact(ui, &mut self.right_cal, self.selected_bs, &marked)
-                        {
-                            date_clicked = Some(d);
-                        }
-                    });
+                    let mut pick_display: Option<usize> = None;
+                    components::section_extra(
+                        ui,
+                        &pal,
+                        "Calendar",
+                        &mut sec_cal,
+                        126.0,
+                        |ui| {
+                            pick_display = components::segmented_small(
+                                ui,
+                                &pal,
+                                &["BS", "AD", "Full"],
+                                self.cal_display as usize,
+                                126.0,
+                            );
+                        },
+                        |ui| {
+                            if let Some(d) = calendar::compact(
+                                ui,
+                                &mut self.right_cal,
+                                self.selected_bs,
+                                &marked,
+                                self.cal_display,
+                            ) {
+                                date_clicked = Some(d);
+                            }
+                        },
+                    );
+                    if let Some(i) = pick_display {
+                        self.cal_display = i as u8;
+                        self.layout_dirty = true;
+                    }
 
-                    components::section(ui, &pal, "To Do", &mut sec_todo, |ui| {
+                    let mut toggle_quick_add = false;
+                    components::section_extra(
+                        ui,
+                        &pal,
+                        "To Do",
+                        &mut sec_todo,
+                        28.0,
+                        |ui| {
+                            if components::icon_button(
+                                ui,
+                                &pal,
+                                Icon::Plus,
+                                "Add a task for this date",
+                            )
+                            .clicked()
+                            {
+                                toggle_quick_add = true;
+                            }
+                        },
+                        |ui| {
                         ui.label(
                             RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
                                 .size(12.0)
@@ -122,21 +165,29 @@ impl SutraApp {
                                     .color(pal.muted),
                             );
                         }
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let w = (ui.available_width() - 62.0).max(80.0);
+                        // Inline quick-add, revealed by the header +.
+                        // Enter adds, Esc cancels; no permanent input row.
+                        if self.quick_add_open {
+                            ui.add_space(4.0);
                             let resp = ui.add_sized(
-                                [w, 30.0],
+                                [ui.available_width(), 30.0],
                                 egui::TextEdit::singleline(&mut self.quick_task)
-                                    .hint_text("Add a task for this date…"),
+                                    .hint_text("Task for this date — Enter to add"),
                             );
-                            if components::primary_button(ui, &pal, "Add").clicked()
-                                || (resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            if self.quick_add_focus {
+                                resp.request_focus();
+                                self.quick_add_focus = false;
+                            }
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
                             {
                                 add_quick = true;
                             }
-                        });
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                self.quick_add_open = false;
+                                self.quick_task.clear();
+                            }
+                        }
                         if !anytime.is_empty() {
                             ui.add_space(8.0);
                             ui.label(
@@ -150,7 +201,15 @@ impl SutraApp {
                                 }
                             }
                         }
-                    });
+                        },
+                    );
+                    if toggle_quick_add {
+                        self.quick_add_open = !self.quick_add_open;
+                        if self.quick_add_open {
+                            self.quick_add_focus = true;
+                            sec_todo = true;
+                        }
+                    }
 
                     components::section(ui, &pal, "Focus Timer", &mut sec_timer, |ui| {
                         let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
@@ -160,11 +219,10 @@ impl SutraApp {
                         }
                         ui.add_space(8.0);
                         ui.vertical_centered(|ui| {
+                            // Clean Inter at 28 — no mono/serif novelty.
                             ui.label(
                                 RichText::new(self.pomodoro.display())
-                                    .size(36.0)
-                                    .strong()
-                                    .monospace()
+                                    .size(28.0)
                                     .color(pal.text),
                             );
                             ui.label(
@@ -182,9 +240,9 @@ impl SutraApp {
                                 .add_sized(
                                     [w, 32.0],
                                     egui::Button::new(
-                                        RichText::new("Pause").color(crate::theme::CREAM),
+                                        RichText::new("Pause").color(pal.on_primary),
                                     )
-                                    .fill(theme::ACCENT)
+                                    .fill(pal.primary)
                                     .stroke(Stroke::NONE)
                                     .rounding(crate::theme::R_SM),
                                 )
@@ -196,9 +254,9 @@ impl SutraApp {
                             .add_sized(
                                 [w, 32.0],
                                 egui::Button::new(
-                                    RichText::new("Start focus").color(crate::theme::CREAM),
+                                    RichText::new("Start focus").color(pal.on_primary),
                                 )
-                                .fill(theme::ACCENT)
+                                .fill(pal.primary)
                                 .stroke(Stroke::NONE)
                                 .rounding(crate::theme::R_SM),
                             )
@@ -252,6 +310,9 @@ impl SutraApp {
         }
         for (id, done) in toggles {
             self.toggle_task(&id, done);
+        }
+        if add_quick {
+            self.quick_add_open = false;
         }
         if add_quick && !self.quick_task.trim().is_empty() {
             let title = self.quick_task.trim().to_string();

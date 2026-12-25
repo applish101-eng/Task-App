@@ -22,6 +22,10 @@ pub enum Icon {
     ChevronRight,
     X,
     Sync,
+    Code,
+    Split,
+    Eye,
+    Gear,
 }
 
 fn stroke(color: Color32) -> Stroke {
@@ -175,6 +179,64 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::X => {
             line(p, pt(-4.0, -4.0), pt(4.0, 4.0), color);
             line(p, pt(4.0, -4.0), pt(-4.0, 4.0), color);
+        }
+        Icon::Code => {
+            // </> — source view.
+            line(p, pt(-2.6, -4.6), pt(-6.2, 0.0), color);
+            line(p, pt(-6.2, 0.0), pt(-2.6, 4.6), color);
+            line(p, pt(2.6, -4.6), pt(6.2, 0.0), color);
+            line(p, pt(6.2, 0.0), pt(2.6, 4.6), color);
+            line(p, pt(1.4, -5.6), pt(-1.4, 5.6), color);
+        }
+        Icon::Split => {
+            // Two panes side by side — split view.
+            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
+            p.rect_stroke(r, 2.0, stroke(color));
+            line(p, Pos2::new(c.x, r.top()), Pos2::new(c.x, r.bottom()), color);
+            line(p, pt(-4.6, -2.6), pt(-1.8, -2.6), color);
+            line(p, pt(-4.6, 0.4), pt(-1.8, 0.4), color);
+            line(p, pt(1.8, -2.6), pt(4.6, -2.6), color);
+            line(p, pt(1.8, 0.4), pt(4.6, 0.4), color);
+        }
+        Icon::Eye => {
+            // Rendered / reading view.
+            let mut pts = Vec::new();
+            let n = 18;
+            for i in 0..=n {
+                let t = i as f32 / n as f32;
+                let x = -6.6 + 13.2 * t;
+                let y = -4.4 * (std::f32::consts::PI * t).sin();
+                pts.push(pt(x, y));
+            }
+            for i in (0..=n).rev() {
+                let t = i as f32 / n as f32;
+                let x = -6.6 + 13.2 * t;
+                let y = 4.4 * (std::f32::consts::PI * t).sin();
+                pts.push(pt(x, y));
+            }
+            p.add(Shape::closed_line(pts, stroke(color)));
+            p.circle_stroke(c, 2.5 * s, stroke(color));
+        }
+        Icon::Gear => {
+            // Settings cog: ring + eight short teeth.
+            p.circle_stroke(c, 2.6 * s, stroke(color));
+            for i in 0..8 {
+                let ang = i as f32 * std::f32::consts::PI / 4.0;
+                line(
+                    p,
+                    pt(4.2 * ang.cos(), 4.2 * ang.sin()),
+                    pt(6.2 * ang.cos(), 6.2 * ang.sin()),
+                    color,
+                );
+            }
+            // Ring connecting the teeth bases.
+            let mut pts = Vec::new();
+            let n = 24;
+            for i in 0..=n {
+                let ang = i as f32 / n as f32 * std::f32::consts::TAU;
+                pts.push(pt(4.2 * ang.cos(), 4.2 * ang.sin()));
+            }
+            p.add(Shape::line(pts, stroke(color)));
         }
     }
 }

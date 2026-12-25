@@ -30,13 +30,25 @@ use eframe::egui;
 
 impl eframe::App for SutraApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Settings → System: appearance follows the OS theme live,
+        // resolving to Dark when the OS reports nothing.
+        if self.follow_system {
+            let resolved = match ctx.system_theme() {
+                Some(egui::Theme::Light) => theme::Appearance::Light,
+                _ => theme::Appearance::Dark,
+            };
+            if resolved != self.appearance {
+                self.appearance = resolved;
+                self.dark = resolved.is_dark();
+            }
+        }
         theme::apply(ctx, self.appearance);
         if self.appearance == theme::Appearance::Glass {
             theme::paint_glass_backdrop(ctx);
         }
 
         // Keyboard shortcuts: Ctrl+B left sidebar, Ctrl+Shift+B right
-        // sidebar, Ctrl+E editor Source/Rendered toggle, Ctrl+N new note.
+        // sidebar, Ctrl+E cycle editor views, Ctrl+N new note.
         let (toggle_left, toggle_right, toggle_mode, new_note) = ctx.input(|i| {
             let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
             let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
@@ -97,6 +109,7 @@ impl eframe::App for SutraApp {
             self.show_right_rail(ctx);
         }
         self.show_centre(ctx);
+        self.settings_window(ctx);
 
         if self.layout_dirty {
             self.save_layout();

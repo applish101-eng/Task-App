@@ -12,6 +12,36 @@ use crate::calendar::{today_ad, CalState};
 use crate::pomodoro::Pomodoro;
 use crate::theme::{self, Appearance, Palette};
 
+/// Editor view for a note/page: raw Markdown, both panes, or the
+/// clean rendered reading view. Icon-only switch top-right; Ctrl+E
+/// cycles Source → Split → Rendered.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum EditorMode {
+    Source,
+    Split,
+    Rendered,
+}
+
+impl EditorMode {
+    pub fn index(self) -> usize {
+        match self {
+            EditorMode::Source => 0,
+            EditorMode::Split => 1,
+            EditorMode::Rendered => 2,
+        }
+    }
+    pub fn from_index(i: usize) -> EditorMode {
+        match i {
+            0 => EditorMode::Source,
+            1 => EditorMode::Split,
+            _ => EditorMode::Rendered,
+        }
+    }
+    pub fn next(self) -> EditorMode {
+        EditorMode::from_index((self.index() + 1) % 3)
+    }
+}
+
 #[derive(PartialEq, Clone, Debug)]
 pub enum TabView {
     Home,
@@ -54,10 +84,15 @@ pub struct SutraApp {
     pub open_note: Option<String>,                // vault-relative path
     pub note_mtime: Option<std::time::SystemTime>,
     pub note_conflict: bool,
-    // Editor Source/Rendered mode per note/page ("note:<rel>" /
-    // "page:<id>" -> rendered). Default rendered; Ctrl+E toggles.
-    pub editor_modes: std::collections::HashMap<String, bool>,
-    pub editor_default_rendered: bool,
+    // Editor view per note/page ("note:<rel>" / "page:<id>").
+    // Default rendered; Ctrl+E cycles Source/Split/Rendered.
+    pub editor_modes: std::collections::HashMap<String, EditorMode>,
+    pub editor_default_mode: EditorMode,
+    /// Editor column max width in px (Settings slider, persisted).
+    pub editor_width: f32,
+    pub settings_open: bool,
+    /// Vault "+" menu (top of sidebar) open state.
+    pub vault_menu_open: bool,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -75,12 +110,19 @@ pub struct SutraApp {
     pub right_width: f32,
     pub dark: bool,
     pub appearance: Appearance,
+    /// Appearance follows the OS theme (Settings → System).
+    pub follow_system: bool,
     pub layout_dirty: bool,
 
     // Right panel
     pub selected_bs: BsDate,
     pub right_cal: CalState,
+    /// Right-panel calendar dates: 0 = BS, 1 = AD, 2 = Full (both).
+    pub cal_display: u8,
     pub quick_task: String,
+    /// Inline quick-add input revealed by the To Do "+" button.
+    pub quick_add_open: bool,
+    pub quick_add_focus: bool,
     pub sec_cal: bool,
     pub sec_todo: bool,
     pub sec_timer: bool,
@@ -236,10 +278,15 @@ impl SutraApp {
             note_mtime: None,
             note_conflict: false,
             editor_modes: std::collections::HashMap::new(),
-            // QA hook: SUTRA_EDITOR_MODE=source starts in Source mode.
-            editor_default_rendered: std::env::var("SUTRA_EDITOR_MODE")
-                .map(|v| v != "source")
-                .unwrap_or(true),
+            // QA hook: SUTRA_EDITOR_MODE=source|split|rendered.
+            editor_default_mode: match std::env::var("SUTRA_EDITOR_MODE").as_deref() {
+                Ok("source") => EditorMode::Source,
+                Ok("split") => EditorMode::Split,
+                _ => EditorMode::Rendered,
+            },
+            editor_width: 720.0,
+            settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
+            vault_menu_open: false,
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -263,6 +310,7 @@ impl SutraApp {
                     _ => Appearance::Dark,
                 },
             },
+            follow_system: true,
             layout_dirty: false,
             cal_mode: 0,
             cal_anchor: today,
@@ -288,7 +336,14 @@ impl SutraApp {
             ev_delete_armed: false,
             selected_bs,
             right_cal: CalState::current(),
+            cal_display: match std::env::var("SUTRA_CAL_DISPLAY").as_deref() {
+                Ok("ad") => 1,
+                Ok("full") => 2,
+                _ => 0,
+            },
             quick_task: String::new(),
+            quick_add_open: false,
+            quick_add_focus: false,
             sec_cal: true,
             sec_todo: true,
             sec_timer: true,
@@ -661,12 +716,28 @@ impl SutraApp {
                     // No saved choice: keep the follow-system default.
                     _ => self.appearance,
                 };
+                // "system" (or no saved choice at all) follows the OS;
+                // an explicit saved appearance wins over the system.
+                self.follow_system = match v["appearance"].as_str() {
+                    Some("system") => true,
+                    Some(_) => false,
+                    None => true,
+                };
                 self.dark = self.appearance.is_dark();
                 if let Some(m) = v["board_mode"].as_u64() {
                     self.board_mode = (m as u8).min(2);
                 }
                 if let Some(m) = v["cal_mode"].as_u64() {
                     self.cal_mode = (m as u8).min(2);
+                }
+                if let Some(w) = v["editor_width"].as_f64() {
+                    self.editor_width = (w as f32).clamp(560.0, 1000.0);
+                }
+                if let Some(m) = v["cal_display"].as_u64() {
+                    // QA hook SUTRA_CAL_DISPLAY wins over the saved value.
+                    if std::env::var("SUTRA_CAL_DISPLAY").is_err() {
+                        self.cal_display = (m as u8).min(2);
+                    }
                 }
             }
         }
@@ -722,13 +793,19 @@ impl SutraApp {
             "left_width": self.left_width,
             "right_width": self.right_width,
             "dark": self.dark,
-            "appearance": match self.appearance {
-                Appearance::Light => "light",
-                Appearance::Dark => "dark",
-                Appearance::Glass => "glass",
+            "appearance": if self.follow_system {
+                "system"
+            } else {
+                match self.appearance {
+                    Appearance::Light => "light",
+                    Appearance::Dark => "dark",
+                    Appearance::Glass => "glass",
+                }
             },
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
+            "editor_width": self.editor_width,
+            "cal_display": self.cal_display,
         })
         .to_string();
         let _ = db.set_setting(LAYOUT_KEY, &json);
@@ -851,6 +928,7 @@ impl SutraApp {
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.appearance = appearance;
         self.dark = appearance.is_dark();
+        self.follow_system = false;
         self.layout_dirty = true;
     }
 
@@ -1565,26 +1643,26 @@ impl SutraApp {
 
     // ---------- editor mode + daily note ----------
 
-    pub fn editor_rendered(&self, key: &str) -> bool {
+    pub fn editor_mode(&self, key: &str) -> EditorMode {
         self.editor_modes
             .get(key)
             .copied()
-            .unwrap_or(self.editor_default_rendered)
+            .unwrap_or(self.editor_default_mode)
     }
 
-    pub fn set_editor_rendered(&mut self, key: &str, rendered: bool) {
-        self.editor_modes.insert(key.to_string(), rendered);
+    pub fn set_editor_mode(&mut self, key: &str, mode: EditorMode) {
+        self.editor_modes.insert(key.to_string(), mode);
     }
 
-    /// Ctrl+E: flip Source/Rendered for the active note or page.
+    /// Ctrl+E: cycle Source → Split → Rendered for the active note/page.
     pub fn toggle_editor_mode(&mut self) {
         let key = match self.active_view() {
             TabView::Note(rel) => format!("note:{rel}"),
             TabView::Page(id) => format!("page:{id}"),
             _ => return,
         };
-        let now = self.editor_rendered(&key);
-        self.set_editor_rendered(&key, !now);
+        let now = self.editor_mode(&key);
+        self.set_editor_mode(&key, now.next());
     }
 
     /// Vault-relative path of today's daily note.

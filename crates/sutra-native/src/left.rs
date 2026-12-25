@@ -193,7 +193,11 @@ impl SutraApp {
         let mut toggle_left = false;
         let mut cycle_theme = false;
         let mut open_sync = false;
+        let mut open_settings = false;
         let mut pick_appearance: Option<Appearance> = None;
+        // Vault "+" menu anchor (painted after the panel, as a popup).
+        let mut plus_rect: Option<Rect> = None;
+        let mut plus_clicked = false;
 
         egui::SidePanel::left("left_panel")
             .resizable(true)
@@ -209,10 +213,17 @@ impl SutraApp {
                 // persisted width is the panel's full width.
                 new_w = Some(ui.max_rect().width() + 16.0);
                 ui.add_space(2.0);
-                // No logo, no app name — the taskbar carries identity.
-                // Sidebar starts quietly: appearance + collapse icons,
-                // then Search and the spine.
+                // Top-left: the vault name and a single "+" for vault
+                // actions. Appearance + collapse stay small at the
+                // right. No logo, no app name — taskbar carries that.
                 ui.horizontal(|ui| {
+                    let name = vault_name.as_deref().unwrap_or("No vault");
+                    ui.label(
+                        RichText::new(name)
+                            .size(14.0)
+                            .family(egui::FontFamily::Name("Inter-Bold".into()))
+                            .color(pal.text),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+B)").clicked() {
                             toggle_left = true;
@@ -244,13 +255,22 @@ impl SutraApp {
                                 }
                             }
                         });
+                        let plus_resp =
+                            components::icon_button(ui, &pal, Icon::Plus, "Vault actions");
+                        plus_rect = Some(plus_resp.rect);
+                        if plus_resp.clicked() {
+                            plus_clicked = true;
+                        }
                     });
                 });
                 ui.add_space(4.0);
 
                 let active = self.active_view();
-                // Spine: Search, then fixed-order views. New note lives
-                // as a small + in the Vault header (and Ctrl+N).
+                // Spine: Home (dashboard) right under the vault name,
+                // then Search and the fixed-order views.
+                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
+                    it.go = Some(TabView::Home);
+                }
                 if components::nav_row_hint(
                     ui,
                     &pal,
@@ -275,9 +295,6 @@ impl SutraApp {
                 }
                 if components::nav_row(ui, &pal, Icon::Board, "Board", active == TabView::Board).clicked() {
                     it.go = Some(TabView::Board);
-                }
-                if components::nav_row(ui, &pal, Icon::Home, "Home", active == TabView::Home).clicked() {
-                    it.go = Some(TabView::Home);
                 }
                 ui.add_space(8.0);
 
@@ -307,59 +324,21 @@ impl SutraApp {
                                         {
                                             it.vault_refresh = true;
                                         }
-                                        if components::icon_button(
-                                            ui,
-                                            &pal,
-                                            Icon::Plus,
-                                            "New note (Ctrl+N)",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.vault_new_note = Some(String::new());
-                                        }
                                     },
                                 );
                             }
                         });
                         match &vault_name {
                             None => {
-                                if components::action_row(ui, &pal, "Open vault folder")
-                                    .clicked()
-                                {
-                                    it.vault_open_picker = true;
-                                }
-                                if components::action_row(ui, &pal, "Create Career OS vault")
-                                    .clicked()
-                                {
-                                    it.vault_create_career = true;
-                                }
                                 ui.label(
                                     RichText::new(
-                                        "Notes as plain .md files you own, in a folder you pick.",
+                                        "Notes as plain .md files you own. Use + above to open or create a vault.",
                                     )
                                     .size(12.0)
                                     .color(pal.muted),
                                 );
                             }
                             Some(_name) => {
-                                ui.horizontal_wrapped(|ui| {
-                                    if components::secondary_button(ui, &pal, "New folder")
-                                        .clicked()
-                                    {
-                                        it.vault_new_folder = Some(String::new());
-                                    }
-                                    if components::secondary_button(ui, &pal, "Import pages")
-                                        .clicked()
-                                    {
-                                        it.vault_import = true;
-                                    }
-                                    if components::secondary_button(ui, &pal, "Open other")
-                                        .clicked()
-                                    {
-                                        it.vault_open_picker = true;
-                                    }
-                                });
-                                ui.add_space(4.0);
                                 let active_rel = match &active {
                                     TabView::Note(rel) => Some(rel.as_str()),
                                     _ => None,
@@ -624,13 +603,110 @@ impl SutraApp {
                     } else {
                         "Sync".to_string()
                     };
-                    if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
-                        open_sync = true;
-                    }
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 32.0).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(w, 28.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false)
+                                    .clicked()
+                                {
+                                    open_sync = true;
+                                }
+                            },
+                        );
+                        if components::icon_button(ui, &pal, Icon::Gear, "Settings").clicked() {
+                            open_settings = true;
+                        }
+                    });
                 });
             });
 
+        // Vault "+" popup menu, anchored under the + button.
+        if plus_clicked {
+            self.vault_menu_open = !self.vault_menu_open;
+        }
+        if self.vault_menu_open {
+            if let Some(anchor) = plus_rect {
+                let mut close_menu = false;
+                let area = egui::Area::new(egui::Id::new("vault_plus_menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(anchor.left() - 170.0, anchor.bottom() + 4.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::none()
+                            .fill(pal.elevated)
+                            .stroke(egui::Stroke::new(1.0, pal.border))
+                            .rounding(10.0)
+                            .inner_margin(egui::Margin::same(6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(196.0);
+                                let item = |ui: &mut egui::Ui,
+                                            icon: Icon,
+                                            label: &str|
+                                 -> bool {
+                                    components::nav_row(ui, &pal, icon, label, false)
+                                        .clicked()
+                                };
+                                if vault_name.is_some() {
+                                    if item(ui, Icon::Plus, "New note") {
+                                        it.vault_new_note = Some(String::new());
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Board, "New folder") {
+                                        it.vault_new_folder = Some(String::new());
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Page, "Import pages") {
+                                        it.vault_import = true;
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Search, "Open other vault") {
+                                        it.vault_open_picker = true;
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Home, "Create Career OS vault") {
+                                        it.vault_create_career = true;
+                                        close_menu = true;
+                                    }
+                                } else {
+                                    if item(ui, Icon::Search, "Open vault folder") {
+                                        it.vault_open_picker = true;
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Home, "Create Career OS vault") {
+                                        it.vault_create_career = true;
+                                        close_menu = true;
+                                    }
+                                }
+                            });
+                    });
+                // Click outside (or Esc) dismisses; the + click itself
+                // is handled above and must not instantly re-close.
+                let pressed_outside = ctx.input(|i| {
+                    i.pointer.any_pressed()
+                        && i.pointer
+                            .interact_pos()
+                            .is_some_and(|pos| {
+                                !area.response.rect.contains(pos)
+                                    && !anchor.contains(pos)
+                            })
+                });
+                if close_menu
+                    || pressed_outside
+                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    self.vault_menu_open = false;
+                }
+            } else {
+                self.vault_menu_open = false;
+            }
+        }
+
         // ---- apply intents ----
+        if open_settings {
+            self.settings_open = true;
+        }
         if let Some(w) = new_w {
             if (w - self.left_width).abs() > 2.0 {
                 self.left_width = w;
@@ -807,14 +883,14 @@ impl SutraApp {
                     if components::icon_button(ui, &pal, Icon::Plus, "New note").clicked() {
                         create = true;
                     }
+                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
+                        go = Some(TabView::Home);
+                    }
                     if components::icon_button(ui, &pal, Icon::Search, "Search").clicked() {
                         go = Some(TabView::Search);
                     }
                     if components::icon_button(ui, &pal, Icon::Clock, "Today").clicked() {
                         self.open_today();
-                    }
-                    if components::icon_button(ui, &pal, Icon::Home, "Home").clicked() {
-                        go = Some(TabView::Home);
                     }
                     if components::icon_button(ui, &pal, Icon::Calendar, "Calendar").clicked() {
                         go = Some(TabView::Calendar);
@@ -828,6 +904,9 @@ impl SutraApp {
                     if components::icon_button(ui, &pal, Icon::Sync, "Sync").clicked() {
                         self.sync_open = true;
                         self.refresh_sync_lists();
+                    }
+                    if components::icon_button(ui, &pal, Icon::Gear, "Settings").clicked() {
+                        self.settings_open = true;
                     }
                 });
             });

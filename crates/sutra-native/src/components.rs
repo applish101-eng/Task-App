@@ -207,6 +207,21 @@ pub fn section(
     open: &mut bool,
     body: impl FnOnce(&mut Ui),
 ) {
+    section_extra(ui, pal, title, open, 0.0, |_| {}, body)
+}
+
+/// Section whose header carries a right-aligned control (icon button,
+/// small segmented toggle). Clicks on the control never collapse the
+/// section; the rest of the header row still toggles it.
+pub fn section_extra(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    open: &mut bool,
+    extra_w: f32,
+    extra: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     if resp.hovered() {
@@ -221,8 +236,23 @@ pub fn section(
         FontId::proportional(13.0),
         pal.text,
     );
+    let extra_left = rect.right() - extra_w;
+    if extra_w > 0.0 {
+        let extra_rect = Rect::from_min_size(
+            egui::pos2(extra_left, rect.top() - 2.0),
+            egui::vec2(extra_w, 28.0),
+        );
+        ui.allocate_ui_at_rect(extra_rect, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), extra);
+        });
+    }
     if resp.clicked() {
-        *open = !*open;
+        let on_extra = resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| extra_w > 0.0 && pos.x >= extra_left);
+        if !on_extra {
+            *open = !*open;
+        }
     }
     if *open {
         ui.add_space(4.0);
@@ -355,54 +385,95 @@ pub fn nav_row_hint(
     resp
 }
 
-/// Editor mode pill: [</> Source | Rendered]. Returns Some(rendered)
-/// when the user picks a side. Sits top-right of the editor header.
-pub fn mode_pill(ui: &mut Ui, pal: &Palette, rendered: bool) -> Option<bool> {
-    let labels = ["</> Source", "Rendered"];
-    let font = FontId::proportional(12.0);
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|l| {
-            ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), pal.text))
-                .size()
-                .x
-                + 20.0
-        })
-        .collect();
-    let total: f32 = widths.iter().sum();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total, 28.0), Sense::click());
-    ui.painter().rect_filled(rect, R_SM, pal.faint);
+/// Small fixed-width segmented control (e.g. BS / AD / Full in the
+/// right-panel calendar header). Returns the clicked index.
+pub fn segmented_small(
+    ui: &mut Ui,
+    pal: &Palette,
+    labels: &[&str],
+    selected: usize,
+    width: f32,
+) -> Option<usize> {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    ui.painter().rect_filled(rect, 6.0, pal.faint);
     ui.painter()
-        .rect_stroke(rect, R_SM, Stroke::new(1.0, pal.border));
-    let selected = if rendered { 1 } else { 0 };
-    let mut x = rect.left();
+        .rect_stroke(rect, 6.0, Stroke::new(1.0, pal.border));
+    let seg_w = rect.width() / labels.len() as f32;
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
         let seg = Rect::from_min_size(
-            egui::pos2(x + 2.0, rect.top() + 2.0),
-            egui::vec2(widths[i] - 4.0, rect.height() - 4.0),
+            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
+            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
+        );
+        if i == selected {
+            ui.painter().rect_filled(seg, 4.0, pal.elevated);
+            ui.painter().rect_stroke(seg, 4.0, Stroke::new(1.0, pal.border));
+        }
+        ui.painter().text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.5),
+            if i == selected { pal.text } else { pal.muted },
+        );
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if seg.expand(2.0).contains(pos) {
+                    clicked = Some(i);
+                }
+            }
+        }
+    }
+    clicked
+}
+
+/// Editor view switch, icons only: [</> code | split panes | eye].
+/// Words live in the tooltips. Returns the clicked index
+/// (0 Source, 1 Split, 2 Rendered). Sits top-right of the editor.
+pub fn view_switch(ui: &mut Ui, pal: &Palette, selected: usize) -> Option<usize> {
+    let icons = [Icon::Code, Icon::Split, Icon::Eye];
+    let tips = [
+        "Source — Markdown symbols visible (Ctrl+E cycles views)",
+        "Split — source and rendered side by side (Ctrl+E cycles views)",
+        "Rendered — clean reading view (Ctrl+E cycles views)",
+    ];
+    let seg_w = 34.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(seg_w * 3.0, 28.0), Sense::click());
+    ui.painter().rect_filled(rect, R_SM, pal.faint);
+    ui.painter()
+        .rect_stroke(rect, R_SM, Stroke::new(1.0, pal.border));
+    let mut clicked = None;
+    for (i, icon) in icons.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            rect.min + egui::vec2(seg_w * i as f32 + 2.0, 2.0),
+            egui::vec2(seg_w - 4.0, rect.height() - 4.0),
         );
         if i == selected {
             ui.painter().rect_filled(seg, 6.0, pal.elevated);
             ui.painter()
                 .rect_stroke(seg, 6.0, Stroke::new(1.0, pal.border));
         }
-        ui.painter().text(
-            seg.center(),
-            Align2::CENTER_CENTER,
-            label,
-            font.clone(),
+        let icon_rect =
+            Rect::from_center_size(seg.center(), egui::vec2(16.0, 16.0));
+        icons::paint(
+            ui.painter(),
+            *icon,
+            icon_rect,
             if i == selected { pal.text } else { pal.muted },
         );
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if seg.expand(2.0).contains(pos) {
-                    clicked = Some(i == 1);
+                    clicked = Some(i);
                 }
             }
         }
-        x += widths[i];
     }
-    resp.on_hover_text("Ctrl+E toggles Source / Rendered");
+    // Per-segment tooltip: words on hover, icons at rest.
+    if let Some(pos) = resp.hover_pos() {
+        let idx = (((pos.x - rect.left()) / seg_w) as usize).min(2);
+        resp.clone().on_hover_text(tips[idx]);
+    }
     clicked
 }
