@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui};
 
-use crate::icons::{self, Icon};
+use crate::icons::{self, Icon, ICON_MD, ICON_SM};
 use crate::theme::{Palette, R_MD, R_SM, T_BODY, T_LABEL};
 
 /// A quiet sentence-case label above a group — never tracked capitals.
@@ -19,7 +19,7 @@ pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
             .color(pal.muted)
             .strong(),
     );
-    ui.add_space(2.0);
+    ui.add_space(8.0);
 }
 
 fn paint_row_bg(ui: &Ui, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
@@ -38,11 +38,11 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
     icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
     let text_color = if active { pal.text } else { pal.secondary };
     p.text(
-        rect.min + egui::vec2(29.0, 14.0),
+        rect.min + egui::vec2(32.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(T_BODY),
@@ -57,10 +57,10 @@ pub fn action_row(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, false, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
     icons::paint(p, Icon::Plus, icon_rect, pal.secondary);
     p.text(
-        rect.min + egui::vec2(29.0, 14.0),
+        rect.min + egui::vec2(32.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.0),
@@ -85,7 +85,7 @@ pub fn icon_button_active(
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, active, resp.hovered());
-    let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
     icons::paint(
         ui.painter(),
         icon,
@@ -114,7 +114,7 @@ fn painted_button(
         .size()
         .x;
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(text_w + 24.0, 30.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(text_w + 24.0, 32.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, R_SM, fill(resp.hovered(), resp.is_pointer_button_down_on()));
     if let Some(s) = stroke {
@@ -175,7 +175,7 @@ pub fn task_row(
     if ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
     }
-    let cb_rect = Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(20.0, 20.0));
+    let cb_rect = Rect::from_min_size(rect.min + egui::vec2(4.0, 5.0), egui::vec2(20.0, 20.0));
     let mut checked = done;
     let resp = ui.put(cb_rect, egui::Checkbox::new(&mut checked, ""));
     let title_color = if done { pal.muted } else { pal.text };
@@ -201,7 +201,7 @@ pub fn task_row(
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter()
-        .galley(rect.min + egui::vec2(30.0, 7.0), galley, title_color);
+        .galley(rect.min + egui::vec2(32.0, 7.0), galley, title_color);
     if let Some(m) = meta {
         ui.painter().text(
             rect.right_top() + egui::vec2(-8.0, 15.0),
@@ -248,10 +248,10 @@ pub fn section_extra(
     if resp.hovered() {
         ui.painter().rect_filled(rect, R_SM, pal.hover);
     }
-    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(14.0, 14.0));
+    let chev = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(ICON_SM, ICON_SM));
     icons::chevron(ui.painter(), chev, pal.muted, *open);
     ui.painter().text(
-        rect.min + egui::vec2(18.0, 12.0),
+        rect.min + egui::vec2(22.0, 12.0),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(13.0),
@@ -279,11 +279,11 @@ pub fn section_extra(
         ui.add_space(4.0);
         body(ui);
     }
-    ui.add_space(7.0);
+    ui.add_space(8.0);
     let y = ui.cursor().top();
     let r = ui.max_rect();
     ui.painter().hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
-    ui.add_space(7.0);
+    ui.add_space(8.0);
 }
 
 /// Segmented control: equal segments on a faint track; the selected segment
@@ -387,10 +387,10 @@ pub fn nav_row_hint(
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     paint_row_bg(ui, rect, pal, active, resp.hovered());
     let p = ui.painter();
-    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(16.0, 16.0));
+    let icon_rect = Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(ICON_MD, ICON_MD));
     icons::paint(p, icon, icon_rect, if active { pal.text } else { pal.secondary });
     p.text(
-        rect.min + egui::vec2(29.0, 14.0),
+        rect.min + egui::vec2(32.0, 14.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(T_BODY),
@@ -458,7 +458,7 @@ pub fn view_switch(ui: &mut Ui, pal: &Palette, selected: usize) -> Option<usize>
         "Split — source and rendered side by side (Ctrl+E cycles views)",
         "Rendered — clean reading view (Ctrl+E cycles views)",
     ];
-    let seg_w = 34.0;
+    let seg_w = 32.0;
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(seg_w * 3.0, 28.0), Sense::click());
     ui.painter().rect_filled(rect, R_SM, pal.faint);
@@ -476,7 +476,7 @@ pub fn view_switch(ui: &mut Ui, pal: &Palette, selected: usize) -> Option<usize>
                 .rect_stroke(seg, 6.0, Stroke::new(1.0, pal.border));
         }
         let icon_rect =
-            Rect::from_center_size(seg.center(), egui::vec2(16.0, 16.0));
+            Rect::from_center_size(seg.center(), egui::vec2(ICON_MD, ICON_MD));
         icons::paint(
             ui.painter(),
             *icon,

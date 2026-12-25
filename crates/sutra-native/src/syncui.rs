@@ -114,7 +114,7 @@ impl SutraApp {
                         .size(12.0)
                         .color(pal.secondary),
                 );
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     components::section_label(ui, &pal, "Automatic sync");
@@ -149,7 +149,7 @@ impl SutraApp {
                         }
                     };
                     ui.label(RichText::new(auto_line).size(12.0).color(pal.secondary));
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     components::section_label(ui, &pal, "This device");
                     ui.horizontal(|ui| {
@@ -167,7 +167,7 @@ impl SutraApp {
                             .size(11.5)
                             .color(pal.muted),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     components::section_label(ui, &pal, "Sync with a device");
                     ui.label(RichText::new("Address (LAN IP, Tailscale IP or name)").size(11.5).color(pal.muted));
@@ -183,7 +183,7 @@ impl SutraApp {
                             .hint_text("6-digit code shown on the other device")
                             .desired_width(f32::INFINITY),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let btn = components::primary_button(ui, &pal, if self.sync_running { "Syncing…" } else { "Sync now" });
                         if btn.clicked() && !self.sync_running {
@@ -197,7 +197,7 @@ impl SutraApp {
                         ui.add_space(4.0);
                         ui.label(RichText::new(&self.sync_status).size(12.0).color(pal.secondary));
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     components::section_label(ui, &pal, "Paired devices");
                     if self.sync_peers.is_empty() {
@@ -232,11 +232,11 @@ impl SutraApp {
                                 });
                             }
                         });
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                     }
 
                     if !self.sync_conflicts.is_empty() {
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         components::section_label(ui, &pal, "Conflicts to resolve");
                         ui.label(
                             RichText::new("Both devices changed the same thing while apart. Nothing was overwritten — pick which version to keep.")
@@ -244,7 +244,7 @@ impl SutraApp {
                                 .color(pal.muted),
                         );
                         for c in &self.sync_conflicts {
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(entity_label(&c.entity_type, c.field.as_deref()))
                                     .size(13.0)

@@ -240,7 +240,7 @@ impl SutraApp {
             if resp.hovered() {
                 ui.painter().rect_filled(r, 6.0, pal.hover);
             }
-            crate::icons::chevron(ui.painter(), r, pal.secondary, false);
+            crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
             if resp.clicked() {
                 self.cal_step(1);
             }
@@ -248,7 +248,7 @@ impl SutraApp {
             if resp.hovered() {
                 ui.painter().rect_filled(r, 6.0, pal.hover);
             }
-            crate::icons::chevron_left(ui.painter(), r, pal.secondary);
+            crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
             if resp.clicked() {
                 self.cal_step(-1);
             }
@@ -260,7 +260,7 @@ impl SutraApp {
         self.reload_cal_events(false);
 
         // ---- header ----
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,7 +270,7 @@ impl SutraApp {
                 }
             });
         });
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         let narrow = ui.available_width() < 660.0;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -1079,7 +1079,7 @@ impl SutraApp {
                     );
                     ui.add_space(8.0);
                     ui.checkbox(&mut self.ev_all_day, "All-day");
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
                     // Dates: AD and BS fields kept in sync both ways.
                     ui.horizontal(|ui| {
@@ -1137,7 +1137,7 @@ impl SutraApp {
                             }
                         });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
                     if !self.ev_all_day {
                         ui.horizontal(|ui| {
@@ -1151,7 +1151,7 @@ impl SutraApp {
                                 ui.add(egui::TextEdit::singleline(&mut self.ev_end_time).desired_width(110.0));
                             });
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                     }
 
                     ui.label(RichText::new("Category").size(11.0).color(pal.muted));
@@ -1167,14 +1167,14 @@ impl SutraApp {
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
                     ui.label(RichText::new("Location").size(11.0).color(pal.muted));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.ev_location)
                             .desired_width(f32::INFINITY),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.label(RichText::new("Notes").size(11.0).color(pal.muted));
                     ui.add(
                         egui::TextEdit::multiline(&mut self.ev_desc)
@@ -1183,7 +1183,7 @@ impl SutraApp {
                     );
 
                     if let Some(err) = &self.ev_err {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.label(RichText::new(err.clone()).size(12.0).color(crate::theme::DANGER));
                     }
                     ui.add_space(12.0);

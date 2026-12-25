@@ -136,14 +136,14 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
-                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
-                new_w = Some(ui.max_rect().width() + 20.0);
-                ui.add_space(6.0);
+                new_w = Some(ui.max_rect().width() + 24.0);
+                ui.add_space(4.0);
                 // Icon row: panel toggles, separator, centre openers.
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     for kind in SidePanelKind::ALL {
                         let tip = if self.panel_open(kind) {
                             format!("Hide {} panel", kind.label())
@@ -164,7 +164,7 @@ impl SutraApp {
                     }
                     // Separator between panel toggles and centre views.
                     let (sep, _) =
-                        ui.allocate_exact_size(egui::vec2(9.0, 28.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(8.0, 28.0), egui::Sense::hover());
                     ui.painter().vline(
                         sep.center().x,
                         sep.top() + 5.0..=sep.bottom() - 5.0,
@@ -339,7 +339,7 @@ impl SutraApp {
                             spread: 0.0,
                             color: egui::Color32::from_black_alpha(90),
                         })
-                        .inner_margin(egui::Margin::same(10.0)),
+                        .inner_margin(egui::Margin::same(12.0)),
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width().max(232.0));
@@ -382,15 +382,15 @@ impl SutraApp {
         };
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if detached {
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(118.0, 28.0),
                         egui::Sense::click_and_drag(),
                     );
                     let icon_rect = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(2.0, 6.0),
-                        egui::vec2(16.0, 16.0),
+                        rect.min + egui::vec2(0.0, 6.0),
+                        egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
                     );
                     crate::icons::paint(ui.painter(), kind.icon(), icon_rect, pal.secondary);
                     ui.painter().text(
@@ -410,14 +410,14 @@ impl SutraApp {
                         kind,
                         |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().item_spacing.x = 8.0;
                                 let (rect, _) = ui.allocate_exact_size(
                                     egui::vec2(16.0, 28.0),
                                     egui::Sense::hover(),
                                 );
                                 let icon_rect = egui::Rect::from_center_size(
                                     rect.center(),
-                                    egui::vec2(16.0, 16.0),
+                                    egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
                                 );
                                 crate::icons::paint(
                                     ui.painter(),
@@ -438,7 +438,7 @@ impl SutraApp {
                     .on_hover_text("Drag to reorder panels");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     if components::icon_button(ui, pal, Icon::X, "Close panel").clicked() {
                         it.close_panel = Some(kind);
                     }
@@ -476,7 +476,7 @@ impl SutraApp {
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             self.panel_body(ui, pal, kind, data, it);
         });
     }
@@ -588,7 +588,7 @@ impl SutraApp {
                         .size(12.0)
                         .color(pal.secondary),
                 );
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 for (id, title, done) in &data.due_tasks {
                     if let Some(new_done) = components::task_row(ui, pal, title, *done, None)
                     {
@@ -663,9 +663,9 @@ impl SutraApp {
                             .color(pal.secondary),
                     );
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 components::progress_bar(ui, pal, data.timer_frac);
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 let w = ui.available_width();
                 if self.pomodoro.running {
                     if ui
@@ -705,7 +705,7 @@ impl SutraApp {
                     ui.label(RichText::new(note).size(12.0).color(pal.secondary));
                 }
                 if self.pomodoro.focus_count > 0 {
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!(
                             "{} focus session(s) completed",
@@ -840,7 +840,7 @@ impl SutraApp {
         let mut open = false;
         let mut it = PanelIntents::default();
         egui::SidePanel::right("right_rail")
-            .exact_width(44.0)
+            .exact_width(48.0)
             .resizable(false)
             .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {

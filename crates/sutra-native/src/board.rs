@@ -175,9 +175,9 @@ pub fn task_card_face(
 
             let has_meta = priority != "none" || due.is_some() || has_notes;
             if has_meta {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                     if priority != "none" {
                         chip(
                             ui,
@@ -252,9 +252,9 @@ pub fn task_card_face(
                     }
                     if has_notes {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.spacing_mut().item_spacing.x = 4.0;
                             let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(12.0, 12.0),
+                                egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
                                 egui::Sense::hover(),
                             );
                             crate::icons::paint(ui.painter(), Icon::Page, rect, pal.muted);
@@ -303,10 +303,10 @@ impl SutraApp {
             egui::Frame::none()
                 .fill(pal.accent_bg)
                 .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::same(9.0))
+                .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
                     let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD), egui::Sense::hover());
                     crate::icons::paint(ui.painter(), Icon::Board, rect, pal.accent);
                 });
             ui.vertical(|ui| {
@@ -355,7 +355,7 @@ impl SutraApp {
                 self.open_card_create(&col);
             }
         }
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         // ---- view selector + column tools ----
         // The new-column input stays collapsed behind its button (it
@@ -588,7 +588,7 @@ impl SutraApp {
                         if components::icon_button(ui, pal, Icon::PanelLeft, "Expand column").clicked() {
                             it.toggle_collapse = Some(col.id.clone());
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.label(RichText::new(format!("{count}")).size(11.5).strong().color(pal.secondary));
                         ui.add_space(8.0);
                         let stacked: String = col
@@ -676,7 +676,7 @@ impl SutraApp {
                             }
                         } else {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().item_spacing.x = 8.0;
                                 let (drect, _) = ui.allocate_exact_size(
                                     egui::vec2(8.0, 8.0),
                                     egui::Sense::hover(),
@@ -778,7 +778,7 @@ impl SutraApp {
                                                     }
                                                 }
                                             });
-                                            ui.add_space(6.0);
+                                            ui.add_space(8.0);
                                         }
                                     });
                             },
@@ -806,7 +806,7 @@ impl SutraApp {
                             }
                         }
 
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         // ---- quick add ----
                         let text = self.new_card_text.entry(col.id.clone()).or_default();
                         let resp = ui.add(
@@ -888,7 +888,7 @@ impl SutraApp {
                         .hint_text("Card title")
                         .desired_width(f32::INFINITY),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.checkbox(&mut self.card_done, "Mark complete");
                 ui.add_space(8.0);
 
@@ -902,7 +902,7 @@ impl SutraApp {
                         }
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 // Priority.
                 components::section_label(ui, &pal, "Priority");
@@ -919,7 +919,7 @@ impl SutraApp {
                         }
                     },
                 );
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 // Start + due dates (AD), each with its BS reading.
                 ui.horizontal_top(|ui| {
@@ -934,7 +934,7 @@ impl SutraApp {
                             ui.label(RichText::new(label).size(12.0).color(pal.secondary));
                         }
                     });
-                    ui.add_space(18.0);
+                    ui.add_space(20.0);
                     ui.vertical(|ui| {
                         components::section_label(ui, &pal, "Due date");
                         ui.add(
@@ -953,7 +953,7 @@ impl SutraApp {
                         }
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 // Notes — the work's context.
                 components::section_label(ui, &pal, "Notes");
@@ -964,10 +964,10 @@ impl SutraApp {
                         .desired_rows(8),
                 );
                 if let Some(err) = &self.card_err {
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 ui.horizontal(|ui| {
                     if !creating {

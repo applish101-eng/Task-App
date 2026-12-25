@@ -83,7 +83,7 @@ impl SutraApp {
             if components::icon_button(ui, &pal, Icon::ChevronRight, "Next week").clicked() {
                 nav = 7;
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(format!(
                     "{} {} – {} {} {}",
@@ -162,7 +162,7 @@ impl SutraApp {
                             });
                     });
                 });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
 
         // ---- day columns ----
@@ -339,7 +339,7 @@ impl SutraApp {
                                             if inner.response.clicked() {
                                                 *open_task = Some(t.id.clone());
                                             }
-                                            ui.add_space(6.0);
+                                            ui.add_space(8.0);
                                         }
                                     });
                             },
@@ -358,7 +358,7 @@ impl SutraApp {
                         }
 
                         if let Some(iso) = &iso {
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             let key = format!("sched_{iso}");
                             let text = self.new_card_text.entry(key).or_default();
                             let resp = ui.add(
@@ -408,7 +408,7 @@ impl SutraApp {
                         .collect();
                     let (dot, _bg) = crate::board::column_tint(&pal, &col.name, idx);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let (drect, _) =
                             ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                         ui.painter().circle_filled(drect.center(), 4.0, dot);
@@ -471,9 +471,9 @@ impl SutraApp {
                         let r = ui.max_rect();
                         let y = ui.cursor().top();
                         ui.painter().hline(r.left()..=r.right(), y, egui::Stroke::new(1.0, pal.border));
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                     }
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
                 }
             });
         if let Some(task_id) = open_task {

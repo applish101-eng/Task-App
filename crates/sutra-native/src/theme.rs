@@ -335,7 +335,7 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(6.0, S1);
+    style.spacing.item_spacing = egui::vec2(S2, S1);
     style.spacing.button_padding = egui::vec2(S3, 5.0);
     style.spacing.indent = S4;
     style.spacing.interact_size = egui::vec2(36.0, 28.0);

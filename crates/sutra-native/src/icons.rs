@@ -8,6 +8,14 @@ use std::sync::OnceLock;
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke};
 
+/// Icon size system (round 9 audit): three sizes only, app-wide.
+/// Small = tabs, inline marks, chevrons, close ×. Medium = sidebar
+/// icon row, panel headers, buttons, view switch. Large = empty
+/// states only, never chrome.
+pub const ICON_SM: f32 = 14.0;
+pub const ICON_MD: f32 = 16.0;
+pub const ICON_LG: f32 = 18.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Home,
@@ -92,9 +100,9 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let size = rect.width().min(rect.height());
     let scale = size / 24.0;
     let origin = rect.center() - egui::vec2(size / 2.0, size / 2.0);
-    // Lucide stroke-width 2 in the 24 box, nudged up a touch so it
-    // stays crisp at 14–18 px render sizes (~1.5–1.75 px on screen).
-    let width = (2.0 * scale * 1.12).clamp(1.25, 2.2);
+    // One optical weight at every size: ~1.4 px at ICON_SM,
+    // ~1.6 px at ICON_MD, ~1.8 px at ICON_LG.
+    let width = (2.4 * scale).clamp(1.3, 2.0);
     let stroke = Stroke::new(width, color);
     for line in &geometry()[idx] {
         if line.len() < 2 {
@@ -124,10 +132,10 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     }
 }
 
+/// Chevron glyph painted at exactly `rect` size (callers pass an
+/// ICON_SM rect centred in their hit area). No hidden expansion —
+/// that was the round-8 "huge icons" bug (26 px button, 42 px glyph).
 pub fn chevron(p: &Painter, rect: Rect, color: Color32, down: bool) {
-    // Lucide chevrons sit inside padding in the 24 box; expand the
-    // small tree rect so the glyph reads at the old visual size.
-    let big = Rect::from_center_size(rect.center(), rect.size() * 1.6);
     paint(
         p,
         if down {
@@ -135,14 +143,13 @@ pub fn chevron(p: &Painter, rect: Rect, color: Color32, down: bool) {
         } else {
             Icon::ChevronRight
         },
-        big,
+        rect,
         color,
     );
 }
 
 pub fn chevron_left(p: &Painter, rect: Rect, color: Color32) {
-    let big = Rect::from_center_size(rect.center(), rect.size() * 1.6);
-    paint(p, Icon::ChevronLeft, big, color);
+    paint(p, Icon::ChevronLeft, rect, color);
 }
 
 // ---------------------------------------------------------------------

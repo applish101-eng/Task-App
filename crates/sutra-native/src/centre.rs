@@ -152,7 +152,7 @@ impl SutraApp {
         ui.add_space(8.0);
         egui::ScrollArea::horizontal()
             .id_salt("tab_strip")
-            .max_height(40.0)
+            .max_height(36.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 18.0;
@@ -169,9 +169,9 @@ impl SutraApp {
                                     .x
                             })
                             .min(130.0);
-                        let tab_w = 20.0 + text_w + if closable { 20.0 } else { 2.0 };
+                        let tab_w = 22.0 + text_w + if closable { 24.0 } else { 0.0 };
                         let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(tab_w, 34.0), Sense::click());
+                            ui.allocate_exact_size(egui::vec2(tab_w, 32.0), Sense::click());
                         // Simple tabs: no fill, no neumorphism.
                         // Active = 2 px cream bottom border only;
                         // inactive = plain muted text/icon.
@@ -185,7 +185,7 @@ impl SutraApp {
                         let color = if active || resp.hovered() { pal.text } else { pal.muted };
                         let icon_rect = Rect::from_min_size(
                             rect.min + egui::vec2(0.0, 9.0),
-                            egui::vec2(16.0, 16.0),
+                            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
                         );
                         crate::icons::paint(ui.painter(), icon, icon_rect, color);
                         // Truncated label (layout job, one row).
@@ -203,10 +203,10 @@ impl SutraApp {
                         job.wrap.max_rows = 1;
                         let galley = ui.fonts(|f| f.layout_job(job));
                         ui.painter()
-                            .galley(rect.min + egui::vec2(20.0, 10.0), galley, color);
+                            .galley(rect.min + egui::vec2(22.0, 9.0), galley, color);
                         let close_rect = Rect::from_min_size(
-                            egui::pos2(rect.right() - 16.0, rect.top() + 9.0),
-                            egui::vec2(16.0, 16.0),
+                            egui::pos2(rect.right() - 20.0, rect.top() + 6.0),
+                            egui::vec2(20.0, 20.0),
                         );
                         if closable && (active || resp.hovered()) {
                             crate::icons::paint(
@@ -214,7 +214,7 @@ impl SutraApp {
                                 Icon::X,
                                 Rect::from_center_size(
                                     close_rect.center(),
-                                    egui::vec2(11.0, 11.0),
+                                    egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
                                 ),
                                 pal.muted,
                             );
@@ -234,7 +234,7 @@ impl SutraApp {
                     }
                 });
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if let Some(i) = close {
             self.close_tab(i);
         } else if let Some(i) = activate {
@@ -256,7 +256,7 @@ impl SutraApp {
                     .show(ui, |ui| {
                         let text = self.body_buf.clone();
                         crate::markdown::render(ui, &pal, &text);
-                        ui.add_space(40.0);
+                        ui.add_space(32.0);
                     });
             }
             EditorMode::Source => {
@@ -299,7 +299,7 @@ impl SutraApp {
                                 .show(ui, |ui| {
                                     let text = self.body_buf.clone();
                                     crate::markdown::render(ui, &pal, &text);
-                                    ui.add_space(40.0);
+                                    ui.add_space(32.0);
                                 });
                         },
                     );
@@ -366,7 +366,7 @@ impl SutraApp {
                         .size(12.0)
                         .color(pal.muted),
                 );
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 if let Some(m) = settings_slider(
                     ui, &pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0,
                 ) {
@@ -378,7 +378,48 @@ impl SutraApp {
                         .size(12.0)
                         .color(pal.muted),
                 );
-                ui.add_space(12.0);
+                ui.add_space(16.0);
+                components::section_label(ui, &pal, "Default editor view");
+                ui.horizontal(|ui| {
+                    for (label, mode) in [
+                        ("Source", EditorMode::Source),
+                        ("Split", EditorMode::Split),
+                        ("Rendered", EditorMode::Rendered),
+                    ] {
+                        if ui.radio(self.editor_default_mode == mode, label).clicked()
+                            && self.editor_default_mode != mode
+                        {
+                            self.editor_default_mode = mode;
+                            self.layout_dirty = true;
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new("How notes and pages open. Rendered hides the Markdown symbols. The top-right icons and Ctrl+E still switch per note.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(16.0);
+                components::section_label(ui, &pal, "Calendar dates");
+                ui.horizontal(|ui| {
+                    for (label, value) in [("BS", 0u8), ("AD", 1u8), ("Full", 2u8)] {
+                        if ui.radio(self.cal_display == value, label).clicked()
+                            && self.cal_display != value
+                        {
+                            // Same persisted value as the Calendar
+                            // panel's BS/AD/Full segmented control —
+                            // changing either place updates both.
+                            self.cal_display = value;
+                            self.layout_dirty = true;
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new("Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(16.0);
                 components::section_label(ui, &pal, "Appearance");
                 let mut choice: Option<Option<crate::theme::Appearance>> = None;
                 // None = System, Some(a) = explicit appearance.
@@ -408,7 +449,7 @@ impl SutraApp {
                         Some(a) => self.set_appearance(a),
                     }
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // ---- Fonts: one picker per role, system families ----
                 components::section_label(ui, &pal, "Fonts");
@@ -417,7 +458,7 @@ impl SutraApp {
                         .size(12.0)
                         .color(pal.muted),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 let families = crate::fonts::family_names();
                 let mut font_changed = false;
                 for (label, slot, allow_default) in [
@@ -468,7 +509,7 @@ impl SutraApp {
                     self.fonts_dirty = true;
                     self.layout_dirty = true;
                 }
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 // ---- Sync (moved here from the sidebar) ----
                 components::section_label(ui, &pal, "Sync");
@@ -514,12 +555,12 @@ impl SutraApp {
                         .color(crate::theme::DANGER),
                     );
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if components::secondary_button(ui, &pal, "Open sync & pairing").clicked() {
                     self.sync_open = true;
                     self.refresh_sync_lists();
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // ---- Help (moved here from the sidebar "?") ----
                 components::section_label(ui, &pal, "Help");
@@ -550,7 +591,7 @@ impl SutraApp {
                             },
                         );
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
                 }
                 ui.add_space(8.0);
                     });
@@ -571,7 +612,7 @@ impl SutraApp {
                         .size(13.5)
                         .color(pal.secondary),
                 );
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 let today = today_ad();
                 let bs = ad_to_bs(today).ok();
                 ui.label(
@@ -592,7 +633,7 @@ impl SutraApp {
                     stat(ui, &pal, &open_tasks.to_string(), "Open tasks");
                     stat(ui, &pal, &self.events.len().to_string(), "Events");
                 });
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 components::section_label(ui, &pal, "Today");
                 let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
                 let due_today: Vec<(String, String, bool)> = self
@@ -631,7 +672,7 @@ impl SutraApp {
                 for (id, done) in toggles {
                     self.toggle_task(&id, done);
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 components::section_label(ui, &pal, "Recently opened");
                 let mut open: Option<String> = None;
                 if self.recents.is_empty() {
@@ -678,7 +719,7 @@ impl SutraApp {
         let mut pick_mode: Option<usize> = None;
         let canvas_w = self.editor_canvas_w(mode);
         components::canvas(ui, canvas_w, |ui| {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             // Header row: only the icon view switch, top-right.
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -698,7 +739,7 @@ impl SutraApp {
                 self.dirty = true;
                 self.last_edit = Some(Instant::now());
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             self.editor_body(ui, mode);
         });
         if let Some(i) = pick_mode {
@@ -723,7 +764,7 @@ impl SutraApp {
         let mut pick_mode: Option<usize> = None;
         let canvas_w = self.editor_canvas_w(mode);
         components::canvas(ui, canvas_w, |ui| {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             // Header row: icon view switch top-right. No path, no save
             // text — only a real conflict speaks up, with Reload.
             ui.horizontal(|ui| {
@@ -748,7 +789,7 @@ impl SutraApp {
                     .family(egui::FontFamily::Name("Title-Bold".into()))
                     .color(pal.text),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             self.editor_body(ui, mode);
         });
         if let Some(i) = pick_mode {
@@ -851,7 +892,7 @@ impl SutraApp {
                             toggles.push((id.clone(), new_done));
                         }
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                 };
                 if self.task_filter != 2 {
                     render_group(ui, "To do", false, &mut toggles);
@@ -973,7 +1014,7 @@ impl SutraApp {
                         ui.set_width(width - 16.0);
                         ui.horizontal(|ui| {
                             let (icon_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(20.0, 28.0),
+                                egui::vec2(16.0, 28.0),
                                 Sense::hover(),
                             );
                             crate::icons::paint(
@@ -981,7 +1022,7 @@ impl SutraApp {
                                 Icon::Search,
                                 egui::Rect::from_center_size(
                                     icon_rect.center(),
-                                    egui::vec2(16.0, 16.0),
+                                    egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
                                 ),
                                 pal.muted,
                             );

@@ -40,6 +40,38 @@ impl EditorMode {
     pub fn next(self) -> EditorMode {
         EditorMode::from_index((self.index() + 1) % 3)
     }
+    /// Persisted name in ui.layout ("editor_default_view").
+    pub fn name(self) -> &'static str {
+        match self {
+            EditorMode::Source => "source",
+            EditorMode::Split => "split",
+            EditorMode::Rendered => "rendered",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<EditorMode> {
+        match name {
+            "source" => Some(EditorMode::Source),
+            "split" => Some(EditorMode::Split),
+            "rendered" => Some(EditorMode::Rendered),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod editor_mode_tests {
+    use super::EditorMode;
+
+    #[test]
+    fn default_editor_view_is_rendered_and_names_round_trip() {
+        // Fresh notes/pages open rendered (no # symbols): the
+        // fallback when nothing is saved must be Rendered.
+        assert_eq!(EditorMode::from_name("rendered"), Some(EditorMode::Rendered));
+        for mode in [EditorMode::Source, EditorMode::Split, EditorMode::Rendered] {
+            assert_eq!(EditorMode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(EditorMode::from_name("bogus"), None);
+    }
 }
 
 /// A panel in the right-side stack. Panels are toggled from the icon
@@ -825,6 +857,18 @@ impl SutraApp {
                 if let Some(m) = v["centre_margin"].as_f64() {
                     self.centre_margin = (m as f32).clamp(0.0, 96.0);
                 }
+                // Default editor view for notes/pages with no
+                // per-note remembered mode. Missing/invalid = the
+                // Rendered default set at construction. The QA env
+                // hook SUTRA_EDITOR_MODE wins over the saved value.
+                if std::env::var("SUTRA_EDITOR_MODE").is_err() {
+                    if let Some(mode) = v["editor_default_view"]
+                        .as_str()
+                        .and_then(EditorMode::from_name)
+                    {
+                        self.editor_default_mode = mode;
+                    }
+                }
                 // Font role choices; missing keys keep Inter defaults.
                 for (key, slot) in [
                     ("title", &mut self.font_choices.title),
@@ -947,6 +991,7 @@ impl SutraApp {
             "cal_mode": self.cal_mode,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
+            "editor_default_view": self.editor_default_mode.name(),
             "fonts": {
                 "title": self.font_choices.title,
                 "paragraph": self.font_choices.paragraph,

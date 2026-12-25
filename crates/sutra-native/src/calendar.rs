@@ -152,7 +152,7 @@ pub fn show(
         if resp.hovered() {
             ui.painter().rect_filled(r, 6.0, pal.hover);
         }
-        crate::icons::chevron_left(ui.painter(), r, pal.secondary);
+        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
         if resp.clicked() {
             state.step(-1);
         }
@@ -160,11 +160,11 @@ pub fn show(
         if resp.hovered() {
             ui.painter().rect_filled(r, 6.0, pal.hover);
         }
-        crate::icons::chevron(ui.painter(), r, pal.secondary, false);
+        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
         if resp.clicked() {
             state.step(1);
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.label(
             egui::RichText::new(format!(
                 "{} {}",
@@ -190,7 +190,7 @@ pub fn show(
         }
     }
     if toolbar {
-        ui.add_space(10.0);
+        ui.add_space(12.0);
     }
 
     let days = match days_in_bs_month(state.year, state.month) {
@@ -374,7 +374,7 @@ pub fn compact(
         if resp.hovered() {
             ui.painter().rect_filled(r, 5.0, pal.hover);
         }
-        crate::icons::chevron_left(ui.painter(), r, pal.secondary);
+        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
         if resp.clicked() {
             if ad_mode {
                 state.step_ad(-1);
@@ -400,7 +400,7 @@ pub fn compact(
         if resp.hovered() {
             ui.painter().rect_filled(r, 5.0, pal.hover);
         }
-        crate::icons::chevron(ui.painter(), r, pal.secondary, false);
+        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
         if resp.clicked() {
             if ad_mode {
                 state.step_ad(1);
@@ -425,7 +425,7 @@ pub fn compact(
             }
         });
     });
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 
     // ---- grid geometry ----
     // Cells are (primary label, secondary label, BS date) so all three

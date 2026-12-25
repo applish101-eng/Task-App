@@ -110,8 +110,8 @@ fn render_vault_entries(
         let text_x = rect.left() + 24.0 + depth as f32 * 16.0;
         if is_folder {
             let chev_rect = Rect::from_min_size(
-                egui::pos2(text_x - 16.0, rect.center().y - 6.0),
-                egui::vec2(12.0, 12.0),
+                egui::pos2(text_x - 16.0, rect.center().y - icons::ICON_SM / 2.0),
+                egui::vec2(icons::ICON_SM, icons::ICON_SM),
             );
             icons::chevron(
                 ui.painter(),
@@ -360,6 +360,7 @@ impl SutraApp {
                                 );
                             }
                         });
+                        ui.add_space(8.0);
                         match &vault_name {
                             None => {
                                 ui.label(
@@ -394,7 +395,7 @@ impl SutraApp {
                                 );
                             }
                         }
-                        ui.add_space(18.0);
+                        ui.add_space(20.0);
 
                         if !favorites.is_empty() {
                             components::section_label(ui, &pal, "Pinned");
@@ -412,7 +413,7 @@ impl SutraApp {
                                     it.go = Some(TabView::Page(fid.clone()));
                                 }
                             }
-                            ui.add_space(18.0);
+                            ui.add_space(20.0);
                         }
 
                     });
@@ -466,7 +467,7 @@ impl SutraApp {
                         // unsynced/pending, red not connected/error.
                         let (dot_color, dot_tip) = self.status_dot();
                         let (dot_rect, dot_resp) = ui.allocate_exact_size(
-                            egui::vec2(14.0, 14.0),
+                            egui::vec2(16.0, 16.0),
                             egui::Sense::hover(),
                         );
                         ui.painter()
@@ -508,7 +509,7 @@ impl SutraApp {
                             .fill(pal.elevated)
                             .stroke(egui::Stroke::new(1.0, pal.border))
                             .rounding(10.0)
-                            .inner_margin(egui::Margin::same(6.0))
+                            .inner_margin(egui::Margin::same(8.0))
                             .show(ui, |ui| {
                                 ui.set_width(240.0);
                                 if recent_vaults.is_empty() {
@@ -526,7 +527,7 @@ impl SutraApp {
                                     let is_current =
                                         current_vault_root.as_deref() == Some(path.as_str());
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 38.0),
+                                        egui::vec2(ui.available_width(), 40.0),
                                         egui::Sense::click(),
                                     );
                                     if is_current {
@@ -535,7 +536,7 @@ impl SutraApp {
                                         ui.painter().rect_filled(rect, 6.0, pal.hover);
                                     }
                                     ui.painter().text(
-                                        egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
+                                        egui::pos2(rect.left() + 8.0, rect.top() + 4.0),
                                         Align2::LEFT_TOP,
                                         if is_current {
                                             format!("✓ {name}")
@@ -549,7 +550,7 @@ impl SutraApp {
                                         path.chars().rev().take(38).collect::<String>()
                                             .chars().rev().collect();
                                     ui.painter().text(
-                                        egui::pos2(rect.left() + 8.0, rect.top() + 22.0),
+                                        egui::pos2(rect.left() + 8.0, rect.top() + 24.0),
                                         Align2::LEFT_TOP,
                                         short,
                                         FontId::proportional(11.0),
