@@ -132,7 +132,6 @@ impl eframe::App for SutraApp {
         self.show_centre(ctx);
         self.settings_window(ctx);
         self.search_overlay(ctx);
-        self.help_popup(ctx);
 
         if self.layout_dirty {
             self.save_layout();

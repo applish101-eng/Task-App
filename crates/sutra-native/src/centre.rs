@@ -280,8 +280,9 @@ impl SutraApp {
         }
     }
 
-    /// Settings window: editor column width + appearance. Opened from
-    /// the gear at the bottom of the sidebar.
+    /// Settings window: editor width, appearance, Sync (status,
+    /// automatic sync, pairing/conflicts via the Sync window) and
+    /// Help (shortcuts). Opened from the gear by the vault switcher.
     pub fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -292,9 +293,14 @@ impl SutraApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .fixed_size(egui::vec2(404.0, 700.0))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_width(320.0);
+                ui.set_width(368.0);
+                egui::ScrollArea::vertical()
+                    .max_height(648.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 components::section_label(ui, &pal, "Editor");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Editor width").size(13.0).color(pal.text));
@@ -351,16 +357,18 @@ impl SutraApp {
                 } else {
                     Some(self.appearance)
                 };
-                for (label, value) in [
-                    ("System", None),
-                    ("Dark", Some(crate::theme::Appearance::Dark)),
-                    ("Light", Some(crate::theme::Appearance::Light)),
-                    ("Glass", Some(crate::theme::Appearance::Glass)),
-                ] {
-                    if ui.radio(current == value, label).clicked() {
-                        choice = Some(value);
+                ui.horizontal(|ui| {
+                    for (label, value) in [
+                        ("System", None),
+                        ("Dark", Some(crate::theme::Appearance::Dark)),
+                        ("Light", Some(crate::theme::Appearance::Light)),
+                        ("Glass", Some(crate::theme::Appearance::Glass)),
+                    ] {
+                        if ui.radio(current == value, label).clicked() {
+                            choice = Some(value);
+                        }
                     }
-                }
+                });
                 if let Some(value) = choice {
                     match value {
                         None => {
@@ -370,7 +378,92 @@ impl SutraApp {
                         Some(a) => self.set_appearance(a),
                     }
                 }
+                ui.add_space(14.0);
+
+                // ---- Sync (moved here from the sidebar) ----
+                components::section_label(ui, &pal, "Sync");
+                let (dot_color, dot_tip) = self.status_dot();
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 4.0, dot_color);
+                    ui.label(RichText::new(&dot_tip).size(12.5).color(pal.secondary));
+                });
+                if !self.status.is_empty() {
+                    ui.label(RichText::new(&self.status).size(12.0).color(pal.muted));
+                }
+                let mut auto_on = self.sync_auto_enabled;
+                if ui
+                    .checkbox(&mut auto_on, "Sync automatically in the background")
+                    .changed()
+                {
+                    self.set_auto_sync(auto_on);
+                }
+                let peers: Vec<String> = self
+                    .sync_peers
+                    .iter()
+                    .filter(|p| !p.revoked)
+                    .map(|p| p.display_name.clone())
+                    .collect();
+                ui.label(
+                    RichText::new(if peers.is_empty() {
+                        "No devices paired yet.".to_string()
+                    } else {
+                        format!("Paired: {}", peers.join(", "))
+                    })
+                    .size(12.0)
+                    .color(pal.secondary),
+                );
+                if !self.sync_conflicts.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} conflict(s) to resolve in Sync & pairing.",
+                            self.sync_conflicts.len()
+                        ))
+                        .size(12.0)
+                        .color(crate::theme::DANGER),
+                    );
+                }
+                ui.add_space(6.0);
+                if components::secondary_button(ui, &pal, "Open sync & pairing").clicked() {
+                    self.sync_open = true;
+                    self.refresh_sync_lists();
+                }
+                ui.add_space(14.0);
+
+                // ---- Help (moved here from the sidebar "?") ----
+                components::section_label(ui, &pal, "Help");
+                let rows = [
+                    ("Ctrl+H", "Home / dashboard"),
+                    ("Ctrl+K", "Search notes, pages, tasks"),
+                    ("Ctrl+N", "New note in the open note's folder"),
+                    ("Ctrl+E", "Cycle Source / Split / Rendered"),
+                    ("Ctrl+B", "Toggle left sidebar"),
+                    ("Ctrl+Shift+B", "Toggle right panel"),
+                    ("↑ / ↓ + Enter", "Move and open in search"),
+                    ("Esc", "Close search / popups"),
+                ];
+                for (keys, what) in rows {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(keys)
+                                .size(12.5)
+                                .family(egui::FontFamily::Monospace)
+                                .color(pal.text),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(what).size(12.5).color(pal.secondary),
+                                );
+                            },
+                        );
+                    });
+                    ui.add_space(2.0);
+                }
                 ui.add_space(8.0);
+                    });
             });
         if !open {
             self.settings_open = false;
@@ -913,59 +1006,4 @@ impl SutraApp {
         }
     }
 
-    /// "?" shortcuts popup from the bottom-left switcher row.
-    pub fn help_popup(&mut self, ctx: &egui::Context) {
-        if !self.help_open {
-            return;
-        }
-        let pal = self.pal();
-        let mut open = true;
-        egui::Window::new("Shortcuts")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .rounding(12.0)
-                    .inner_margin(egui::Margin::same(16.0)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(300.0);
-                let rows = [
-                    ("Ctrl+H", "Home / dashboard"),
-                    ("Ctrl+K", "Search notes, pages, tasks"),
-                    ("Ctrl+N", "New note"),
-                    ("Ctrl+E", "Cycle Source / Split / Rendered"),
-                    ("Ctrl+B", "Toggle left sidebar"),
-                    ("Ctrl+Shift+B", "Toggle right panel"),
-                    ("↑ / ↓ + Enter", "Move and open in search"),
-                    ("Esc", "Close search / popups"),
-                ];
-                for (keys, what) in rows {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(keys)
-                                .size(12.5)
-                                .family(egui::FontFamily::Monospace)
-                                .color(pal.text),
-                        );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(what).size(12.5).color(pal.secondary),
-                                );
-                            },
-                        );
-                    });
-                    ui.add_space(2.0);
-                }
-            });
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.help_open = false;
-        }
-    }
 }

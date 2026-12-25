@@ -1,29 +1,19 @@
-//! Left sidebar: workspace header, navigation, favorites, the nested page
-//! tree (expand/collapse, context menus, inline rename), archived pages.
-//! Styled entirely through the design system (theme/components/icons).
+//! Left sidebar: icon row, the vault .md tree (folders carry the only
+//! dropdown chevrons; 32 px plain-text rows), Pinned pages, and the
+//! bottom vault switcher with status dot + Settings gear. Sync and
+//! help live inside Settings. Styled through theme/components/icons.
 
 use eframe::egui::{self, Align2, FontId, Rect, RichText};
 
 use crate::app::{SutraApp, TabView};
 use crate::components;
 use crate::icons::{self, Icon};
-use crate::theme::{self, Appearance};
+use crate::theme::Appearance;
 
 #[derive(Default)]
 struct Intents {
     go: Option<TabView>,
-    create: Option<&'static str>,
-    create_sub: Option<String>,
-    fav_toggle: Option<String>,
-    archive: Option<String>,
     restore: Option<String>,
-    duplicate: Option<String>,
-    start_rename: Option<String>,
-    move_to: Option<(String, Option<String>)>,
-    nudge: Option<(String, i32)>,
-    ask_delete: Option<String>,
-    toggle_collapse: Option<String>,
-    commit_rename: bool,
     // Vault
     vault_open_picker: bool,
     vault_create_career: bool,
@@ -38,10 +28,9 @@ struct Intents {
     new_note: bool,
     open_search: bool,
     switch_vault: Option<String>,
-    toggle_help: bool,
 }
 
-/// Plain text sidebar row (Obsidian-style): no icon, 28 px, text aligned
+/// Plain text sidebar row (Obsidian-style): no icon, 32 px, text aligned
 /// with tree names. Used for Pinned pages.
 fn plain_text_row(
     ui: &mut egui::Ui,
@@ -50,7 +39,7 @@ fn plain_text_row(
     active: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 28.0),
+        egui::vec2(ui.available_width(), 32.0),
         egui::Sense::click(),
     );
     let fill = if active {
@@ -77,7 +66,8 @@ fn plain_text_row(
     resp
 }
 
-/// Render vault tree entries recursively (28 px rows, indent per level).
+/// Render vault tree entries recursively (32 px rows, indent per level;
+/// only folders carry a dropdown chevron).
 #[allow(clippy::too_many_arguments)]
 fn render_vault_entries(
     ui: &mut egui::Ui,
@@ -100,7 +90,7 @@ fn render_vault_entries(
         let is_open = !is_folder && active_rel == Some(rel.as_str());
         let is_collapsed = collapsed.contains(&rel);
         let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 28.0),
+            egui::vec2(ui.available_width(), 32.0),
             egui::Sense::click(),
         );
         let fill = if is_open {
@@ -129,7 +119,7 @@ fn render_vault_entries(
         }
         if is_folder {
             let chev_rect = Rect::from_min_size(
-                egui::pos2(x0 + 2.0, rect.top() + 8.0),
+                egui::pos2(x0 + 2.0, rect.top() + 10.0),
                 egui::vec2(12.0, 12.0),
             );
             icons::chevron(
@@ -145,7 +135,7 @@ fn render_vault_entries(
             if let Some((_, buf)) = rename_buf.as_mut() {
                 let edit_rect = Rect::from_min_size(
                     egui::pos2(text_x, rect.top() + 2.0),
-                    egui::vec2((rect.right() - text_x - 2.0).max(40.0), 24.0),
+                    egui::vec2((rect.right() - text_x - 2.0).max(40.0), 28.0),
                 );
                 let resp2 = ui.put(
                     edit_rect,
@@ -220,7 +210,6 @@ fn render_vault_entries(
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
-        let rows = self.tree_rows();
         let favorites: Vec<String> = self
             .favorites
             .iter()
@@ -232,7 +221,6 @@ impl SutraApp {
             .iter()
             .map(|id| (id.clone(), self.page_title(id)))
             .collect();
-        let mut rename_buf: Option<(String, String)> = self.renaming.clone();
         let mut vault_rename_buf: Option<(String, String)> = self.vault_renaming.clone();
         let vault_tree = self.vault_tree.clone();
         let vault_collapsed = self.vault_collapsed.clone();
@@ -242,7 +230,6 @@ impl SutraApp {
         let mut new_w: Option<f32> = None;
         let mut toggle_left = false;
         let mut cycle_theme = false;
-        let mut open_sync = false;
         let mut open_settings = false;
         let mut pick_appearance: Option<Appearance> = None;
         // Vault switcher popup anchor (bottom row, painted after panel).
@@ -330,12 +317,12 @@ impl SutraApp {
                 });
                 ui.add_space(8.0);
 
-                // Reserve room for the bottom block: Sync row +
-                // vault switcher row + status line.
+                // Reserve room for the bottom vault switcher row
+                // (sync/help/status text live in Settings now).
                 let list_height = if archived_pages.is_empty() {
-                    (ui.available_height() - 104.0).max(80.0)
+                    (ui.available_height() - 52.0).max(80.0)
                 } else {
-                    (ui.available_height() - 166.0).max(80.0)
+                    (ui.available_height() - 86.0).max(80.0)
                 };
                 egui::ScrollArea::vertical()
                     .max_height(list_height)
@@ -438,201 +425,6 @@ impl SutraApp {
                             ui.add_space(8.0);
                         }
 
-                        components::section_label(ui, &pal, "Private");
-                        if components::action_row(ui, &pal, "New page").clicked() {
-                            it.create = Some("Untitled");
-                        }
-                        if components::action_row(ui, &pal, "New note").clicked() {
-                            it.create = Some("Untitled note");
-                        }
-                        ui.add_space(4.0);
-
-                        for (id, depth, has_children, is_collapsed) in &rows {
-                            let title = self.page_title(id);
-                            let is_open = matches!(&active, TabView::Page(p) if p == id);
-                            let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 28.0),
-                                egui::Sense::click(),
-                            );
-                            let fill = if is_open {
-                                pal.accent_bg
-                            } else if resp.hovered() {
-                                pal.hover
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            };
-                            if fill != egui::Color32::TRANSPARENT {
-                                ui.painter().rect_filled(rect, 6.0, fill);
-                            }
-                            let x0 = rect.left() + *depth as f32 * 12.0;
-                            // Indent guide hairline under the parent chevron.
-                            if *depth > 0 {
-                                let guide_x =
-                                    rect.left() + (*depth - 1) as f32 * 12.0 + 8.0;
-                                ui.painter().line_segment(
-                                    [
-                                        egui::pos2(guide_x, rect.top()),
-                                        egui::pos2(guide_x, rect.bottom()),
-                                    ],
-                                    egui::Stroke::new(1.0, pal.border),
-                                );
-                            }
-                            // Hover action: quick "add subpage" plus at the
-                            // row's right edge (Notion-style).
-                            let plus_x = rect.right() - 22.0;
-                            let plus_rect = Rect::from_min_size(
-                                egui::pos2(plus_x, rect.top() + 8.0),
-                                egui::vec2(12.0, 12.0),
-                            );
-                            let mut plus_clicked = false;
-                            if resp.clicked() {
-                                if let Some(pos) = resp.interact_pointer_pos() {
-                                    if plus_rect.expand(4.0).contains(pos) {
-                                        plus_clicked = true;
-                                    }
-                                }
-                            }
-                            if resp.hovered() {
-                                icons::paint(ui.painter(), Icon::Plus, plus_rect, pal.muted);
-                            }
-                            // Chevron (own click zone) for parents. Plain
-                            // text rows otherwise — no page icon, no star
-                            // (Obsidian-style; favourite lives in the
-                            // context menu and the Pinned section).
-                            if *has_children {
-                                let chev_rect = Rect::from_min_size(
-                                    egui::pos2(x0 + 2.0, rect.top() + 8.0),
-                                    egui::vec2(12.0, 12.0),
-                                );
-                                icons::chevron(
-                                    ui.painter(),
-                                    chev_rect,
-                                    if resp.hovered() {
-                                        pal.secondary
-                                    } else {
-                                        pal.muted
-                                    },
-                                    !is_collapsed,
-                                );
-                                if resp.clicked() {
-                                    if let Some(pos) = resp.interact_pointer_pos() {
-                                        if chev_rect.expand(2.0).contains(pos) {
-                                            it.toggle_collapse = Some(id.clone());
-                                        }
-                                    }
-                                }
-                            }
-                            let is_renaming =
-                                matches!(&rename_buf, Some((rid, _)) if rid == id);
-                            if is_renaming {
-                                let buf = &mut rename_buf.as_mut().unwrap().1;
-                                let edit_rect = Rect::from_min_size(
-                                    egui::pos2(x0 + 18.0, rect.top() + 2.0),
-                                    egui::vec2(rect.right() - (x0 + 20.0), 24.0),
-                                );
-                                let resp2 = ui.put(
-                                    edit_rect,
-                                    egui::TextEdit::singleline(buf).desired_width(edit_rect.width()),
-                                );
-                                if resp2.lost_focus() {
-                                    it.commit_rename = true;
-                                }
-                            } else {
-                                ui.painter().text(
-                                    egui::pos2(x0 + 18.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &title,
-                                    FontId::proportional(13.0),
-                                    if is_open || resp.hovered() {
-                                        pal.text
-                                    } else {
-                                        pal.secondary
-                                    },
-                                );
-                                if plus_clicked {
-                                    it.create_sub = Some(id.clone());
-                                } else if resp.clicked()
-                                    && it.toggle_collapse.as_deref() != Some(id.as_str())
-                                {
-                                    it.go = Some(TabView::Page(id.clone()));
-                                }
-                                let idc = id.clone();
-                                resp.context_menu(|ui| {
-                                    if ui.button("Open").clicked() {
-                                        it.go = Some(TabView::Page(idc.clone()));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Rename").clicked() {
-                                        it.start_rename = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Add subpage").clicked() {
-                                        it.create_sub = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Duplicate").clicked() {
-                                        it.duplicate = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Move up").clicked() {
-                                        it.nudge = Some((idc.clone(), -1));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Move down").clicked() {
-                                        it.nudge = Some((idc.clone(), 1));
-                                        ui.close_menu();
-                                    }
-                                    ui.menu_button("Move to", |ui| {
-                                        if ui.button("Top level").clicked() {
-                                            it.move_to = Some((idc.clone(), None));
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        let desc = self.descendants(&idc);
-                                        for p in &self.pages {
-                                            if p.id == idc
-                                                || desc.contains(&p.id)
-                                                || self.is_archived(&p.id)
-                                            {
-                                                continue;
-                                            }
-                                            let label = if p.title.is_empty() {
-                                                "Untitled".to_string()
-                                            } else {
-                                                p.title.clone()
-                                            };
-                                            if ui.button(label).clicked() {
-                                                it.move_to =
-                                                    Some((idc.clone(), Some(p.id.clone())));
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                    ui.separator();
-                                    let fav_label = if self.is_favorite(&idc) {
-                                        "Remove from favorites"
-                                    } else {
-                                        "Add to favorites"
-                                    };
-                                    if ui.button(fav_label).clicked() {
-                                        it.fav_toggle = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Archive").clicked() {
-                                        it.archive = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Delete").clicked() {
-                                        it.ask_delete = Some(idc.clone());
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
-                        }
-                        if rows.is_empty() {
-                            ui.label(RichText::new("No pages yet — create one above.").size(12.5).color(pal.muted));
-                        }
                     });
 
                 if !archived_pages.is_empty() {
@@ -654,9 +446,9 @@ impl SutraApp {
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(RichText::new(&self.status).size(11.5).color(pal.muted));
                     // Vault switcher row (Obsidian bottom-left):
-                    // [<>] Vault name ........ [?] [gear]
+                    // [<>] Vault name [status dot] ........ [gear]
+                    // Sync + help live in Settings; status is the dot.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let switch_resp = components::icon_button(
@@ -680,42 +472,27 @@ impl SutraApp {
                             switcher_clicked = true;
                             switcher_rect = Some(name_resp.rect);
                         }
+                        // Status dot: green saved/synced, orange
+                        // unsynced/pending, red not connected/error.
+                        let (dot_color, dot_tip) = self.status_dot();
+                        let (dot_rect, dot_resp) = ui.allocate_exact_size(
+                            egui::vec2(14.0, 14.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 4.0, dot_color);
+                        dot_resp.on_hover_text(dot_tip);
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
                                 if components::icon_button(ui, &pal, Icon::Gear, "Settings")
                                     .clicked()
                                 {
                                     open_settings = true;
                                 }
-                                if components::icon_button(
-                                    ui,
-                                    &pal,
-                                    Icon::Help,
-                                    "Shortcuts",
-                                )
-                                .clicked()
-                                {
-                                    it.toggle_help = true;
-                                }
                             },
                         );
                     });
-                    let sync_label = if !self.sync_conflicts.is_empty() {
-                        format!("Sync · {} to resolve", self.sync_conflicts.len())
-                    } else if self.sync_auto_state == crate::autosync::AutoState::Syncing {
-                        "Sync · syncing…".to_string()
-                    } else if self.sync_auto_pending > 0 {
-                        format!("Sync · {} waiting", self.sync_auto_pending)
-                    } else if self.sync_auto_state == crate::autosync::AutoState::PeerDown {
-                        "Sync · peer offline".to_string()
-                    } else {
-                        "Sync".to_string()
-                    };
-                    if components::nav_row(ui, &pal, Icon::Sync, &sync_label, false).clicked() {
-                        open_sync = true;
-                    }
                 });
             });
 
@@ -841,9 +618,6 @@ impl SutraApp {
         if it.open_search {
             self.open_search();
         }
-        if it.toggle_help {
-            self.help_open = !self.help_open;
-        }
         if let Some(path) = it.switch_vault {
             self.switch_vault(&path);
         }
@@ -868,50 +642,8 @@ impl SutraApp {
         if let Some(a) = pick_appearance {
             self.set_appearance(a);
         }
-        if open_sync {
-            self.sync_open = true;
-            self.refresh_sync_lists();
-        }
-        if let Some(id) = it.toggle_collapse {
-            if !self.collapsed.remove(&id) {
-                self.collapsed.insert(id);
-            }
-            self.layout_dirty = true;
-        }
-        if let Some(id) = it.start_rename {
-            self.renaming = Some((id.clone(), self.page_title(&id)));
-        } else if it.commit_rename {
-            self.renaming = rename_buf;
-            self.commit_rename();
-        } else if rename_buf != self.renaming {
-            self.renaming = rename_buf;
-        }
-        if let Some(title) = it.create {
-            self.create_page_and_open(title);
-        }
-        if let Some(parent) = it.create_sub {
-            self.create_subpage(&parent);
-        }
-        if let Some(id) = it.duplicate {
-            self.duplicate_page(&id);
-        }
-        if let Some((id, dir)) = it.nudge {
-            self.nudge_page(&id, dir);
-        }
-        if let Some((id, parent)) = it.move_to {
-            self.move_page_to(&id, parent);
-        }
-        if let Some(id) = it.fav_toggle {
-            self.toggle_favorite(&id);
-        }
-        if let Some(id) = it.archive {
-            self.archive_page(&id);
-        }
         if let Some(id) = it.restore {
             self.restore_page(&id);
-        }
-        if let Some(id) = it.ask_delete {
-            self.pending_delete = Some(id);
         }
         // ---- vault intents ----
         if it.vault_open_picker {
@@ -958,47 +690,6 @@ impl SutraApp {
             self.open_view(view);
         }
 
-        self.delete_modal(ctx);
-    }
-
-    fn delete_modal(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.pending_delete.clone() else {
-            return;
-        };
-        let title = self.page_title(&id);
-        let kids = self.descendants(&id).len();
-        let mut confirm = false;
-        let mut cancel = false;
-        egui::Window::new("Delete page?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!("Delete “{title}”?"));
-                if kids > 0 {
-                    ui.label(format!(
-                        "It has {kids} subpage(s) — they will move to the top level."
-                    ));
-                }
-                ui.label("The page leaves your workspace. (It is tombstoned in the database, not wiped.)");
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .button(RichText::new("Delete").color(theme::DANGER))
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
-            });
-        if cancel {
-            self.pending_delete = None;
-        }
-        if confirm {
-            self.delete_page_now(&id);
-        }
     }
 
     pub fn show_left_rail(&mut self, ctx: &egui::Context) {
@@ -1034,22 +725,15 @@ impl SutraApp {
                     if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)").clicked() {
                         create = true;
                     }
-                    // Today / Calendar / Tasks / Board: right panel icons.
-                    if components::icon_button(ui, &pal, Icon::Sync, "Sync").clicked() {
-                        self.sync_open = true;
-                        self.refresh_sync_lists();
-                    }
+                    // Today / Calendar / Tasks / Board: right panel
+                    // icons. Sync + help live in Settings.
                     if components::icon_button(ui, &pal, Icon::Gear, "Settings").clicked() {
                         self.settings_open = true;
                     }
                 });
             });
         if create {
-            if self.vault.is_some() {
-                self.vault_new_note("");
-            } else {
-                self.create_page_and_open("Untitled");
-            }
+            self.new_note();
         }
         if let Some(view) = go {
             self.open_view(view);

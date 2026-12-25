@@ -42,6 +42,53 @@ impl EditorMode {
     }
 }
 
+/// A panel in the right-side stack. Panels are toggled from the icon
+/// row atop the right side, stack on top of each other, can be
+/// drag-reordered, and can detach into floating windows.
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+pub enum SidePanelKind {
+    Today,
+    Calendar,
+    Todo,
+    Timer,
+}
+
+impl SidePanelKind {
+    pub const ALL: [SidePanelKind; 4] = [
+        SidePanelKind::Today,
+        SidePanelKind::Calendar,
+        SidePanelKind::Todo,
+        SidePanelKind::Timer,
+    ];
+    pub fn id(self) -> &'static str {
+        match self {
+            SidePanelKind::Today => "today",
+            SidePanelKind::Calendar => "calendar",
+            SidePanelKind::Todo => "todo",
+            SidePanelKind::Timer => "timer",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<SidePanelKind> {
+        SidePanelKind::ALL.into_iter().find(|k| k.id() == s)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            SidePanelKind::Today => "Today",
+            SidePanelKind::Calendar => "Calendar",
+            SidePanelKind::Todo => "To Do",
+            SidePanelKind::Timer => "Focus Timer",
+        }
+    }
+    pub fn icon(self) -> crate::icons::Icon {
+        match self {
+            SidePanelKind::Today => crate::icons::Icon::Clock,
+            SidePanelKind::Calendar => crate::icons::Icon::Calendar,
+            SidePanelKind::Todo => crate::icons::Icon::Tasks,
+            SidePanelKind::Timer => crate::icons::Icon::Timer,
+        }
+    }
+}
+
 #[derive(PartialEq, Clone, Debug)]
 pub enum TabView {
     Home,
@@ -95,8 +142,6 @@ pub struct SutraApp {
     pub vault_menu_open: bool,
     /// Recent vault roots, most recent first (persisted, max 6).
     pub recent_vaults: Vec<String>,
-    /// Shortcuts help popup open state.
-    pub help_open: bool,
 
     // Page editor (bound to the page of the active Page tab)
     pub open_page_id: Option<String>,
@@ -127,9 +172,11 @@ pub struct SutraApp {
     /// Inline quick-add input revealed by the To Do "+" button.
     pub quick_add_open: bool,
     pub quick_add_focus: bool,
-    pub sec_cal: bool,
-    pub sec_todo: bool,
-    pub sec_timer: bool,
+    /// Right-side panel stack, top first. Icon row toggles panels
+    /// onto the top; headers drag to reorder.
+    pub panel_stack: Vec<SidePanelKind>,
+    /// Detached floating panels with their window positions.
+    pub panel_detached: Vec<(SidePanelKind, [f32; 2])>,
 
     // Centre views
     pub full_cal: CalState,
@@ -297,7 +344,6 @@ impl SutraApp {
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             vault_menu_open: false,
             recent_vaults: Vec::new(),
-            help_open: false,
             open_page_id: None,
             title_buf: String::new(),
             body_buf: String::new(),
@@ -355,9 +401,15 @@ impl SutraApp {
             quick_task: String::new(),
             quick_add_open: false,
             quick_add_focus: false,
-            sec_cal: true,
-            sec_todo: true,
-            sec_timer: true,
+            // Default stack matches the old fixed sections so the
+            // first run looks familiar. QA hook:
+            // SUTRA_DETACH=calendar|today|todo|timer floats that panel.
+            panel_stack: vec![
+                SidePanelKind::Calendar,
+                SidePanelKind::Todo,
+                SidePanelKind::Timer,
+            ],
+            panel_detached: Vec::new(),
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
@@ -418,6 +470,15 @@ impl SutraApp {
         };
         app.dark = app.appearance.is_dark();
         app.open_db();
+        // QA hook: SUTRA_DETACH=<panel id> floats that panel over the
+        // centre so detached rendering can be screenshot-verified.
+        if let Ok(v) = std::env::var("SUTRA_DETACH") {
+            if let Some(kind) = SidePanelKind::from_id(v.trim()) {
+                app.panel_stack.retain(|k| *k != kind);
+                app.panel_detached.retain(|(k, _)| *k != kind);
+                app.panel_detached.push((kind, [760.0, 110.0]));
+            }
+        }
         app
     }
 
@@ -758,6 +819,38 @@ impl SutraApp {
                         self.cal_display = (m as u8).min(2);
                     }
                 }
+                // Right-side panel stack + detached floating panels.
+                if let Some(arr) = v["panels"]["stack"].as_array() {
+                    let mut stack: Vec<SidePanelKind> = Vec::new();
+                    for item in arr {
+                        if let Some(kind) =
+                            item.as_str().and_then(SidePanelKind::from_id)
+                        {
+                            if !stack.contains(&kind) {
+                                stack.push(kind);
+                            }
+                        }
+                    }
+                    self.panel_stack = stack;
+                }
+                if let Some(arr) = v["panels"]["detached"].as_array() {
+                    let mut detached: Vec<(SidePanelKind, [f32; 2])> = Vec::new();
+                    for item in arr {
+                        if let Some(kind) =
+                            item["kind"].as_str().and_then(SidePanelKind::from_id)
+                        {
+                            if self.panel_stack.contains(&kind)
+                                || detached.iter().any(|(k, _)| *k == kind)
+                            {
+                                continue;
+                            }
+                            let x = item["x"].as_f64().unwrap_or(760.0) as f32;
+                            let y = item["y"].as_f64().unwrap_or(110.0) as f32;
+                            detached.push((kind, [x, y]));
+                        }
+                    }
+                    self.panel_detached = detached;
+                }
             }
         }
         if let Ok(Some(json)) = db.get_setting(RECENTS_KEY) {
@@ -830,6 +923,12 @@ impl SutraApp {
             "cal_mode": self.cal_mode,
             "editor_width": self.editor_width,
             "cal_display": self.cal_display,
+            "panels": {
+                "stack": self.panel_stack.iter().map(|k| k.id()).collect::<Vec<_>>(),
+                "detached": self.panel_detached.iter().map(|(k, pos)| {
+                    serde_json::json!({ "kind": k.id(), "x": pos[0], "y": pos[1] })
+                }).collect::<Vec<_>>(),
+            },
         })
         .to_string();
         let _ = db.set_setting(LAYOUT_KEY, &json);
@@ -1195,7 +1294,7 @@ impl SutraApp {
             Ok(()) => {
                 self.block_ids = blocks.iter().map(|b| b.id.clone()).collect();
                 self.dirty = false;
-                self.status = "All changes saved".to_string();
+                self.status = String::new();
             }
             Err(e) => {
                 self.status = format!("Save failed: {e}");
@@ -1767,15 +1866,81 @@ impl SutraApp {
         self.set_editor_mode(&key, now.next());
     }
 
-    /// Vault-relative path of today's daily note.
-    /// Ctrl+N / Vault + : new note in the vault root, or a new page
-    /// when no vault is open.
+    /// Ctrl+N / + icon: new note in the folder of the currently open
+    /// note (vault root when no note is open), or a new page when no
+    /// vault is open. Opens with inline rename, as before.
     pub fn new_note(&mut self) {
         if self.vault.is_some() {
-            self.vault_new_note("");
+            let folder = match self.active_view() {
+                TabView::Note(rel) => rel
+                    .rsplit_once('/')
+                    .map(|(dir, _)| dir.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            self.vault_new_note(&folder);
         } else {
             self.create_page_and_open("Untitled");
         }
+    }
+
+    /// The status dot by the vault name: green = saved/synced,
+    /// orange = unsynced or pending changes, red = not connected /
+    /// error. Detailed text lives in Settings → Sync; the tooltip
+    /// carries the one-line reason.
+    pub fn status_dot(&self) -> (egui::Color32, String) {
+        const GREEN: egui::Color32 = egui::Color32::from_rgb(0x6F, 0xB5, 0x7A);
+        const ORANGE: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x8A, 0x3C);
+        const RED: egui::Color32 = egui::Color32::from_rgb(0xD6, 0x45, 0x3A);
+        if self.db_error.is_some() {
+            return (RED, "Database error — see Settings".to_string());
+        }
+        if self.note_conflict {
+            return (
+                RED,
+                "Note changed on disk — reload to see the other version".to_string(),
+            );
+        }
+        if self.status.starts_with("Save failed")
+            || self.status.starts_with("Could not")
+            || self.status.contains("failed")
+        {
+            return (RED, self.status.clone());
+        }
+        if !self.sync_conflicts.is_empty() {
+            return (
+                ORANGE,
+                format!(
+                    "{} sync conflict(s) to resolve — Settings → Sync",
+                    self.sync_conflicts.len()
+                ),
+            );
+        }
+        if self.dirty {
+            return (ORANGE, "Unsaved changes".to_string());
+        }
+        let has_peer = self.sync_peers.iter().any(|p| !p.revoked);
+        if has_peer
+            && self.sync_auto_state == crate::autosync::AutoState::PeerDown
+        {
+            return (
+                RED,
+                "Not connected — paired device unreachable; changes are saved here"
+                    .to_string(),
+            );
+        }
+        if self.sync_auto_pending > 0 {
+            return (
+                ORANGE,
+                format!("{} change(s) waiting to sync", self.sync_auto_pending),
+            );
+        }
+        if self.sync_auto_state == crate::autosync::AutoState::Syncing
+            || self.sync_running
+        {
+            return (ORANGE, "Syncing…".to_string());
+        }
+        (GREEN, "Saved · synced".to_string())
     }
 
     pub fn today_rel(&self) -> String {
@@ -1821,7 +1986,7 @@ impl SutraApp {
                 Ok((text, mtime)) => {
                     self.body_buf = text;
                     self.note_mtime = mtime;
-                    self.status = "All changes saved".to_string();
+                    self.status = String::new();
                 }
                 Err(e) => {
                     self.status = format!("Could not open note: {e}");
@@ -1849,7 +2014,7 @@ impl SutraApp {
                 self.note_mtime = vault.note_mtime(&rel);
                 self.note_conflict = false;
                 self.dirty = false;
-                self.status = "All changes saved".to_string();
+                self.status = String::new();
             }
             Err(e) => {
                 self.status = format!("Save failed: {e}");

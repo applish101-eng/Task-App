@@ -30,6 +30,9 @@ pub enum Icon {
     Import,
     Help,
     Switch,
+    Timer,
+    Detach,
+    Dock,
 }
 
 fn stroke(color: Color32) -> Stroke {
@@ -281,6 +284,34 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             line(p, pt(-6.2, 0.0), pt(-1.6, 4.6), color);
             line(p, pt(1.6, -4.6), pt(6.2, 0.0), color);
             line(p, pt(6.2, 0.0), pt(1.6, 4.6), color);
+        }
+        Icon::Timer => {
+            // Stopwatch: ring, crown button, single hand.
+            p.circle_stroke(pt(0.0, 1.2), 5.4 * s, stroke(color));
+            line(p, pt(-2.2, -6.4), pt(2.2, -6.4), color);
+            line(p, pt(0.0, -6.4), pt(0.0, -4.2), color);
+            line(p, pt(0.0, 1.2), pt(0.0, -2.4), color);
+            line(p, pt(0.0, 1.2), pt(2.6, 2.8), color);
+        }
+        Icon::Detach => {
+            // Pop out: box with an arrow leaving the top-right corner.
+            line(p, pt(-6.0, -2.0), pt(-6.0, 6.0), color);
+            line(p, pt(-6.0, 6.0), pt(2.0, 6.0), color);
+            line(p, pt(2.0, 6.0), pt(2.0, -2.0), color);
+            line(p, pt(-6.0, -2.0), pt(-2.0, -2.0), color);
+            line(p, pt(-1.0, 3.0), pt(5.4, -3.4), color);
+            line(p, pt(1.8, -5.6), pt(6.2, -5.6), color);
+            line(p, pt(6.2, -5.6), pt(6.2, -1.2), color);
+        }
+        Icon::Dock => {
+            // Dock back: panel outline with a filled right column.
+            let r = Rect::from_center_size(c, egui::vec2(13.0 * s, 12.0 * s));
+            p.rect_stroke(r, 2.0, stroke(color));
+            let col = Rect::from_min_max(
+                egui::pos2(r.right() - 4.4 * s, r.top()),
+                r.max,
+            );
+            p.rect_filled(col, 2.0, color);
         }
     }
 }

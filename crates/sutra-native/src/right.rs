@@ -1,43 +1,99 @@
-//! Right sidebar: the global daily companion — compact BS/AD calendar,
-//! to-do for the selected date, and the Pomodoro focus timer, each in its
-//! own collapsible section card. It renders the same task data as the
-//! centre; nothing here owns separate records. The timer keeps running
-//! while the panel is collapsed (state lives in the app, not the widget).
+//! Right side: a stack of panels (Today / Calendar / To Do / Focus
+//! Timer) toggled from the icon row on top. Pressing an icon stacks
+//! that panel on top of the others (or removes it if already shown);
+//! panel headers drag to reorder, and the detach icon floats a panel
+//! as its own window that can be placed anywhere and re-docked.
+//! Board / Tasks icons after the separator open centre tabs as before.
+//! Panels render the same task/event data as the centre; nothing here
+//! owns separate records. The timer keeps running while panels are
+//! closed or detached (state lives in the app, not the widget).
+
+use std::collections::HashSet;
 
 use eframe::egui::{self, RichText, Stroke};
 use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
-use crate::app::{SutraApp, TabView};
-use crate::calendar;
+use crate::app::{SidePanelKind, SutraApp, TabView};
+use crate::calendar::{self, today_ad};
 use crate::components;
 use crate::icons::Icon;
 use crate::pomodoro::{Mode, Pomodoro};
+use crate::theme::Palette;
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
+/// Display data precomputed once per frame so panel closures never
+/// fight borrows with `&mut self`.
+struct PanelData {
+    marked: HashSet<(i32, u32, u32)>,
+    selected_iso: String,
+    due_tasks: Vec<(String, String, bool)>,
+    anytime: Vec<(String, String, bool)>,
+    today_tasks: Vec<(String, String, bool)>,
+    today_events: Vec<String>,
+    weekday: &'static str,
+    today_weekday: &'static str,
+    timer_frac: f32,
+}
+
+#[derive(Default)]
+struct PanelIntents {
+    toggles: Vec<(String, bool)>,
+    add_quick: bool,
+    toggle_quick_add: bool,
+    date_clicked: Option<BsDate>,
+    pick_display: Option<usize>,
+    go: Option<TabView>,
+    go_today_note: bool,
+    toggle_panel: Option<SidePanelKind>,
+    close_panel: Option<SidePanelKind>,
+    detach_panel: Option<SidePanelKind>,
+    redock_panel: Option<SidePanelKind>,
+    /// (dragged, drop target) — dragged lands above target;
+    /// target None = dropped below the stack (move to end).
+    reorder: Option<(SidePanelKind, Option<SidePanelKind>)>,
+    move_detached: Option<(SidePanelKind, egui::Vec2)>,
+    detached_pos: Vec<(SidePanelKind, [f32; 2])>,
+}
+
 impl SutraApp {
-    pub fn show_right(&mut self, ctx: &egui::Context) {
-        let pal = self.pal();
-        // Precompute display data so the panel closure never fights borrows.
-        let marked = self.marked_days();
+    fn panel_data(&self) -> PanelData {
         let selected_iso = self.selected_ad_iso();
-        let due_tasks: Vec<(String, String, bool)> = self
+        let today = today_ad();
+        let today_iso = format!("{:04}-{:02}-{:02}", today.year, today.month, today.day);
+        let due_tasks = self
             .tasks
             .iter()
             .filter(|t| t.due_date.as_deref() == Some(selected_iso.as_str()))
             .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
             .collect();
-        let anytime: Vec<(String, String, bool)> = self
+        let anytime = self
             .tasks
             .iter()
             .filter(|t| t.due_date.is_none() && t.status != "done")
             .take(6)
             .map(|t| (t.id.clone(), t.title.clone(), false))
             .collect();
-        let selected_ad = bs_to_ad(self.selected_bs).ok();
+        let today_tasks = self
+            .tasks
+            .iter()
+            .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
+            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done"))
+            .collect();
+        let today_events = self
+            .events
+            .iter()
+            .filter(|e| e.start_date == today_iso)
+            .map(|e| e.title.clone())
+            .collect();
         let weekday = sutra_core::calendar::bs_weekday(self.selected_bs)
+            .map(|w| WEEKDAYS[w as usize])
+            .unwrap_or("");
+        let today_weekday = sutra_core::calendar::ad_to_bs(today)
+            .ok()
+            .and_then(|bs| sutra_core::calendar::bs_weekday(bs).ok())
             .map(|w| WEEKDAYS[w as usize])
             .unwrap_or("");
         let timer_frac = {
@@ -45,21 +101,33 @@ impl SutraApp {
             let remaining = self.pomodoro.remaining_now().as_secs_f32();
             if total > 0.0 { 1.0 - remaining / total } else { 0.0 }
         };
-        let mut sec_cal = self.sec_cal;
-        let mut sec_todo = self.sec_todo;
-        let mut sec_timer = self.sec_timer;
+        PanelData {
+            marked: self.marked_days(),
+            selected_iso,
+            due_tasks,
+            anytime,
+            today_tasks,
+            today_events,
+            weekday,
+            today_weekday,
+            timer_frac,
+        }
+    }
 
+    fn panel_open(&self, kind: SidePanelKind) -> bool {
+        self.panel_stack.contains(&kind)
+            || self.panel_detached.iter().any(|(k, _)| *k == kind)
+    }
+
+    pub fn show_right(&mut self, ctx: &egui::Context) {
+        let pal = self.pal();
+        let data = self.panel_data();
         let active = self.active_view();
-        let today_active =
-            matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
+        let stack = self.panel_stack.clone();
 
         let mut new_w: Option<f32> = None;
         let mut collapse = false;
-        let mut toggles: Vec<(String, bool)> = Vec::new();
-        let mut add_quick = false;
-        let mut date_clicked: Option<BsDate> = None;
-        let mut go: Option<TabView> = None;
-        let mut go_today = false;
+        let mut it = PanelIntents::default();
 
         egui::SidePanel::right("right_panel")
             .resizable(true)
@@ -71,31 +139,37 @@ impl SutraApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
             )
             .show(ctx, |ui| {
-                // max_rect is inside the frame margin; add it back so the
-                // persisted width is the panel's full width.
                 new_w = Some(ui.max_rect().width() + 20.0);
                 ui.add_space(6.0);
-                // Icon tab row: Today / Calendar / Tasks / Board live
-                // here now (moved from the left spine). Icons only,
-                // words in tooltips; active = view open in centre.
+                // Icon row: panel toggles, separator, centre openers.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if components::icon_button_active(ui, &pal, Icon::Clock, "Today", today_active)
+                    for kind in SidePanelKind::ALL {
+                        let tip = if self.panel_open(kind) {
+                            format!("Hide {} panel", kind.label())
+                        } else {
+                            format!("Show {} panel", kind.label())
+                        };
+                        if components::icon_button_active(
+                            ui,
+                            &pal,
+                            kind.icon(),
+                            &tip,
+                            self.panel_open(kind),
+                        )
                         .clicked()
-                    {
-                        go_today = true;
+                        {
+                            it.toggle_panel = Some(kind);
+                        }
                     }
-                    if components::icon_button_active(
-                        ui,
-                        &pal,
-                        Icon::Calendar,
-                        "Calendar",
-                        active == TabView::Calendar,
-                    )
-                    .clicked()
-                    {
-                        go = Some(TabView::Calendar);
-                    }
+                    // Separator between panel toggles and centre views.
+                    let (sep, _) =
+                        ui.allocate_exact_size(egui::vec2(9.0, 28.0), egui::Sense::hover());
+                    ui.painter().vline(
+                        sep.center().x,
+                        sep.top() + 5.0..=sep.bottom() - 5.0,
+                        Stroke::new(1.0, pal.border),
+                    );
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -105,7 +179,7 @@ impl SutraApp {
                     )
                     .clicked()
                     {
-                        go = Some(TabView::Tasks);
+                        it.go = Some(TabView::Tasks);
                     }
                     if components::icon_button_active(
                         ui,
@@ -116,230 +190,89 @@ impl SutraApp {
                     )
                     .clicked()
                     {
-                        go = Some(TabView::Board);
+                        it.go = Some(TabView::Board);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse panel (Ctrl+Shift+B)").clicked() {
+                        if components::icon_button(
+                            ui,
+                            &pal,
+                            Icon::PanelLeft,
+                            "Collapse panel (Ctrl+Shift+B)",
+                        )
+                        .clicked()
+                        {
                             collapse = true;
                         }
                     });
                 });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} · {}", format_bs_en(self.selected_bs), weekday))
-                        .size(14.0)
-                        .color(pal.text),
-                );
-                if let Some(ad) = selected_ad {
-                    ui.label(
-                        RichText::new(format!("AD {}-{:02}-{:02}", ad.year, ad.month, ad.day))
-                            .size(12.0)
-                            .color(pal.secondary),
-                    );
-                }
                 ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let mut pick_display: Option<usize> = None;
-                    components::section_extra(
-                        ui,
-                        &pal,
-                        "Calendar",
-                        &mut sec_cal,
-                        126.0,
-                        |ui| {
-                            pick_display = components::segmented_small(
-                                ui,
-                                &pal,
-                                &["BS", "AD", "Full"],
-                                self.cal_display as usize,
-                                126.0,
-                            );
-                        },
-                        |ui| {
-                            if let Some(d) = calendar::compact(
-                                ui,
-                                &mut self.right_cal,
-                                self.selected_bs,
-                                &marked,
-                                self.cal_display,
-                            ) {
-                                date_clicked = Some(d);
-                            }
-                        },
-                    );
-                    if let Some(i) = pick_display {
-                        self.cal_display = i as u8;
-                        self.layout_dirty = true;
-                    }
-
-                    let mut toggle_quick_add = false;
-                    components::section_extra(
-                        ui,
-                        &pal,
-                        "To Do",
-                        &mut sec_todo,
-                        28.0,
-                        |ui| {
-                            if components::icon_button(
-                                ui,
-                                &pal,
-                                Icon::Plus,
-                                "Add a task for this date",
-                            )
-                            .clicked()
-                            {
-                                toggle_quick_add = true;
-                            }
-                        },
-                        |ui| {
+                    if stack.is_empty() {
                         ui.label(
-                            RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
-                                .size(12.0)
-                                .color(pal.secondary),
+                            RichText::new(
+                                "No panels stacked. Use the icons above to add one.",
+                            )
+                            .size(12.5)
+                            .color(pal.muted),
                         );
-                        ui.add_space(2.0);
-                        for (id, title, done) in &due_tasks {
-                            if let Some(new_done) =
-                                components::task_row(ui, &pal, title, *done, None)
-                            {
-                                toggles.push((id.clone(), new_done));
-                            }
-                        }
-                        if due_tasks.is_empty() {
-                            ui.label(
-                                RichText::new("Nothing due on this date.")
-                                    .size(12.5)
-                                    .color(pal.muted),
+                    }
+                    for kind in &stack {
+                        let (zone, hover) = ui.dnd_drop_zone::<SidePanelKind, _>(
+                            egui::Frame::none(),
+                            |ui| {
+                                self.panel_card(ui, &pal, *kind, &data, &mut it, false);
+                            },
+                        );
+                        if hover.is_some() {
+                            ui.painter().rect_stroke(
+                                zone.response.rect,
+                                crate::theme::R_MD,
+                                Stroke::new(1.5, pal.accent),
                             );
                         }
-                        // Inline quick-add, revealed by the header +.
-                        // Enter adds, Esc cancels; no permanent input row.
-                        if self.quick_add_open {
-                            ui.add_space(4.0);
-                            let resp = ui.add_sized(
-                                [ui.available_width(), 30.0],
-                                egui::TextEdit::singleline(&mut self.quick_task)
-                                    .hint_text("Task for this date — Enter to add"),
-                            );
-                            if self.quick_add_focus {
-                                resp.request_focus();
-                                self.quick_add_focus = false;
-                            }
-                            if resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                add_quick = true;
-                            }
-                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                self.quick_add_open = false;
-                                self.quick_task.clear();
+                        if let Some(payload) =
+                            zone.response.dnd_release_payload::<SidePanelKind>()
+                        {
+                            if *payload != *kind {
+                                it.reorder = Some((*payload, Some(*kind)));
                             }
                         }
-                        if !anytime.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Anytime").size(crate::theme::T_LABEL).strong().color(pal.muted),
+                        ui.add_space(10.0);
+                    }
+                    // Drop below the stack = move to the end. Only
+                    // present while a panel drag is in flight.
+                    if stack.len() > 1
+                        && egui::DragAndDrop::has_payload_of_type::<SidePanelKind>(
+                            ui.ctx(),
+                        )
+                    {
+                        let (zone, hover) = ui.dnd_drop_zone::<SidePanelKind, _>(
+                            egui::Frame::none(),
+                            |ui| {
+                                ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 24.0),
+                                    egui::Sense::hover(),
+                                );
+                            },
+                        );
+                        if hover.is_some() {
+                            ui.painter().rect_stroke(
+                                zone.response.rect,
+                                crate::theme::R_MD,
+                                Stroke::new(1.5, pal.accent),
                             );
-                            for (id, title, done) in &anytime {
-                                if let Some(new_done) =
-                                    components::task_row(ui, &pal, title, *done, None)
-                                {
-                                    toggles.push((id.clone(), new_done));
-                                }
-                            }
                         }
-                        },
-                    );
-                    if toggle_quick_add {
-                        self.quick_add_open = !self.quick_add_open;
-                        if self.quick_add_open {
-                            self.quick_add_focus = true;
-                            sec_todo = true;
+                        if let Some(payload) =
+                            zone.response.dnd_release_payload::<SidePanelKind>()
+                        {
+                            it.reorder = Some((*payload, None));
                         }
                     }
-
-                    components::section(ui, &pal, "Focus Timer", &mut sec_timer, |ui| {
-                        let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
-                        let current = modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
-                        if let Some(idx) = components::segmented(ui, &pal, &["Focus", "Short", "Long"], current) {
-                            self.pomodoro.set_mode(modes[idx]);
-                        }
-                        ui.add_space(8.0);
-                        ui.vertical_centered(|ui| {
-                            // Clean Inter at 28 — no mono/serif novelty.
-                            ui.label(
-                                RichText::new(self.pomodoro.display())
-                                    .size(28.0)
-                                    .color(pal.text),
-                            );
-                            ui.label(
-                                RichText::new(self.pomodoro.label())
-                                    .size(12.0)
-                                    .color(pal.secondary),
-                            );
-                        });
-                        ui.add_space(6.0);
-                        components::progress_bar(ui, &pal, timer_frac);
-                        ui.add_space(10.0);
-                        let w = ui.available_width();
-                        if self.pomodoro.running {
-                            if ui
-                                .add_sized(
-                                    [w, 32.0],
-                                    egui::Button::new(
-                                        RichText::new("Pause").color(pal.on_primary),
-                                    )
-                                    .fill(pal.primary)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(crate::theme::R_SM),
-                                )
-                                .clicked()
-                            {
-                                self.pomodoro.pause();
-                            }
-                        } else if ui
-                            .add_sized(
-                                [w, 32.0],
-                                egui::Button::new(
-                                    RichText::new("Start focus").color(pal.on_primary),
-                                )
-                                .fill(pal.primary)
-                                .stroke(Stroke::NONE)
-                                .rounding(crate::theme::R_SM),
-                            )
-                            .clicked()
-                        {
-                            self.pomodoro.start();
-                        }
-                        ui.add_space(4.0);
-                        ui.vertical_centered(|ui| {
-                            if components::secondary_button(ui, &pal, "Reset").clicked() {
-                                self.pomodoro.reset();
-                            }
-                        });
-                        if let Some(note) = &self.pomodoro.note {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(note).size(12.0).color(pal.secondary));
-                        }
-                        if self.pomodoro.focus_count > 0 {
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} focus session(s) completed",
-                                    self.pomodoro.focus_count
-                                ))
-                                .size(11.5)
-                                .color(pal.muted),
-                            );
-                        }
-                    });
                 });
             });
 
-        self.sec_cal = sec_cal;
-        self.sec_todo = sec_todo;
-        self.sec_timer = sec_timer;
+        self.show_detached_panels(ctx, &pal, &data, &mut it);
 
         if let Some(w) = new_w {
             if (w - self.right_width).abs() > 2.0 {
@@ -351,47 +284,535 @@ impl SutraApp {
             self.right_open = false;
             self.layout_dirty = true;
         }
-        if go_today {
+        self.apply_panel_intents(it, &data.selected_iso);
+    }
+
+    /// Floating detached panels. Rendered whether the right side is
+    /// open or collapsed to its rail.
+    fn show_detached_panels(
+        &mut self,
+        ctx: &egui::Context,
+        pal: &Palette,
+        data: &PanelData,
+        it: &mut PanelIntents,
+    ) {
+        let detached = self.panel_detached.clone();
+        for (kind, pos) in detached {
+            let resp = egui::Window::new(kind.label())
+                .id(egui::Id::new(("detached_panel", kind.id())))
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .fixed_pos(egui::pos2(pos[0], pos[1]))
+                .default_width(272.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(pal.elevated)
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .rounding(crate::theme::R_MD)
+                        .shadow(egui::epaint::Shadow {
+                            offset: egui::vec2(0.0, 6.0),
+                            blur: 18.0,
+                            spread: 0.0,
+                            color: egui::Color32::from_black_alpha(90),
+                        })
+                        .inner_margin(egui::Margin::same(10.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(ui.available_width().max(232.0));
+                    self.panel_card(ui, pal, kind, data, it, true);
+                });
+            if let Some(inner) = resp {
+                let min = inner.response.rect.min;
+                if (min.x - pos[0]).abs() > 1.0 || (min.y - pos[1]).abs() > 1.0 {
+                    it.detached_pos.push((kind, [min.x, min.y]));
+                }
+            }
+        }
+    }
+
+    /// One panel card: header (drag handle, label, extra controls,
+    /// detach/dock, close) + body. In the stack the header's
+    /// icon+label is the drag source for reordering; detached, it
+    /// drags the floating window.
+    fn panel_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        kind: SidePanelKind,
+        data: &PanelData,
+        it: &mut PanelIntents,
+        detached: bool,
+    ) {
+        let frame = if detached {
+            // The floating window already paints the card frame.
+            egui::Frame::none()
+        } else {
+            egui::Frame::none()
+                .fill(pal.elevated)
+                .stroke(Stroke::new(1.0, pal.border))
+                .rounding(crate::theme::R_MD)
+                .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+        };
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if detached {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(118.0, 28.0),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let icon_rect = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(2.0, 6.0),
+                        egui::vec2(16.0, 16.0),
+                    );
+                    crate::icons::paint(ui.painter(), kind.icon(), icon_rect, pal.secondary);
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 24.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        kind.label(),
+                        egui::FontId::proportional(13.0),
+                        pal.text,
+                    );
+                    if resp.dragged() {
+                        it.move_detached = Some((kind, resp.drag_delta()));
+                    }
+                    resp.on_hover_text("Drag to move panel");
+                } else {
+                    ui.dnd_drag_source(
+                        egui::Id::new(("panel_drag", kind.id())),
+                        kind,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(16.0, 28.0),
+                                    egui::Sense::hover(),
+                                );
+                                let icon_rect = egui::Rect::from_center_size(
+                                    rect.center(),
+                                    egui::vec2(16.0, 16.0),
+                                );
+                                crate::icons::paint(
+                                    ui.painter(),
+                                    kind.icon(),
+                                    icon_rect,
+                                    pal.secondary,
+                                );
+                                ui.label(
+                                    RichText::new(kind.label())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.text),
+                                );
+                            });
+                        },
+                    )
+                    .response
+                    .on_hover_text("Drag to reorder panels");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if components::icon_button(ui, pal, Icon::X, "Close panel").clicked() {
+                        it.close_panel = Some(kind);
+                    }
+                    if detached {
+                        if components::icon_button(ui, pal, Icon::Dock, "Dock panel back")
+                            .clicked()
+                        {
+                            it.redock_panel = Some(kind);
+                        }
+                    } else if components::icon_button(
+                        ui,
+                        pal,
+                        Icon::Detach,
+                        "Detach panel",
+                    )
+                    .clicked()
+                    {
+                        it.detach_panel = Some(kind);
+                    }
+                    // Per-panel header extras, left of detach/close.
+                    match kind {
+                        SidePanelKind::Todo => {
+                            if components::icon_button(
+                                ui,
+                                pal,
+                                Icon::Plus,
+                                "Add a task for this date",
+                            )
+                            .clicked()
+                            {
+                                it.toggle_quick_add = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            self.panel_body(ui, pal, kind, data, it);
+        });
+    }
+
+    fn panel_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        kind: SidePanelKind,
+        data: &PanelData,
+        it: &mut PanelIntents,
+    ) {
+        match kind {
+            SidePanelKind::Today => {
+                let today = today_ad();
+                let today_bs = sutra_core::calendar::ad_to_bs(today).ok();
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        today_bs.map(format_bs_en).unwrap_or_default(),
+                        data.today_weekday
+                    ))
+                    .size(14.0)
+                    .color(pal.text),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "AD {:04}-{:02}-{:02}",
+                        today.year, today.month, today.day
+                    ))
+                    .size(12.0)
+                    .color(pal.secondary),
+                );
+                ui.add_space(8.0);
+                for title in &data.today_events {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("•").color(pal.accent));
+                        ui.label(RichText::new(title).size(13.0).color(pal.text));
+                    });
+                }
+                for (id, title, done) in &data.today_tasks {
+                    if let Some(new_done) = components::task_row(ui, pal, title, *done, None)
+                    {
+                        it.toggles.push((id.clone(), new_done));
+                    }
+                }
+                if data.today_events.is_empty() && data.today_tasks.is_empty() {
+                    ui.label(
+                        RichText::new("Nothing scheduled for today.")
+                            .size(12.5)
+                            .color(pal.muted),
+                    );
+                }
+                ui.add_space(8.0);
+                if components::secondary_button(ui, pal, "Open today's note").clicked() {
+                    it.go_today_note = true;
+                }
+            }
+            SidePanelKind::Calendar => {
+                // BS/AD/Full lives in the body: the header has no room
+                // for it beside detach/close at panel width.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(i) = components::segmented_small(
+                            ui,
+                            pal,
+                            &["BS", "AD", "Full"],
+                            self.cal_display as usize,
+                            126.0,
+                        ) {
+                            it.pick_display = Some(i);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if let Some(d) = calendar::compact(
+                    ui,
+                    &mut self.right_cal,
+                    self.selected_bs,
+                    &data.marked,
+                    self.cal_display,
+                ) {
+                    it.date_clicked = Some(d);
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        format_bs_en(self.selected_bs),
+                        data.weekday
+                    ))
+                    .size(12.0)
+                    .color(pal.secondary),
+                );
+                if let Some(ad) = bs_to_ad(self.selected_bs).ok() {
+                    ui.label(
+                        RichText::new(format!(
+                            "AD {:04}-{:02}-{:02}",
+                            ad.year, ad.month, ad.day
+                        ))
+                        .size(11.5)
+                        .color(pal.muted),
+                    );
+                }
+            }
+            SidePanelKind::Todo => {
+                ui.label(
+                    RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
+                        .size(12.0)
+                        .color(pal.secondary),
+                );
+                ui.add_space(2.0);
+                for (id, title, done) in &data.due_tasks {
+                    if let Some(new_done) = components::task_row(ui, pal, title, *done, None)
+                    {
+                        it.toggles.push((id.clone(), new_done));
+                    }
+                }
+                if data.due_tasks.is_empty() {
+                    ui.label(
+                        RichText::new("Nothing due on this date.")
+                            .size(12.5)
+                            .color(pal.muted),
+                    );
+                }
+                // Inline quick-add, revealed by the header +.
+                // Enter adds, Esc cancels; no permanent input row.
+                if self.quick_add_open {
+                    ui.add_space(4.0);
+                    let resp = ui.add_sized(
+                        [ui.available_width(), 30.0],
+                        egui::TextEdit::singleline(&mut self.quick_task)
+                            .hint_text("Task for this date — Enter to add"),
+                    );
+                    if self.quick_add_focus {
+                        resp.request_focus();
+                        self.quick_add_focus = false;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        it.add_quick = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.quick_add_open = false;
+                        self.quick_task.clear();
+                    }
+                }
+                if !data.anytime.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Anytime")
+                            .size(crate::theme::T_LABEL)
+                            .strong()
+                            .color(pal.muted),
+                    );
+                    for (id, title, done) in &data.anytime {
+                        if let Some(new_done) =
+                            components::task_row(ui, pal, title, *done, None)
+                        {
+                            it.toggles.push((id.clone(), new_done));
+                        }
+                    }
+                }
+            }
+            SidePanelKind::Timer => {
+                let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
+                let current =
+                    modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
+                if let Some(idx) =
+                    components::segmented(ui, pal, &["Focus", "Short", "Long"], current)
+                {
+                    self.pomodoro.set_mode(modes[idx]);
+                }
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    // Clean Inter at 28 — no mono/serif novelty.
+                    ui.label(
+                        RichText::new(self.pomodoro.display())
+                            .size(28.0)
+                            .color(pal.text),
+                    );
+                    ui.label(
+                        RichText::new(self.pomodoro.label())
+                            .size(12.0)
+                            .color(pal.secondary),
+                    );
+                });
+                ui.add_space(6.0);
+                components::progress_bar(ui, pal, data.timer_frac);
+                ui.add_space(10.0);
+                let w = ui.available_width();
+                if self.pomodoro.running {
+                    if ui
+                        .add_sized(
+                            [w, 32.0],
+                            egui::Button::new(RichText::new("Pause").color(pal.on_primary))
+                                .fill(pal.primary)
+                                .stroke(Stroke::NONE)
+                                .rounding(crate::theme::R_SM),
+                        )
+                        .clicked()
+                    {
+                        self.pomodoro.pause();
+                    }
+                } else if ui
+                    .add_sized(
+                        [w, 32.0],
+                        egui::Button::new(
+                            RichText::new("Start focus").color(pal.on_primary),
+                        )
+                        .fill(pal.primary)
+                        .stroke(Stroke::NONE)
+                        .rounding(crate::theme::R_SM),
+                    )
+                    .clicked()
+                {
+                    self.pomodoro.start();
+                }
+                ui.add_space(4.0);
+                ui.vertical_centered(|ui| {
+                    if components::secondary_button(ui, pal, "Reset").clicked() {
+                        self.pomodoro.reset();
+                    }
+                });
+                if let Some(note) = &self.pomodoro.note {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(note).size(12.0).color(pal.secondary));
+                }
+                if self.pomodoro.focus_count > 0 {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} focus session(s) completed",
+                            self.pomodoro.focus_count
+                        ))
+                        .size(11.5)
+                        .color(pal.muted),
+                    );
+                }
+            }
+        }
+    }
+
+    fn apply_panel_intents(&mut self, it: PanelIntents, selected_iso: &str) {
+        if let Some(kind) = it.toggle_panel {
+            if self.panel_open(kind) {
+                self.panel_stack.retain(|k| *k != kind);
+                self.panel_detached.retain(|(k, _)| *k != kind);
+            } else {
+                // New panels stack on top of the others.
+                self.panel_stack.insert(0, kind);
+                self.right_open = true;
+            }
+            self.layout_dirty = true;
+        }
+        if let Some(kind) = it.close_panel {
+            self.panel_stack.retain(|k| *k != kind);
+            self.panel_detached.retain(|(k, _)| *k != kind);
+            self.layout_dirty = true;
+        }
+        if let Some(kind) = it.detach_panel {
+            self.panel_stack.retain(|k| *k != kind);
+            if !self.panel_detached.iter().any(|(k, _)| *k == kind) {
+                // Float over the centre, cascading by detached count.
+                let n = self.panel_detached.len() as f32;
+                self.panel_detached
+                    .push((kind, [760.0 - n * 28.0, 110.0 + n * 28.0]));
+            }
+            self.layout_dirty = true;
+        }
+        if let Some(kind) = it.redock_panel {
+            self.panel_detached.retain(|(k, _)| *k != kind);
+            if !self.panel_stack.contains(&kind) {
+                self.panel_stack.insert(0, kind);
+            }
+            self.right_open = true;
+            self.layout_dirty = true;
+        }
+        if let Some((dragged, target)) = it.reorder {
+            self.panel_stack.retain(|k| *k != dragged);
+            match target {
+                Some(t) => {
+                    let idx = self
+                        .panel_stack
+                        .iter()
+                        .position(|k| *k == t)
+                        .unwrap_or(self.panel_stack.len());
+                    self.panel_stack.insert(idx, dragged);
+                }
+                None => self.panel_stack.push(dragged),
+            }
+            self.layout_dirty = true;
+        }
+        if let Some((kind, delta)) = it.move_detached {
+            if let Some((_, pos)) =
+                self.panel_detached.iter_mut().find(|(k, _)| *k == kind)
+            {
+                pos[0] += delta.x;
+                pos[1] += delta.y;
+            }
+            self.layout_dirty = true;
+        }
+        for (kind, pos) in it.detached_pos {
+            if let Some((_, stored)) =
+                self.panel_detached.iter_mut().find(|(k, _)| *k == kind)
+            {
+                // Only adopt egui's position when it differs from a
+                // header drag we already applied this frame.
+                if it.move_detached.map(|(k, _)| k) != Some(kind) {
+                    *stored = pos;
+                    self.layout_dirty = true;
+                }
+            }
+        }
+        if let Some(i) = it.pick_display {
+            self.cal_display = i as u8;
+            self.layout_dirty = true;
+        }
+        if it.toggle_quick_add {
+            self.quick_add_open = !self.quick_add_open;
+            if self.quick_add_open {
+                self.quick_add_focus = true;
+            }
+        }
+        if it.go_today_note {
             self.open_today();
         }
-        if let Some(view) = go {
+        if let Some(view) = it.go {
             self.open_view(view);
         }
-        if let Some(d) = date_clicked {
+        if let Some(d) = it.date_clicked {
             self.selected_bs = d;
             self.right_cal.year = d.year;
             self.right_cal.month = d.month;
         }
-        for (id, done) in toggles {
+        for (id, done) in it.toggles {
             self.toggle_task(&id, done);
         }
-        if add_quick {
+        if it.add_quick {
             self.quick_add_open = false;
-        }
-        if add_quick && !self.quick_task.trim().is_empty() {
-            let title = self.quick_task.trim().to_string();
-            let created = match &self.db {
-                Some(db) => db.create_task(&self.workspace_id, &title).ok(),
-                None => None,
-            };
-            if let Some(task_id) = created {
-                if let Some(db) = &self.db {
-                    let _ = db.set_task_due_date(&task_id, Some(&selected_iso));
+            if !self.quick_task.trim().is_empty() {
+                let title = self.quick_task.trim().to_string();
+                let created = match &self.db {
+                    Some(db) => db.create_task(&self.workspace_id, &title).ok(),
+                    None => None,
+                };
+                if let Some(task_id) = created {
+                    if let Some(db) = &self.db {
+                        let _ = db.set_task_due_date(&task_id, Some(selected_iso));
+                    }
+                    self.quick_task.clear();
+                    self.reload_tasks();
                 }
-                self.quick_task.clear();
-                self.reload_tasks();
             }
         }
     }
 
     pub fn show_right_rail(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
+        let data = self.panel_data();
         let active = self.active_view();
-        let today_active =
-            matches!(&active, TabView::Note(rel) if *rel == self.today_rel());
         let mut open = false;
-        let mut go: Option<TabView> = None;
-        let mut go_today = false;
+        let mut it = PanelIntents::default();
         egui::SidePanel::right("right_rail")
             .exact_width(44.0)
             .resizable(false)
@@ -399,27 +820,37 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
-                    if components::icon_button(ui, &pal, Icon::PanelLeft, "Open Today panel (Ctrl+Shift+B)").clicked() {
-                        open = true;
-                    }
-                    ui.separator();
-                    // Same four view icons as the open panel, vertical.
-                    if components::icon_button_active(ui, &pal, Icon::Clock, "Today", today_active)
-                        .clicked()
-                    {
-                        go_today = true;
-                    }
-                    if components::icon_button_active(
+                    if components::icon_button(
                         ui,
                         &pal,
-                        Icon::Calendar,
-                        "Calendar",
-                        active == TabView::Calendar,
+                        Icon::PanelLeft,
+                        "Open right panel (Ctrl+Shift+B)",
                     )
                     .clicked()
                     {
-                        go = Some(TabView::Calendar);
+                        open = true;
                     }
+                    ui.separator();
+                    // Panel toggles, vertical; adding one opens the side.
+                    for kind in SidePanelKind::ALL {
+                        let tip = if self.panel_open(kind) {
+                            format!("Hide {} panel", kind.label())
+                        } else {
+                            format!("Show {} panel", kind.label())
+                        };
+                        if components::icon_button_active(
+                            ui,
+                            &pal,
+                            kind.icon(),
+                            &tip,
+                            self.panel_open(kind),
+                        )
+                        .clicked()
+                        {
+                            it.toggle_panel = Some(kind);
+                        }
+                    }
+                    ui.separator();
                     if components::icon_button_active(
                         ui,
                         &pal,
@@ -429,7 +860,7 @@ impl SutraApp {
                     )
                     .clicked()
                     {
-                        go = Some(TabView::Tasks);
+                        it.go = Some(TabView::Tasks);
                     }
                     if components::icon_button_active(
                         ui,
@@ -440,7 +871,7 @@ impl SutraApp {
                     )
                     .clicked()
                     {
-                        go = Some(TabView::Board);
+                        it.go = Some(TabView::Board);
                     }
                     ui.separator();
                     ui.label(
@@ -450,19 +881,18 @@ impl SutraApp {
                     );
                     ui.separator();
                     ui.label(
-                        RichText::new(self.pomodoro.display()).size(11.0).color(pal.secondary),
+                        RichText::new(self.pomodoro.display())
+                            .size(11.0)
+                            .color(pal.secondary),
                     );
                 });
             });
+        // Detached panels float regardless of the rail.
+        self.show_detached_panels(ctx, &pal, &data, &mut it);
         if open {
             self.right_open = true;
             self.layout_dirty = true;
         }
-        if go_today {
-            self.open_today();
-        }
-        if let Some(view) = go {
-            self.open_view(view);
-        }
+        self.apply_panel_intents(it, &data.selected_iso);
     }
 }

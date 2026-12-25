@@ -481,15 +481,28 @@ pub fn compact(
                 let is_selected = bs == Some(selected);
                 let is_today = bs.is_some() && bs == today_bs;
                 let (rect, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
-                if is_selected {
-                    ui.painter().rect_filled(rect, 6.0, pal.accent);
+                // Today / selected highlight: a perfect square with
+                // border radius, centred in the cell (cells are wider
+                // than tall in BS/AD mode, taller in Full mode).
+                let side = rect.width().min(rect.height());
+                let square = egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::vec2(side, side),
+                );
+                if is_today {
+                    ui.painter().rect_filled(square, 6.0, pal.accent);
+                } else if is_selected {
+                    ui.painter().rect_filled(square, 6.0, pal.accent_bg);
+                    ui.painter().rect_stroke(
+                        square,
+                        6.0,
+                        egui::Stroke::new(1.0, pal.accent),
+                    );
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, pal.hover);
+                    ui.painter().rect_filled(square, 6.0, pal.hover);
                 }
-                let color = if is_selected {
+                let color = if is_today {
                     crate::theme::CREAM
-                } else if is_today {
-                    pal.accent
                 } else {
                     pal.text
                 };
@@ -508,7 +521,7 @@ pub fn compact(
                             egui::Align2::CENTER_CENTER,
                             format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
                             egui::FontId::proportional(9.5),
-                            if is_selected { crate::theme::CREAM } else { pal.muted },
+                            if is_today { crate::theme::CREAM } else { pal.muted },
                         );
                     }
                 } else {
@@ -525,7 +538,7 @@ pub fn compact(
                         ui.painter().circle_filled(
                             egui::pos2(rect.center().x, rect.bottom() - 3.5),
                             1.8,
-                            if is_selected { crate::theme::CREAM } else { pal.accent },
+                            if is_today { crate::theme::CREAM } else { pal.accent },
                         );
                     }
                     if resp.clicked() {
