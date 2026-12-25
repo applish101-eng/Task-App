@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use eframe::egui::{self, RichText, Stroke};
 use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
-use crate::app::{SidePanelKind, SutraApp, TabView};
+use crate::app::{SidePanelKind, SutraApp, TabView, CENTRE_MIN, RAIL_W};
+use crate::tokens;
 use crate::calendar::{self, today_ad};
 use crate::components;
 use crate::icons::Icon;
@@ -119,6 +120,23 @@ impl SutraApp {
     }
 
     pub fn show_right(&mut self, ctx: &egui::Context) {
+        // Centre minimum (skill §3): below 480px of centre, the
+        // right panel collapses to its rail first. right_open is
+        // untouched, so widening (or split view's manual-reopen
+        // pattern) restores the panel exactly as it was.
+        let width = ctx.screen_rect().width();
+        let left_w = if self.left_open
+            && width >= 620.0
+            && width - self.left_width - RAIL_W >= CENTRE_MIN
+        {
+            self.left_width
+        } else {
+            RAIL_W
+        };
+        if width - left_w - self.right_width < CENTRE_MIN {
+            self.show_right_rail(ctx);
+            return;
+        }
         let pal = self.pal();
         let data = self.panel_data();
         let active = self.active_view();
@@ -172,8 +190,8 @@ impl SutraApp {
                     if components::icon_button_active(
                         ui,
                         &pal,
-                        Icon::Tasks,
-                        "Tasks",
+                        Icon::ListChecks,
+                        "Tasks — open as tab",
                         active == TabView::Tasks,
                     )
                     .clicked()
@@ -184,7 +202,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::Board,
-                        "Board",
+                        "Board — open as tab",
                         active == TabView::Board,
                     )
                     .clicked()
@@ -206,7 +224,9 @@ impl SutraApp {
                 });
                 ui.add_space(8.0);
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     if stack.is_empty() {
                         ui.label(
                             RichText::new(
@@ -255,6 +275,9 @@ impl SutraApp {
                         // alone separates them in the stack.
                         ui.add_space(20.0);
                     }
+                    // Bottom padding so the last panel never sits
+                    // flush against the window edge (skill §3).
+                    ui.add_space(tokens::S6);
                     // Drop below the stack = move to the end. Only
                     // present while a panel drag is in flight.
                     if stack.len() > 1
@@ -345,9 +368,35 @@ impl SutraApp {
                     self.panel_card(ui, pal, kind, data, it, true);
                 });
             if let Some(inner) = resp {
-                let min = inner.response.rect.min;
-                if (min.x - pos[0]).abs() > 1.0 || (min.y - pos[1]).abs() > 1.0 {
-                    it.detached_pos.push((kind, [min.x, min.y]));
+                // Clamp inside the window (skill §9): the stored
+                // position is corrected, so a header drag can never
+                // strand a panel off-screen.
+                let rect = inner.response.rect;
+                let screen = ctx.screen_rect();
+                let target = match it.move_detached {
+                    Some((k, delta)) if k == kind => {
+                        egui::pos2(pos[0] + delta.x, pos[1] + delta.y)
+                    }
+                    _ => rect.min,
+                };
+                let clamped = egui::pos2(
+                    target.x.clamp(
+                        screen.left() + tokens::S2,
+                        (screen.right() - rect.width() - tokens::S2)
+                            .max(screen.left() + tokens::S2),
+                    ),
+                    target.y.clamp(
+                        screen.top() + tokens::S2,
+                        (screen.bottom() - rect.height() - tokens::S2)
+                            .max(screen.top() + tokens::S2),
+                    ),
+                );
+                if (clamped.x - pos[0]).abs() > 1.0 || (clamped.y - pos[1]).abs() > 1.0 {
+                    it.detached_pos.push((kind, [clamped.x, clamped.y]));
+                    if it.move_detached.map(|(k, _)| k) == Some(kind) {
+                        // Position already includes the drag delta.
+                        it.move_detached = None;
+                    }
                 }
             }
         }
@@ -383,67 +432,104 @@ impl SutraApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if detached {
+                    // Visible grip = the drag handle (skill §9).
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(118.0, 28.0),
+                        egui::vec2(140.0, tokens::CONTROL_COMPACT_H),
                         egui::Sense::click_and_drag(),
                     );
+                    let grip_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + tokens::ICON_SM / 2.0, rect.center().y),
+                        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                    );
+                    crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
+                    let icon_x = rect.left() + tokens::ICON_SM + tokens::S1;
                     let icon_rect = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(0.0, 6.0),
-                        egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
+                        egui::pos2(icon_x, rect.center().y - tokens::ICON_MD / 2.0),
+                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
                     );
                     crate::icons::paint(ui.painter(), kind.icon(), icon_rect, pal.secondary);
                     ui.painter().text(
-                        egui::pos2(rect.left() + 24.0, rect.center().y),
+                        egui::pos2(icon_x + tokens::ICON_MD + tokens::S2, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         kind.label(),
-                        egui::FontId::proportional(13.0),
+                        tokens::TYPE_UI.font_id(),
                         pal.text,
                     );
                     if resp.dragged() {
                         it.move_detached = Some((kind, resp.drag_delta()));
                     }
-                    resp.on_hover_text("Drag to move panel");
+                    if kind == SidePanelKind::Calendar && resp.double_clicked() {
+                        it.go = Some(TabView::Calendar);
+                    }
+                    resp.on_hover_text(if kind == SidePanelKind::Calendar {
+                        "Drag to move panel · double-click opens Calendar"
+                    } else {
+                        "Drag to move panel"
+                    });
                 } else {
-                    ui.dnd_drag_source(
-                        egui::Id::new(("panel_drag", kind.id())),
-                        kind,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(16.0, 28.0),
-                                    egui::Sense::hover(),
-                                );
-                                let icon_rect = egui::Rect::from_center_size(
-                                    rect.center(),
-                                    egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
-                                );
-                                crate::icons::paint(
-                                    ui.painter(),
-                                    kind.icon(),
-                                    icon_rect,
-                                    pal.secondary,
-                                );
-                                ui.label(
-                                    RichText::new(kind.label())
-                                        .size(13.0)
-                                        .strong()
-                                        .color(pal.text),
-                                );
-                            });
-                        },
-                    )
-                    .response
-                    .on_hover_text("Drag to reorder panels");
+                    let header_resp = ui
+                        .dnd_drag_source(
+                            egui::Id::new(("panel_drag", kind.id())),
+                            kind,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(
+                                            tokens::ICON_MD,
+                                            tokens::CONTROL_COMPACT_H,
+                                        ),
+                                        egui::Sense::hover(),
+                                    );
+                                    let icon_rect = egui::Rect::from_center_size(
+                                        rect.center(),
+                                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                                    );
+                                    crate::icons::paint(
+                                        ui.painter(),
+                                        kind.icon(),
+                                        icon_rect,
+                                        pal.secondary,
+                                    );
+                                    ui.label(
+                                        RichText::new(kind.label())
+                                            .size(tokens::TYPE_UI.size)
+                                            .strong()
+                                            .color(pal.text),
+                                    );
+                                });
+                            },
+                        )
+                        .response;
+                    if kind == SidePanelKind::Calendar && header_resp.double_clicked() {
+                        it.go = Some(TabView::Calendar);
+                    }
+                    header_resp.on_hover_text(if kind == SidePanelKind::Calendar {
+                        "Drag to reorder panels · double-click opens Calendar"
+                    } else {
+                        "Drag to reorder panels"
+                    });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if components::icon_button(ui, pal, Icon::X, "Close panel").clicked() {
+                    ui.spacing_mut().item_spacing.x = tokens::S1;
+                    if components::icon_button(
+                        ui,
+                        pal,
+                        Icon::X,
+                        &format!("Close {} panel", kind.label()),
+                    )
+                    .clicked()
+                    {
                         it.close_panel = Some(kind);
                     }
                     if detached {
-                        if components::icon_button(ui, pal, Icon::Dock, "Dock panel back")
-                            .clicked()
+                        if components::icon_button(
+                            ui,
+                            pal,
+                            Icon::Dock,
+                            &format!("Dock {} panel back", kind.label()),
+                        )
+                        .clicked()
                         {
                             it.redock_panel = Some(kind);
                         }
@@ -451,7 +537,7 @@ impl SutraApp {
                         ui,
                         pal,
                         Icon::Detach,
-                        "Detach panel",
+                        &format!("Detach {} panel", kind.label()),
                     )
                     .clicked()
                     {
@@ -626,6 +712,12 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Timer => {
+                // Compact (P0): mode segment, then time + Start/
+                // Pause + Reset on ONE row, progress under. No
+                // repeated mode label under the time — the segment
+                // already says it. Primary action stays visible in
+                // the default 3-panel stack at 768px height, and
+                // the stack scrolls for anything beyond that.
                 let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
                 let current =
                     modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
@@ -634,69 +726,62 @@ impl SutraApp {
                 {
                     self.pomodoro.set_mode(modes[idx]);
                 }
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    // Clean Inter at 28 — no mono/serif novelty.
+                ui.add_space(tokens::S2);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
                     ui.label(
                         RichText::new(self.pomodoro.display())
-                            .size(28.0)
+                            .size(tokens::TYPE_H1.size)
                             .color(pal.text),
                     );
-                    ui.label(
-                        RichText::new(self.pomodoro.label())
-                            .size(12.0)
-                            .color(pal.secondary),
-                    );
-                });
-                ui.add_space(8.0);
-                components::progress_bar(ui, pal, data.timer_frac);
-                ui.add_space(12.0);
-                let w = ui.available_width();
-                if self.pomodoro.running {
+                    // Reset is the small secondary beside the
+                    // primary; primary takes the remaining width.
+                    let reset_w = 56.0;
+                    let primary_w =
+                        (ui.available_width() - reset_w - tokens::S2).max(64.0);
+                    let label = if self.pomodoro.running { "Pause" } else { "Start" };
                     if ui
                         .add_sized(
-                            [w, 32.0],
-                            egui::Button::new(RichText::new("Pause").color(pal.on_primary))
-                                .fill(pal.primary)
-                                .stroke(Stroke::NONE)
-                                .rounding(crate::theme::R_SM),
+                            [primary_w, tokens::CONTROL_H],
+                            egui::Button::new(
+                                RichText::new(label)
+                                    .size(tokens::TYPE_UI.size)
+                                    .color(pal.on_primary),
+                            )
+                            .fill(pal.primary)
+                            .stroke(Stroke::NONE)
+                            .rounding(tokens::RADIUS_CONTROL),
                         )
                         .clicked()
                     {
-                        self.pomodoro.pause();
+                        if self.pomodoro.running {
+                            self.pomodoro.pause();
+                        } else {
+                            self.pomodoro.start();
+                        }
                     }
-                } else if ui
-                    .add_sized(
-                        [w, 32.0],
-                        egui::Button::new(
-                            RichText::new("Start focus").color(pal.on_primary),
-                        )
-                        .fill(pal.primary)
-                        .stroke(Stroke::NONE)
-                        .rounding(crate::theme::R_SM),
-                    )
-                    .clicked()
-                {
-                    self.pomodoro.start();
-                }
-                ui.add_space(4.0);
-                ui.vertical_centered(|ui| {
                     if components::secondary_button(ui, pal, "Reset").clicked() {
                         self.pomodoro.reset();
                     }
                 });
+                ui.add_space(tokens::S2);
+                components::progress_bar(ui, pal, data.timer_frac);
                 if let Some(note) = &self.pomodoro.note {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(note).size(12.0).color(pal.secondary));
+                    ui.add_space(tokens::S1);
+                    ui.label(
+                        RichText::new(note)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    );
                 }
                 if self.pomodoro.focus_count > 0 {
-                    ui.add_space(4.0);
+                    ui.add_space(tokens::S1);
                     ui.label(
                         RichText::new(format!(
                             "{} focus session(s) completed",
                             self.pomodoro.focus_count
                         ))
-                        .size(11.5)
+                        .size(tokens::TYPE_CAPTION.size)
                         .color(pal.muted),
                     );
                 }
@@ -861,8 +946,8 @@ impl SutraApp {
                     if components::icon_button_active(
                         ui,
                         &pal,
-                        Icon::Tasks,
-                        "Tasks",
+                        Icon::ListChecks,
+                        "Tasks — open as tab",
                         active == TabView::Tasks,
                     )
                     .clicked()
@@ -873,7 +958,7 @@ impl SutraApp {
                         ui,
                         &pal,
                         Icon::Board,
-                        "Board",
+                        "Board — open as tab",
                         active == TabView::Board,
                     )
                     .clicked()
@@ -883,13 +968,13 @@ impl SutraApp {
                     ui.separator();
                     ui.label(
                         RichText::new(format_bs_en(self.selected_bs))
-                            .size(10.5)
+                            .size(11.0)
                             .color(pal.muted),
                     );
                     ui.separator();
                     ui.label(
                         RichText::new(self.pomodoro.display())
-                            .size(11.0)
+                            .size(tokens::TYPE_CAPTION.size)
                             .color(pal.secondary),
                     );
                 });

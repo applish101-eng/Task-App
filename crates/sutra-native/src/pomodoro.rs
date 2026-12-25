@@ -39,14 +39,6 @@ impl Pomodoro {
         }
     }
 
-    pub fn label(&self) -> &'static str {
-        match self.mode {
-            Mode::Focus => "Focus",
-            Mode::Break => "Short break",
-            Mode::LongBreak => "Long break",
-        }
-    }
-
     pub fn remaining_now(&self) -> Duration {
         if self.running {
             match self.ends_at {

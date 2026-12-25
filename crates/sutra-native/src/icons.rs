@@ -48,6 +48,8 @@ pub enum Icon {
     Timer,
     Detach,
     Dock,
+    ListChecks,
+    Grip,
 }
 
 /// Original Lucide SVG inner markup per icon (24×24 viewBox,
@@ -82,7 +84,11 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::Switch, r#"<path d="m9 7-5 5 5 5" /> <path d="m15 7 5 5-5 5" />"#), // chevrons-left-right
     (Icon::Timer, r#"<line x1="10" x2="14" y1="2" y2="2" /> <line x1="12" x2="15" y1="14" y2="11" /> <circle cx="12" cy="14" r="8" />"#), // timer
     (Icon::Detach, r#"<path d="M15 3h6v6" /> <path d="M10 14 21 3" /> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />"#), // square-arrow-out-up-right
-    (Icon::Dock, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" />"#), // panel-right
+    // panel-right-close: the chevron into the rail keeps Dock
+    // distinct from the plain panel glyphs used for collapse.
+    (Icon::Dock, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" /> <path d="m8 9 3 3-3 3" />"#), // panel-right-close
+    (Icon::ListChecks, r#"<path d="M3 17l2 2 4-4" /> <path d="M3 7l2 2 4-4" /> <path d="M13 6h8" /> <path d="M13 12h8" /> <path d="M13 18h8" />"#), // list-checks
+    (Icon::Grip, r#"<circle cx="9" cy="5" r="1" /> <circle cx="9" cy="12" r="1" /> <circle cx="9" cy="19" r="1" /> <circle cx="15" cy="5" r="1" /> <circle cx="15" cy="12" r="1" /> <circle cx="15" cy="19" r="1" />"#), // grip-vertical
 ];
 
 type Polyline = Vec<(f32, f32)>;

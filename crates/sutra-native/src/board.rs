@@ -63,19 +63,6 @@ pub fn priority_label(p: &str) -> &'static str {
         .unwrap_or("None")
 }
 
-/// Legacy chip fill, still used by the schedule/list rows. Card
-/// faces no longer fill the priority chip (dot + label instead);
-/// retire this when those rows move over.
-pub fn priority_tint(pal: &Palette, p: &str) -> Color32 {
-    match p {
-        "urgent" => pal.pink,
-        "high" => pal.peach,
-        "medium" => pal.yellow,
-        "low" => pal.sky,
-        _ => pal.faint,
-    }
-}
-
 /// A column's identity is a small dot, nothing more: the column
 /// itself is one neutral ground for every column (colour belongs to
 /// the work and to small marks, never to chrome, and never blue).

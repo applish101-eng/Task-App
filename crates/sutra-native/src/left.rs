@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Align2, FontId, Rect, RichText};
 
-use crate::app::{SutraApp, TabView};
+use crate::app::{paint_status_mark, SutraApp, TabView, CENTRE_MIN, RAIL_W};
 use crate::components;
 use crate::icons::{self, Icon};
 use crate::theme::Appearance;
@@ -66,6 +66,16 @@ fn plain_text_row(
     resp
 }
 
+/// True when a folder contains a note anywhere below it.
+fn has_note_descendant(entries: &[crate::vault::VaultEntry]) -> bool {
+    entries.iter().any(|e| match e {
+        crate::vault::VaultEntry::Note { .. } => true,
+        crate::vault::VaultEntry::Folder { children, .. } => {
+            has_note_descendant(children)
+        }
+    })
+}
+
 /// Render vault tree entries recursively (32 px rows, indent per level;
 /// only folders carry a dropdown chevron).
 #[allow(clippy::too_many_arguments)]
@@ -117,12 +127,17 @@ fn render_vault_entries(
                 ),
                 egui::vec2(icons::ICON_SM, icons::ICON_SM),
             );
-            icons::chevron(
-                ui.painter(),
-                chev_rect,
-                if resp.hovered() { pal.secondary } else { pal.muted },
-                !is_collapsed,
-            );
+            // Empty folders (no notes below) get a dimmed
+            // chevron: still expandable, visibly nothing inside.
+            let empty = children.is_some_and(|c| !has_note_descendant(c));
+            let chev_color = if empty {
+                pal.muted.gamma_multiply(0.4)
+            } else if resp.hovered() {
+                pal.secondary
+            } else {
+                pal.muted
+            };
+            icons::chevron(ui.painter(), chev_rect, chev_color, !is_collapsed);
         }
         let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
         if is_renaming {
@@ -203,6 +218,14 @@ fn render_vault_entries(
 
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context) {
+        // Centre minimum (skill §3): the right panel collapses
+        // first (right.rs); if the centre would still be under
+        // 480px with the right rail, the left collapses too.
+        // left_open is untouched — widening restores the sidebar.
+        if ctx.screen_rect().width() - self.left_width - RAIL_W < CENTRE_MIN {
+            self.show_left_rail(ctx);
+            return;
+        }
         let pal = self.pal();
         let favorites: Vec<String> = self
             .favorites
@@ -473,13 +496,14 @@ impl SutraApp {
                         }
                         // Status dot: green saved/synced, orange
                         // unsynced/pending, red not connected/error.
-                        let (dot_color, dot_tip) = self.status_dot();
+                        let (shape, dot_color, dot_tip) = self.status_dot();
                         let (dot_rect, dot_resp) = ui.allocate_exact_size(
                             egui::vec2(16.0, 16.0),
                             egui::Sense::hover(),
                         );
-                        ui.painter()
-                            .circle_filled(dot_rect.center(), 4.0, dot_color);
+                        // Shape as well as colour (skill §6):
+                        // circle ok, ring pending, triangle error.
+                        paint_status_mark(ui.painter(), dot_rect, shape, dot_color);
                         dot_resp.on_hover_text(dot_tip);
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),

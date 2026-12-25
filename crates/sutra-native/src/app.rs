@@ -1,16 +1,63 @@
 //! Application state and all database glue for the native shell.
-//! Rendering lives in left.rs / centre.rs / right.rs; this file owns data.
+//! Rendering lives in left.rs / centre.rs / right.rs; this file owns
+//! data plus the Settings modal and Ctrl+K palette overlays.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, format_bs_en, AdDate, BsDate};
-use eframe::egui;
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke};
 use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOut, EventRow, PageRow, PeerOut, TaskOut};
 
 use crate::calendar::{today_ad, CalState};
+use crate::components;
+use crate::icons::Icon;
 use crate::pomodoro::Pomodoro;
 use crate::theme::{self, Appearance, Palette};
+use crate::tokens;
+
+/// Centre column never goes below this (skill §3); side panels
+/// collapse to rails first, right before left.
+pub const CENTRE_MIN: f32 = 480.0;
+/// Collapsed sidebar rail width (both sides).
+pub const RAIL_W: f32 = 48.0;
+/// Settings modal / search palette width (skill §9).
+const MODAL_W: f32 = 560.0;
+
+/// Vault/sync status mark shape: status is never colour alone
+/// (skill §6) — circle = ok, ring = pending, triangle = error.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusShape {
+    Ok,
+    Pending,
+    Error,
+}
+
+/// Paint a status mark centred in `rect` (16px slot, 8px mark).
+pub fn paint_status_mark(painter: &egui::Painter, rect: Rect, shape: StatusShape, color: egui::Color32) {
+    let c = rect.center();
+    match shape {
+        StatusShape::Ok => {
+            painter.circle_filled(c, tokens::S1, color);
+        }
+        StatusShape::Pending => {
+            painter.circle_stroke(c, tokens::S1, Stroke::new(1.5, color));
+            painter.circle_filled(c, 1.5, color);
+        }
+        StatusShape::Error => {
+            let r = tokens::S2 - 1.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x, c.y - r),
+                    egui::pos2(c.x + r, c.y + r - 1.0),
+                    egui::pos2(c.x - r, c.y + r - 1.0),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
 
 /// Editor view for a note/page: raw Markdown, both panes, or the
 /// clean rendered reading view. Icon-only switch top-right; Ctrl+E
@@ -1964,16 +2011,15 @@ impl SutraApp {
     /// orange = unsynced or pending changes, red = not connected /
     /// error. Detailed text lives in Settings → Sync; the tooltip
     /// carries the one-line reason.
-    pub fn status_dot(&self) -> (egui::Color32, String) {
+    pub fn status_dot(&self) -> (StatusShape, egui::Color32, String) {
         const GREEN: egui::Color32 = egui::Color32::from_rgb(0x6F, 0xB5, 0x7A);
         const ORANGE: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x8A, 0x3C);
         const RED: egui::Color32 = egui::Color32::from_rgb(0xD6, 0x45, 0x3A);
         if self.db_error.is_some() {
-            return (RED, "Database error — see Settings".to_string());
+            return (StatusShape::Error, RED, "Database error — see Settings".to_string());
         }
         if self.note_conflict {
-            return (
-                RED,
+            return (StatusShape::Error, RED,
                 "Note changed on disk — reload to see the other version".to_string(),
             );
         }
@@ -1981,11 +2027,10 @@ impl SutraApp {
             || self.status.starts_with("Could not")
             || self.status.contains("failed")
         {
-            return (RED, self.status.clone());
+            return (StatusShape::Error, RED, self.status.clone());
         }
         if !self.sync_conflicts.is_empty() {
-            return (
-                ORANGE,
+            return (StatusShape::Pending, ORANGE,
                 format!(
                     "{} sync conflict(s) to resolve — Settings → Sync",
                     self.sync_conflicts.len()
@@ -1993,30 +2038,28 @@ impl SutraApp {
             );
         }
         if self.dirty {
-            return (ORANGE, "Unsaved changes".to_string());
+            return (StatusShape::Pending, ORANGE, "Unsaved changes".to_string());
         }
         let has_peer = self.sync_peers.iter().any(|p| !p.revoked);
         if has_peer
             && self.sync_auto_state == crate::autosync::AutoState::PeerDown
         {
-            return (
-                RED,
+            return (StatusShape::Error, RED,
                 "Not connected — paired device unreachable; changes are saved here"
                     .to_string(),
             );
         }
         if self.sync_auto_pending > 0 {
-            return (
-                ORANGE,
+            return (StatusShape::Pending, ORANGE,
                 format!("{} change(s) waiting to sync", self.sync_auto_pending),
             );
         }
         if self.sync_auto_state == crate::autosync::AutoState::Syncing
             || self.sync_running
         {
-            return (ORANGE, "Syncing…".to_string());
+            return (StatusShape::Pending, ORANGE, "Syncing…".to_string());
         }
-        (GREEN, "Saved · synced".to_string())
+        (StatusShape::Ok, GREEN, "Saved · synced".to_string())
     }
 
     pub fn today_rel(&self) -> String {
@@ -2110,4 +2153,1021 @@ pub fn parse_ad_iso(s: &str) -> Option<AdDate> {
 
 pub fn ad_iso(ad: AdDate) -> String {
     format!("{:04}-{:02}-{:02}", ad.year, ad.month, ad.day)
+}
+
+// ---------------------------------------------------------------------------
+// Settings modal + Ctrl+K palette (moved from centre.rs in round 12
+// chunk 3; centre keeps only the tabbed workspace).
+// ---------------------------------------------------------------------------
+
+/// 50% black scrim behind a modal/palette (skill §7 level 3).
+/// Non-interactive: outside-press handling stays with the caller.
+fn scrim(ctx: &egui::Context, id: &str, alpha: u8) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Background)
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(screen.size(), Sense::hover());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                egui::Color32::from_black_alpha(alpha),
+            );
+        });
+}
+
+/// Settings section heading on the raised modal surface: clear
+/// 13px bold text (muted caption would fail contrast here).
+fn settings_heading(ui: &mut egui::Ui, pal: &Palette, text: &str, first: bool) {
+    if !first {
+        ui.add_space(tokens::S5);
+    }
+    ui.label(
+        RichText::new(text)
+            .size(tokens::TYPE_UI.size)
+            .strong()
+            .color(pal.text),
+    );
+    ui.add_space(tokens::S2);
+}
+
+/// Helper text under a control: text-2 on raised (skill §6),
+/// never muted there.
+fn settings_helper(ui: &mut egui::Ui, pal: &Palette, text: &str) {
+    ui.add_space(tokens::S1);
+    ui.label(
+        RichText::new(text)
+            .size(tokens::TYPE_CAPTION.size)
+            .color(pal.secondary),
+    );
+}
+
+/// Settings slider row: label + px value + custom-painted track
+/// (egui's track matches the window fill in this palette and
+/// disappears). Returns the new value while dragging/clicking.
+fn settings_slider(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    label: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> Option<f32> {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{} px", value.round() as i32))
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(pal.secondary),
+            );
+        });
+    });
+    let (track, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tokens::S6),
+        Sense::click_and_drag(),
+    );
+    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let rail = Rect::from_min_size(
+        egui::pos2(track.left() + tokens::S2, track.center().y - 2.0),
+        egui::vec2(track.width() - tokens::S4, tokens::S1),
+    );
+    ui.painter().rect_filled(rail, 2.0, pal.faint);
+    let filled = Rect::from_min_size(rail.min, egui::vec2(rail.width() * frac, rail.height()));
+    ui.painter().rect_filled(filled, 2.0, pal.accent);
+    let knob = egui::pos2(rail.left() + rail.width() * frac, track.center().y);
+    ui.painter().circle_filled(knob, tokens::S2, pal.primary);
+    ui.painter()
+        .circle_stroke(knob, tokens::S2, Stroke::new(1.0_f32, pal.border));
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let f = ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
+            let v = ((min + f * (max - min)) / step).round() * step;
+            if (v - value).abs() > f32::EPSILON {
+                return Some(v.clamp(min, max));
+            }
+        }
+    }
+    None
+}
+
+impl SutraApp {
+    /// Settings modal (skill §9): 560 wide, padding 24, max height
+    /// 80% with scroll, 16px bold left header, 50% scrim, Esc
+    /// closes. Single scroll with clear section headings.
+    pub fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        // Esc backs out one level: a Sync window or palette above
+        // Settings keeps its own Esc.
+        if !self.sync_open
+            && !self.search_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.settings_open = false;
+            return;
+        }
+        let pal = self.pal();
+        scrim(ctx, "settings_scrim", 128);
+        let screen = ctx.screen_rect();
+        let width = MODAL_W.min(screen.width() - tokens::S8);
+        let max_h = screen.height() * 0.8;
+        // Header (H3 line) + gap + top/bottom padding come off the
+        // scroll budget so the whole modal stays within 80%.
+        let scroll_h = (max_h
+            - tokens::TYPE_H3.line_height
+            - tokens::S4
+            - tokens::S6 * 2.0)
+            .max(160.0);
+        let mut close = false;
+        let resp = egui::Window::new("Settings")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(
+                screen.center().x - width / 2.0,
+                screen.top() + screen.height() * 0.1,
+            ))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S6))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 12.0),
+                        blur: 32.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(width - tokens::S6 * 2.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(tokens::TYPE_H3.size)
+                            .strong()
+                            .color(pal.text),
+                    );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if components::icon_button(ui, &pal, Icon::X, "Close settings (Esc)")
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        },
+                    );
+                });
+                ui.add_space(tokens::S4);
+                egui::ScrollArea::vertical()
+                    .max_height(scroll_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        // 16px between content and scrollbar (§3):
+                        // slider values/track never touch it.
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin {
+                                left: 0.0,
+                                right: tokens::S4,
+                                top: 0.0,
+                                bottom: tokens::S6,
+                            })
+                            .show(ui, |ui| {
+                                self.settings_sections(ui, &pal);
+                            });
+                    });
+            });
+        // Click on the scrim closes — but not clicks into a font
+        // ComboBox popup, which also lands outside the window rect.
+        let pressed_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| {
+                    resp.as_ref()
+                        .is_some_and(|r| !r.response.rect.contains(p))
+                })
+        });
+        if close || (pressed_outside && !ctx.memory(|m| m.any_popup_open())) {
+            self.settings_open = false;
+        }
+    }
+
+    fn settings_sections(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        // ---- Editor ----
+        settings_heading(ui, pal, "Editor", true);
+        if let Some(w) = settings_slider(
+            ui, pal, "Editor width", self.editor_width, 560.0, 1000.0, 10.0,
+        ) {
+            self.editor_width = w;
+            self.layout_dirty = true;
+        }
+        settings_helper(ui, pal, "Max width of the note column.");
+        ui.add_space(tokens::S4);
+        if let Some(m) = settings_slider(
+            ui, pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0,
+        ) {
+            self.centre_margin = m;
+            self.layout_dirty = true;
+        }
+        settings_helper(
+            ui,
+            pal,
+            "Space on the left and right of the centre content. Tabs stay full width.",
+        );
+        ui.add_space(tokens::S4);
+        ui.label(
+            RichText::new("Default editor view")
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        ui.add_space(tokens::S2);
+        if let Some(idx) = components::segmented(
+            ui,
+            pal,
+            &["Source", "Split", "Rendered"],
+            self.editor_default_mode.index(),
+        ) {
+            let mode = EditorMode::from_index(idx);
+            if mode != self.editor_default_mode {
+                self.editor_default_mode = mode;
+                // Settings is the only view control now:
+                // apply everywhere, not just new notes.
+                self.editor_modes.clear();
+                self.layout_dirty = true;
+            }
+        }
+        settings_helper(
+            ui,
+            pal,
+            "How notes open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.",
+        );
+
+        // ---- Calendar ----
+        settings_heading(ui, pal, "Calendar", false);
+        ui.label(
+            RichText::new("Calendar dates")
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        ui.add_space(tokens::S2);
+        if let Some(idx) =
+            components::segmented(ui, pal, &["BS", "AD", "Full"], self.cal_display as usize)
+        {
+            if idx as u8 != self.cal_display {
+                // Persisted cal_display; the Calendar
+                // panel itself carries no control.
+                self.cal_display = idx as u8;
+                self.layout_dirty = true;
+            }
+        }
+        settings_helper(
+            ui,
+            pal,
+            "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both.",
+        );
+
+        // ---- Appearance ----
+        settings_heading(ui, pal, "Appearance", false);
+        let current_idx = if self.follow_system {
+            0
+        } else {
+            match self.appearance {
+                Appearance::Dark => 1,
+                Appearance::Light => 2,
+                Appearance::Glass => 3,
+            }
+        };
+        if let Some(idx) = components::segmented(
+            ui,
+            pal,
+            &["System", "Dark", "Light", "Glass"],
+            current_idx,
+        ) {
+            match idx {
+                0 => {
+                    self.follow_system = true;
+                    self.layout_dirty = true;
+                }
+                1 => self.set_appearance(Appearance::Dark),
+                2 => self.set_appearance(Appearance::Light),
+                _ => self.set_appearance(Appearance::Glass),
+            }
+        }
+
+        // ---- Fonts: one picker per role, system families ----
+        settings_heading(ui, pal, "Fonts", false);
+        ui.label(
+            RichText::new("Inter everywhere by default. Pick any font installed on this system per role; Newsreader (serif) is bundled.")
+                .size(tokens::TYPE_CAPTION.size)
+                .color(pal.secondary),
+        );
+        ui.add_space(tokens::S2);
+        let families = crate::fonts::family_names();
+        let mut font_changed = false;
+        for (label, slot, allow_default) in [
+            ("Title", &mut self.font_choices.title, false),
+            ("Paragraph", &mut self.font_choices.paragraph, false),
+            ("Interface", &mut self.font_choices.interface, false),
+            ("Code", &mut self.font_choices.code, true),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    egui::vec2(84.0, tokens::CONTROL_COMPACT_H),
+                    egui::Label::new(
+                        RichText::new(label)
+                            .size(tokens::TYPE_UI.size)
+                            .color(pal.secondary),
+                    ),
+                );
+                let shown = if slot.is_empty() {
+                    "Default mono".to_string()
+                } else {
+                    slot.clone()
+                };
+                let combo_w = (ui.available_width() - tokens::S2).max(160.0);
+                egui::ComboBox::from_id_salt(("font_role", label))
+                    .selected_text(shown)
+                    .width(combo_w)
+                    .height(320.0)
+                    .show_ui(ui, |ui| {
+                        if allow_default
+                            && ui
+                                .selectable_label(slot.is_empty(), "Default mono")
+                                .clicked()
+                        {
+                            slot.clear();
+                            font_changed = true;
+                        }
+                        for name in families.iter() {
+                            if ui.selectable_label(slot == name, name).clicked() {
+                                *slot = name.clone();
+                                font_changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.add_space(tokens::S1);
+        }
+        if font_changed {
+            self.fonts_dirty = true;
+            self.layout_dirty = true;
+        }
+
+        // ---- Sync (moved here from the sidebar) ----
+        settings_heading(ui, pal, "Sync", false);
+        let (shape, dot_color, dot_tip) = self.status_dot();
+        ui.horizontal(|ui| {
+            let (dot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(tokens::S4, tokens::S4), Sense::hover());
+            paint_status_mark(ui.painter(), dot_rect, shape, dot_color);
+            ui.label(
+                RichText::new(&dot_tip)
+                    .size(tokens::TYPE_UI.size)
+                    .color(pal.secondary),
+            );
+        });
+        if !self.status.is_empty() {
+            ui.label(
+                RichText::new(&self.status)
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(pal.secondary),
+            );
+        }
+        ui.add_space(tokens::S2);
+        let mut auto_on = self.sync_auto_enabled;
+        if ui
+            .checkbox(&mut auto_on, "Sync automatically in the background")
+            .changed()
+        {
+            self.set_auto_sync(auto_on);
+        }
+        let peers: Vec<String> = self
+            .sync_peers
+            .iter()
+            .filter(|p| !p.revoked)
+            .map(|p| p.display_name.clone())
+            .collect();
+        ui.label(
+            RichText::new(if peers.is_empty() {
+                "No devices paired yet.".to_string()
+            } else {
+                format!("Paired: {}", peers.join(", "))
+            })
+            .size(tokens::TYPE_CAPTION.size)
+            .color(pal.secondary),
+        );
+        if !self.sync_conflicts.is_empty() {
+            ui.label(
+                RichText::new(format!(
+                    "{} conflict(s) to resolve in Sync & pairing.",
+                    self.sync_conflicts.len()
+                ))
+                .size(tokens::TYPE_CAPTION.size)
+                .color(tokens::color::error_text(pal.dark)),
+            );
+        }
+        ui.add_space(tokens::S2);
+        if components::secondary_button(ui, pal, "Open sync & pairing").clicked() {
+            self.sync_open = true;
+            self.refresh_sync_lists();
+        }
+
+        // ---- Help (moved here from the sidebar "?") ----
+        settings_heading(ui, pal, "Help", false);
+        let rows = [
+            ("Ctrl+H", "Home / dashboard"),
+            ("Ctrl+K", "Search notes and tasks"),
+            ("Ctrl+N", "New note in the open note's folder"),
+            ("Ctrl+E", "Cycle Source / Split / Rendered"),
+            ("Ctrl+B", "Toggle left sidebar"),
+            ("Ctrl+Shift+B", "Toggle right panel"),
+            ("↑ / ↓ + Enter", "Move and open in search"),
+            ("Double-click", "Calendar panel title opens Calendar"),
+            ("Esc", "Close search / settings / popups"),
+        ];
+        for (keys, what) in rows {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(keys)
+                        .size(tokens::TYPE_CAPTION.size)
+                        .family(egui::FontFamily::Monospace)
+                        .color(pal.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(what)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    );
+                });
+            });
+            ui.add_space(tokens::S1);
+        }
+    }
+}
+
+/// Strip Markdown syntax from a search snippet so the palette
+/// shows words, not symbols: headings, emphasis, code ticks,
+/// links/images (keeping their text), quotes, list markers,
+/// checkboxes, strikethrough and HTML tags. Single underscores
+/// stay (file_names), whitespace collapses.
+pub fn strip_markdown(src: &str) -> String {
+    // Links/images first: [text](url), ![alt](url), [text][ref].
+    let mut linked = String::with_capacity(src.len());
+    let chars: Vec<char> = src.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let is_image = chars[i] == '!' && chars.get(i + 1) == Some(&'[');
+        if is_image || chars[i] == '[' {
+            let start = if is_image { i + 2 } else { i + 1 };
+            if let Some(close) = (start..chars.len()).find(|&j| chars[j] == ']') {
+                let after = close + 1;
+                let tail_end = match chars.get(after) {
+                    Some('(') => (after..chars.len()).find(|&j| chars[j] == ')'),
+                    Some('[') => (after..chars.len()).find(|&j| chars[j] == ']'),
+                    _ => None,
+                };
+                if let Some(end) = tail_end {
+                    linked.extend(&chars[start..close]);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        linked.push(chars[i]);
+        i += 1;
+    }
+    // HTML tags.
+    let mut no_html = String::with_capacity(linked.len());
+    let mut in_tag = false;
+    for c in linked.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => no_html.push(c),
+            _ => {}
+        }
+    }
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in no_html.lines() {
+        let mut s = line.trim_start();
+        // Blockquote / heading / list markers, possibly stacked.
+        loop {
+            let t = s.trim_start();
+            if let Some(rest) = t.strip_prefix('>') {
+                s = rest;
+            } else if t.starts_with('#') {
+                s = t.trim_start_matches('#');
+            } else if let Some(rest) = t
+                .strip_prefix("- [ ]")
+                .or_else(|| t.strip_prefix("- [x]"))
+                .or_else(|| t.strip_prefix("- [X]"))
+            {
+                s = rest;
+            } else if (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ "))
+                && t.len() > 2
+            {
+                s = &t[2..];
+            } else {
+                s = t;
+                break;
+            }
+        }
+        // Numbered list marker "1. " / "12) ".
+        let digits: usize = s.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0
+            && matches!(s[digits..].chars().next(), Some('.' | ')'))
+            && s[digits + 1..].starts_with(' ')
+        {
+            s = &s[digits + 2..];
+        }
+        out_lines.push(s.to_string());
+    }
+    let joined = out_lines.join(" ");
+    let cleaned = joined
+        .replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+        .replace('`', "")
+        .replace('*', "");
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Byte ranges of every non-overlapping case-insensitive match of
+/// `query` in `text` (char-wise, so Devanagari and other scripts
+/// match exactly and ranges always land on char boundaries).
+pub fn highlight_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let q: Vec<char> = query.trim().chars().flat_map(|c| c.to_lowercase()).collect();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let t: Vec<(usize, char)> = text.char_indices().collect();
+    let lower: Vec<char> = t
+        .iter()
+        .flat_map(|(_, c)| c.to_lowercase())
+        .collect();
+    // Lowercasing can expand a char; only trust the mapping when
+    // it stayed 1:1, otherwise fall back to exact matching.
+    let exact = lower.len() != t.len();
+    let hay: Vec<char> = if exact {
+        t.iter().map(|(_, c)| *c).collect()
+    } else {
+        lower
+    };
+    let needle: Vec<char> = if exact {
+        query.trim().chars().collect()
+    } else {
+        q
+    };
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == needle[..] {
+            let start = t[i].0;
+            let end = t
+                .get(i + needle.len())
+                .map(|(b, _)| *b)
+                .unwrap_or(text.len());
+            ranges.push(start..end);
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    ranges
+}
+
+/// One palette text run with query matches in clay + underline.
+fn highlighted_job(
+    text: &str,
+    query: &str,
+    role: tokens::TypeRole,
+    base: egui::Color32,
+    highlight: egui::Color32,
+    max_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = max_width;
+    let fmt = |color: egui::Color32, underline: bool| egui::text::TextFormat {
+        font_id: role.font_id(),
+        color,
+        line_height: Some(role.line_height),
+        underline: if underline {
+            Stroke::new(1.0_f32, highlight)
+        } else {
+            Stroke::NONE
+        },
+        ..Default::default()
+    };
+    let ranges = highlight_ranges(text, query);
+    let mut pos = 0;
+    for range in ranges {
+        if range.start > pos {
+            job.append(&text[pos..range.start], 0.0, fmt(base, false));
+        }
+        job.append(&text[range.clone()], 0.0, fmt(highlight, true));
+        pos = range.end;
+    }
+    if pos < text.len() {
+        job.append(&text[pos..], 0.0, fmt(base, false));
+    }
+    if job.sections.is_empty() {
+        job.append("", 0.0, fmt(base, false));
+    }
+    job
+}
+
+impl SutraApp {
+    /// Ctrl+K search palette (skill §9): 560 wide, top at ~15% of
+    /// the window, scrim behind, footer hints. Empty query shows
+    /// recent tabs/notes plus actions; "Open calendar" is an
+    /// action item so the centre Calendar is always reachable.
+    /// Arrows + Enter, Esc closes, click opens.
+    pub fn search_overlay(&mut self, ctx: &egui::Context) {
+        if !self.search_open {
+            return;
+        }
+        if self.search_query.trim() != self.search_ran_for {
+            self.run_search();
+        }
+        let pal = self.pal();
+        let query = self.search_query.trim().to_string();
+        let empty_query = query.is_empty();
+
+        // Flatten results: (kind, id/rel, title, detail).
+        #[derive(Clone)]
+        struct Hit {
+            kind: &'static str,
+            id: String,
+            title: String,
+            detail: String,
+        }
+        let calendar_action = Hit {
+            kind: "Action",
+            id: "open-calendar".to_string(),
+            title: "Open calendar".to_string(),
+            detail: "Calendar workspace".to_string(),
+        };
+        let mut hits: Vec<Hit> = Vec::new();
+        if empty_query {
+            // Recent items: open tabs (most recent last in the
+            // strip, so reverse), then recent pages not open.
+            let mut seen: Vec<String> = Vec::new();
+            for tab in self.tabs.iter().rev() {
+                if *tab == TabView::Home {
+                    continue;
+                }
+                let key = tab_to_string(tab);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key.clone());
+                let (title, detail) = match tab {
+                    TabView::Note(rel) => (
+                        rel.rsplit('/')
+                            .next()
+                            .unwrap_or(rel)
+                            .trim_end_matches(".md")
+                            .to_string(),
+                        rel.clone(),
+                    ),
+                    TabView::Page(id) => (self.page_title(id), "Recent".to_string()),
+                    TabView::Tasks => ("Tasks".to_string(), "Recent tab".to_string()),
+                    TabView::Board => ("Board".to_string(), "Recent tab".to_string()),
+                    TabView::Calendar => ("Calendar".to_string(), "Recent tab".to_string()),
+                    TabView::Home => unreachable!(),
+                };
+                hits.push(Hit { kind: "Recent", id: key, title, detail });
+                if hits.len() >= 8 {
+                    break;
+                }
+            }
+            if hits.len() < 8 {
+                for id in &self.recents {
+                    let key = format!("page:{id}");
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key.clone());
+                    hits.push(Hit {
+                        kind: "Recent",
+                        id: key,
+                        title: self.page_title(id),
+                        detail: "Recent".to_string(),
+                    });
+                    if hits.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            hits.push(calendar_action);
+        } else {
+            let q = query.to_lowercase();
+            if "open calendar".contains(&q) || q.contains("calendar") {
+                hits.push(calendar_action);
+            }
+            for (rel, snippet) in &self.search_vault_results {
+                let stem = rel
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(rel)
+                    .trim_end_matches(".md")
+                    .to_string();
+                let detail = strip_markdown(snippet);
+                hits.push(Hit {
+                    kind: "Note",
+                    id: rel.clone(),
+                    title: stem,
+                    detail: if detail.is_empty() { rel.clone() } else { detail },
+                });
+            }
+            for (etype, eid, title) in &self.search_results {
+                hits.push(Hit {
+                    kind: if etype == "page" { "Page" } else { "Task" },
+                    id: eid.clone(),
+                    title: title.clone(),
+                    detail: String::new(),
+                });
+            }
+        }
+        if self.search_selected >= hits.len() && !hits.is_empty() {
+            self.search_selected = hits.len() - 1;
+        }
+
+        // Keys first (consume so the editor behind never sees them).
+        let (down, up, enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if esc {
+            self.search_open = false;
+            return;
+        }
+        if down && !hits.is_empty() {
+            self.search_selected = (self.search_selected + 1).min(hits.len() - 1);
+        }
+        if up {
+            self.search_selected = self.search_selected.saturating_sub(1);
+        }
+        let mut open_hit: Option<Hit> = None;
+        if enter {
+            open_hit = hits.get(self.search_selected).cloned();
+        }
+
+        scrim(ctx, "search_scrim", 115);
+        let screen = ctx.screen_rect();
+        let width = MODAL_W.min(screen.width() - tokens::S8);
+        let pos = egui::pos2(
+            screen.center().x - width / 2.0,
+            screen.top() + screen.height() * 0.15,
+        );
+        let area = egui::Area::new(egui::Id::new("search_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S3))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 12.0),
+                        blur: 32.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width - tokens::S3 * 2.0);
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(tokens::S4, tokens::CONTROL_COMPACT_H),
+                                Sense::hover(),
+                            );
+                            crate::icons::paint(
+                                ui.painter(),
+                                Icon::Search,
+                                Rect::from_center_size(
+                                    icon_rect.center(),
+                                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                                ),
+                                pal.secondary,
+                            );
+                            let resp = ui.add_sized(
+                                [ui.available_width(), tokens::CONTROL_COMPACT_H],
+                                egui::TextEdit::singleline(&mut self.search_query)
+                                    .frame(false)
+                                    .hint_text("Search notes and tasks…")
+                                    .font(FontId::proportional(tokens::TYPE_BODY.size)),
+                            );
+                            if self.search_focus {
+                                resp.request_focus();
+                                self.search_focus = false;
+                            }
+                        });
+                        ui.separator();
+                        if empty_query && hits.len() > 1 {
+                            ui.label(
+                                RichText::new("Recent")
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .strong()
+                                    .color(pal.secondary),
+                            );
+                            ui.add_space(tokens::S1);
+                        }
+                        if hits.is_empty() {
+                            ui.label(
+                                RichText::new("No results.")
+                                    .size(tokens::TYPE_UI.size)
+                                    .color(pal.secondary),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(380.0)
+                                .show(ui, |ui| {
+                                    for (i, hit) in hits.iter().enumerate() {
+                                        let selected = i == self.search_selected;
+                                        let h = if hit.detail.is_empty() {
+                                            tokens::ROW_H
+                                        } else {
+                                            tokens::ROW_H + tokens::S4
+                                        };
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), h),
+                                            Sense::click(),
+                                        );
+                                        if selected {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                tokens::RADIUS_CONTROL,
+                                                pal.accent_bg,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                tokens::RADIUS_CONTROL,
+                                                pal.hover,
+                                            );
+                                        }
+                                        let text_w =
+                                            rect.width() - tokens::S4 * 2.0 - 56.0;
+                                        let title: String =
+                                            hit.title.chars().take(64).collect();
+                                        let title_galley = ui.fonts(|f| {
+                                            f.layout_job(highlighted_job(
+                                                &title,
+                                                &query,
+                                                tokens::TYPE_UI,
+                                                pal.text,
+                                                pal.accent,
+                                                text_w,
+                                            ))
+                                        });
+                                        let title_y = if hit.detail.is_empty() {
+                                            rect.center().y - title_galley.size().y / 2.0
+                                        } else {
+                                            rect.top() + tokens::S1
+                                        };
+                                        ui.painter().galley(
+                                            egui::pos2(rect.left() + tokens::S2, title_y),
+                                            title_galley,
+                                            pal.text,
+                                        );
+                                        if !hit.detail.is_empty() {
+                                            let detail: String =
+                                                hit.detail.chars().take(80).collect();
+                                            let detail_galley = ui.fonts(|f| {
+                                                f.layout_job(highlighted_job(
+                                                    &detail,
+                                                    &query,
+                                                    tokens::TYPE_CAPTION,
+                                                    pal.secondary,
+                                                    pal.accent,
+                                                    text_w,
+                                                ))
+                                            });
+                                            ui.painter().galley(
+                                                egui::pos2(
+                                                    rect.left() + tokens::S2,
+                                                    rect.top()
+                                                        + tokens::S1
+                                                        + tokens::TYPE_UI.line_height,
+                                                ),
+                                                detail_galley,
+                                                pal.secondary,
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            egui::pos2(
+                                                rect.right() - tokens::S2,
+                                                rect.top() + tokens::S2,
+                                            ),
+                                            Align2::RIGHT_TOP,
+                                            if hit.kind == "Page" {
+                                                "Note"
+                                            } else {
+                                                hit.kind
+                                            },
+                                            tokens::TYPE_CAPTION.font_id(),
+                                            pal.secondary,
+                                        );
+                                        if resp.hovered() {
+                                            self.search_selected = i;
+                                        }
+                                        if resp.clicked() {
+                                            open_hit = Some(hit.clone());
+                                        }
+                                    }
+                                });
+                        }
+                        ui.separator();
+                        ui.label(
+                            RichText::new("↑↓ navigate · Enter open · Esc close")
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
+                        );
+                    });
+            });
+
+        let pressed_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p))
+        });
+        if pressed_outside {
+            self.search_open = false;
+        }
+        if let Some(hit) = open_hit {
+            self.search_open = false;
+            match hit.kind {
+                "Note" => self.open_view(TabView::Note(hit.id)),
+                "Page" => self.open_view(TabView::Page(hit.id)),
+                "Action" => self.open_view(TabView::Calendar),
+                "Recent" => {
+                    if let Some(view) = tab_from_str(&hit.id) {
+                        self.open_view(view);
+                    }
+                }
+                _ => {
+                    self.open_view(TabView::Tasks);
+                    self.open_card_detail(&hit.id);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod palette_text_tests {
+    use super::{highlight_ranges, strip_markdown};
+
+    #[test]
+    fn strip_markdown_removes_syntax_keeps_words() {
+        assert_eq!(
+            strip_markdown("# Career Map **bold** and *italic*"),
+            "Career Map bold and italic"
+        );
+        assert_eq!(
+            strip_markdown("See [the plan](https://example.com/x) and `code`"),
+            "See the plan and code"
+        );
+        assert_eq!(strip_markdown("- [ ] task ~~done~~"), "task done");
+        assert_eq!(strip_markdown("> quoted __strong__"), "quoted strong");
+        assert_eq!(strip_markdown("![alt text](img.png) caption"), "alt text caption");
+        assert_eq!(strip_markdown("1. first <b>item</b>"), "first item");
+        // Single underscores are file names, not emphasis.
+        assert_eq!(strip_markdown("open my_note_file.md"), "open my_note_file.md");
+        assert_eq!(strip_markdown(""), "");
+    }
+
+    #[test]
+    fn highlight_ranges_case_insensitive_and_bounded() {
+        assert_eq!(highlight_ranges("Focus focus FOCUS", "focus"), vec![0..5, 6..11, 12..17]);
+        assert_eq!(highlight_ranges("nothing here", "xyz"), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(highlight_ranges("anything", "  "), Vec::<std::ops::Range<usize>>::new());
+        // Non-overlapping.
+        assert_eq!(highlight_ranges("aaa", "aa"), vec![0..2]);
+        // Devanagari: exact match, ranges on char boundaries.
+        let text = "नेपाल नेपाल";
+        let ranges = highlight_ranges(text, "नेपाल");
+        assert_eq!(ranges.len(), 2);
+        for r in ranges {
+            assert_eq!(&text[r], "नेपाल");
+        }
+    }
 }
