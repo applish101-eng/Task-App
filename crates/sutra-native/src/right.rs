@@ -218,12 +218,26 @@ impl SutraApp {
                         );
                     }
                     for kind in &stack {
-                        let (zone, hover) = ui.dnd_drop_zone::<SidePanelKind, _>(
-                            egui::Frame::none(),
-                            |ui| {
-                                self.panel_card(ui, &pal, *kind, &data, &mut it, false);
-                            },
-                        );
+                        // dnd_drop_zone overrides its frame with the
+                        // inactive-widget fill/stroke; scope those to
+                        // nothing so panels stay borderless (tone
+                        // difference only, no outline).
+                        let (zone, hover) = ui
+                            .scope(|ui| {
+                                let v = &mut ui.style_mut().visuals;
+                                v.widgets.inactive.bg_fill =
+                                    egui::Color32::TRANSPARENT;
+                                v.widgets.inactive.bg_stroke = Stroke::NONE;
+                                ui.dnd_drop_zone::<SidePanelKind, _>(
+                                    egui::Frame::none(),
+                                    |ui| {
+                                        self.panel_card(
+                                            ui, &pal, *kind, &data, &mut it, false,
+                                        );
+                                    },
+                                )
+                            })
+                            .inner;
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
@@ -247,15 +261,23 @@ impl SutraApp {
                             ui.ctx(),
                         )
                     {
-                        let (zone, hover) = ui.dnd_drop_zone::<SidePanelKind, _>(
-                            egui::Frame::none(),
-                            |ui| {
-                                ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 24.0),
-                                    egui::Sense::hover(),
-                                );
-                            },
-                        );
+                        let (zone, hover) = ui
+                            .scope(|ui| {
+                                let v = &mut ui.style_mut().visuals;
+                                v.widgets.inactive.bg_fill =
+                                    egui::Color32::TRANSPARENT;
+                                v.widgets.inactive.bg_stroke = Stroke::NONE;
+                                ui.dnd_drop_zone::<SidePanelKind, _>(
+                                    egui::Frame::none(),
+                                    |ui| {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), 24.0),
+                                            egui::Sense::hover(),
+                                        );
+                                    },
+                                )
+                            })
+                            .inner;
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
@@ -308,7 +330,6 @@ impl SutraApp {
                 .frame(
                     egui::Frame::none()
                         .fill(pal.elevated)
-                        .stroke(Stroke::new(1.0, pal.border))
                         .rounding(crate::theme::R_MD)
                         .shadow(egui::epaint::Shadow {
                             offset: egui::vec2(0.0, 6.0),
@@ -344,13 +365,18 @@ impl SutraApp {
         it: &mut PanelIntents,
         detached: bool,
     ) {
+        // The stack wraps panels in a stroke-free style scope for
+        // the drop zone; restore the app visuals for panel content
+        // (checkboxes, inputs) inside the card.
+        *ui.style_mut() = (*ui.ctx().style()).clone();
         let frame = if detached {
             // The floating window already paints the card frame.
             egui::Frame::none()
         } else {
+            // Borderless: panels distinguish by surface tone +
+            // soft shadow only, no visible stroke.
             egui::Frame::none()
                 .fill(pal.elevated)
-                .stroke(Stroke::new(1.0, pal.border))
                 .rounding(crate::theme::R_MD)
                 .inner_margin(egui::Margin::symmetric(10.0, 8.0))
         };

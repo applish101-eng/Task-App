@@ -39,11 +39,7 @@ impl SutraApp {
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.workspace)
-                    .inner_margin(egui::Margin::symmetric(16.0, 0.0)),
-            )
+            .frame(egui::Frame::none().fill(pal.workspace))
             .show(ctx, |ui| {
                 if let Some(err) = &self.db_error {
                     ui.add_space(16.0);
@@ -53,20 +49,24 @@ impl SutraApp {
                     return;
                 }
 
-                // Tab strip: everything opened is a tab (2026-12-25).
+                // Tab strip: full-bleed edge to edge, no negative
+                // space. Content below gets comfortable left/right
+                // negative space instead.
                 self.tab_strip(ui);
 
                 // ---- active view ----
-                match self.active_view() {
-                    TabView::Home => self.home_view(ui),
-                    TabView::Page(_) => self.page_view(ui),
-                    TabView::Note(_) => self.note_view(ui),
-                    TabView::Tasks => self.tasks_view(ui),
-                    TabView::Board => self.board_view(ui),
-                    TabView::Calendar => {
-                        self.calendar_view(ui);
-                    }
-                }
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(28.0, 0.0))
+                    .show(ui, |ui| match self.active_view() {
+                        TabView::Home => self.home_view(ui),
+                        TabView::Page(_) => self.page_view(ui),
+                        TabView::Note(_) => self.note_view(ui),
+                        TabView::Tasks => self.tasks_view(ui),
+                        TabView::Board => self.board_view(ui),
+                        TabView::Calendar => {
+                            self.calendar_view(ui);
+                        }
+                    });
             });
     }
 
@@ -96,13 +96,13 @@ impl SutraApp {
         let pal = self.pal();
         let mut activate: Option<usize> = None;
         let mut close: Option<usize> = None;
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         egui::ScrollArea::horizontal()
             .id_salt("tab_strip")
-            .max_height(34.0)
+            .max_height(40.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     for (i, tab) in self.tabs.clone().iter().enumerate() {
                         let (icon, label) = self.tab_label_icon(tab);
                         let active = i == self.active_tab;
@@ -117,17 +117,75 @@ impl SutraApp {
                             .min(130.0);
                         let tab_w = 26.0 + text_w + if closable { 24.0 } else { 10.0 };
                         let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(tab_w, 30.0), Sense::click());
+                            ui.allocate_exact_size(egui::vec2(tab_w, 34.0), Sense::click());
+                        // Neumorphic tabs on the warm canvas: inactive
+                        // tabs softly extruded (light top-left edge,
+                        // dark bottom-right shadow), the active tab
+                        // pressed in (inner top shadow, bottom
+                        // highlight). Layered offset fills fake the
+                        // soft shadow egui cannot blur per-shape.
+                        let p = ui.painter();
+                        let r = 11.0;
                         if active {
-                            ui.painter().rect_filled(rect, 8.0, pal.accent_bg);
-                            ui.painter()
-                                .rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border));
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 8.0, pal.hover);
+                            let fill = if pal.dark {
+                                egui::Color32::from_rgb(0x20, 0x20, 0x1F)
+                            } else {
+                                pal.faint
+                            };
+                            p.rect_filled(rect, r, fill);
+                            // Inner top shadow + bottom highlight.
+                            let sh = if pal.dark {
+                                egui::Color32::from_black_alpha(95)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(60, 50, 40, 55)
+                            };
+                            let hi = if pal.dark {
+                                egui::Color32::from_rgba_unmultiplied(255, 250, 240, 20)
+                            } else {
+                                egui::Color32::from_white_alpha(170)
+                            };
+                            p.hline(
+                                rect.left() + r..=rect.right() - r,
+                                rect.top() + 1.0,
+                                Stroke::new(1.5, sh),
+                            );
+                            p.hline(
+                                rect.left() + r..=rect.right() - r,
+                                rect.bottom() - 1.0,
+                                Stroke::new(1.0, hi),
+                            );
+                            p.vline(
+                                rect.left() + 1.0,
+                                rect.top() + r..=rect.bottom() - r,
+                                Stroke::new(1.0, sh),
+                            );
+                        } else {
+                            let (shadow_a, light_a) =
+                                if pal.dark { (85u8, 14u8) } else { (42u8, 190u8) };
+                            for (off, a) in [(3.0f32, shadow_a / 2), (2.0, shadow_a)] {
+                                p.rect_filled(
+                                    rect.translate(egui::vec2(off * 0.7, off)),
+                                    r,
+                                    egui::Color32::from_black_alpha(a),
+                                );
+                            }
+                            p.rect_filled(
+                                rect.translate(egui::vec2(-1.0, -1.0)),
+                                r,
+                                egui::Color32::from_rgba_unmultiplied(255, 250, 240, light_a),
+                            );
+                            let fill = if resp.hovered() {
+                                pal.hover
+                            } else if pal.dark {
+                                egui::Color32::from_rgb(0x25, 0x25, 0x24)
+                            } else {
+                                pal.surface
+                            };
+                            p.rect_filled(rect, r, fill);
                         }
                         let color = if active { pal.text } else { pal.secondary };
                         let icon_rect = Rect::from_min_size(
-                            rect.min + egui::vec2(8.0, 7.0),
+                            rect.min + egui::vec2(8.0, 9.0),
                             egui::vec2(16.0, 16.0),
                         );
                         crate::icons::paint(ui.painter(), icon, icon_rect, color);
@@ -146,9 +204,9 @@ impl SutraApp {
                         job.wrap.max_rows = 1;
                         let galley = ui.fonts(|f| f.layout_job(job));
                         ui.painter()
-                            .galley(rect.min + egui::vec2(28.0, 8.0), galley, color);
+                            .galley(rect.min + egui::vec2(28.0, 10.0), galley, color);
                         let close_rect = Rect::from_min_size(
-                            egui::pos2(rect.right() - 20.0, rect.top() + 7.0),
+                            egui::pos2(rect.right() - 20.0, rect.top() + 9.0),
                             egui::vec2(16.0, 16.0),
                         );
                         if closable && (active || resp.hovered()) {
@@ -177,11 +235,7 @@ impl SutraApp {
                     }
                 });
             });
-        ui.add_space(2.0);
-        let y = ui.cursor().top();
-        let r = ui.max_rect();
-        ui.painter()
-            .hline(r.left()..=r.right(), y, Stroke::new(1.0, pal.border));
+        ui.add_space(6.0);
         if let Some(i) = close {
             self.close_tab(i);
         } else if let Some(i) = activate {

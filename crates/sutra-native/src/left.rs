@@ -53,7 +53,7 @@ fn plain_text_row(
         ui.painter().rect_filled(rect, 6.0, fill);
     }
     ui.painter().text(
-        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.0),
@@ -103,23 +103,12 @@ fn render_vault_entries(
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 6.0, fill);
         }
-        let x0 = rect.left() + depth as f32 * 12.0;
-        // Obsidian-style tree: plain text rows, no file/folder icons.
-        // Folders get a small chevron in the reserved left column;
-        // note names align with folder names at the same depth.
-        if depth > 0 {
-            let guide_x = rect.left() + (depth - 1) as f32 * 12.0 + 8.0;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(guide_x, rect.top()),
-                    egui::pos2(guide_x, rect.bottom()),
-                ],
-                egui::Stroke::new(1.0, pal.border),
-            );
-        }
+        // Plain text rows, no file/folder icons, no indent guides.
+        // Only folders carry a dropdown chevron, at the RIGHT edge
+        // of the sidebar; names indent by depth from the left.
         if is_folder {
             let chev_rect = Rect::from_min_size(
-                egui::pos2(x0 + 2.0, rect.top() + 10.0),
+                egui::pos2(rect.right() - 18.0, rect.top() + 10.0),
                 egui::vec2(12.0, 12.0),
             );
             icons::chevron(
@@ -129,7 +118,7 @@ fn render_vault_entries(
                 !is_collapsed,
             );
         }
-        let text_x = x0 + 18.0;
+        let text_x = rect.left() + 8.0 + depth as f32 * 14.0;
         let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
         if is_renaming {
             if let Some((_, buf)) = rename_buf.as_mut() {

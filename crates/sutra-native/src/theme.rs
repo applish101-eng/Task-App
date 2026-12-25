@@ -123,7 +123,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: CREAM,
             secondary: Color32::from_rgb(0xB0, 0xAE, 0xA5),
             muted: Color32::from_rgb(0x87, 0x86, 0x7F),
-            border: rgba(0xE4, 0xE4, 0xD7, 38),
+            border: Color32::from_rgb(0x3B, 0x3B, 0x38), // barely-there warm grey (opaque: alpha borders render bright via glow)
             accent: ACCENT,
             accent_bg: Color32::from_rgb(0x30, 0x30, 0x2E),
             hover: Color32::from_rgb(0x29, 0x29, 0x27),
@@ -153,7 +153,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: INK,
             secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
             muted: Color32::from_rgb(0x87, 0x86, 0x7F),
-            border: rgba(0x3D, 0x39, 0x29, 46),
+            border: rgba(0x3D, 0x39, 0x29, 28),
             accent: ACCENT_STRONG,
             accent_bg: rgba(0xE8, 0xE6, 0xDC, 210),
             hover: rgba(0xFF, 0xFE, 0xFA, 120),
@@ -183,7 +183,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: INK,
             secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
             muted: Color32::from_rgb(0x87, 0x86, 0x7F),
-            border: rgba(0x14, 0x14, 0x13, 30),
+            border: Color32::from_rgb(0xE4, 0xE2, 0xD9),
             // Deeper clay on ivory for link/accent readability.
             accent: ACCENT_STRONG,
             accent_bg: Color32::from_rgb(0xE8, 0xE6, 0xDC),
