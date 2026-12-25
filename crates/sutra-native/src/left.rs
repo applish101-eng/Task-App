@@ -53,7 +53,7 @@ fn plain_text_row(
         ui.painter().rect_filled(rect, 6.0, fill);
     }
     ui.painter().text(
-        egui::pos2(rect.left() + 24.0, rect.center().y),
+        egui::pos2(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.0),
@@ -105,12 +105,16 @@ fn render_vault_entries(
         }
         // Obsidian-style rows: no file/folder icons, no indent
         // guides. Folder chevron sits LEFT of the folder name
-        // (> collapsed, v expanded, muted); file text aligns with
-        // folder-name text at the same depth.
-        let text_x = rect.left() + 24.0 + depth as f32 * 16.0;
+        // (> collapsed, v expanded, muted) with an 8 px gap
+        // before the name; file text aligns with folder-name
+        // text at the same depth.
+        let text_x = rect.left() + 32.0 + depth as f32 * 16.0;
         if is_folder {
             let chev_rect = Rect::from_min_size(
-                egui::pos2(text_x - 16.0, rect.center().y - icons::ICON_SM / 2.0),
+                egui::pos2(
+                    text_x - icons::ICON_SM - 8.0,
+                    rect.center().y - icons::ICON_SM / 2.0,
+                ),
                 egui::vec2(icons::ICON_SM, icons::ICON_SM),
             );
             icons::chevron(
