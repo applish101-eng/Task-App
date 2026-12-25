@@ -24,6 +24,9 @@ mod schedule;
 mod syncnet;
 mod syncui;
 mod theme;
+// Token roles not yet consumed by a screen (later chunks) are not dead.
+#[allow(dead_code)]
+mod tokens;
 mod vault;
 
 use app::SutraApp;

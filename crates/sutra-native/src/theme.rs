@@ -19,34 +19,44 @@
 
 use eframe::egui::{self, Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
 
-/// Clay — the only action colour in the app.
-pub const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x57);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0xC6, 0x61, 0x3F);
-pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0xB5, 0x56, 0x3A);
-/// Muted warm danger (deeper red-clay, distinct from the accent).
-pub const DANGER: Color32 = Color32::from_rgb(0xC9, 0x55, 0x3E);
-/// Cream — text on clay fills (never pure white).
-pub const CREAM: Color32 = Color32::from_rgb(0xF8, 0xF8, 0xF6);
-/// Ink — light-theme primary fill and text.
-pub const INK: Color32 = Color32::from_rgb(0x14, 0x14, 0x13);
+use crate::tokens::{self, color};
 
-/// Radius family: controls 8, cards and panels 12.
-pub const R_SM: f32 = 8.0;
-pub const R_MD: f32 = 12.0;
-pub const R_LG: f32 = 12.0;
+/// Clay — the only action colour in the app.
+pub const ACCENT: Color32 = color::CLAY;
+pub const ACCENT_STRONG: Color32 = color::CLAY_STRONG;
+pub const ACCENT_PRESS: Color32 = color::CLAY_PRESS;
+/// Muted warm danger (deeper red-clay, distinct from the accent).
+pub const DANGER: Color32 = color::DANGER;
+/// Cream — primary text on dark (never pure white). Note: cream
+/// text on a clay fill is 2.94:1 and must not carry text; see
+/// `tokens::color::today_disc` for the measured pairings.
+pub const CREAM: Color32 = color::TEXT;
+/// Ink — light-theme primary fill and text.
+pub const INK: Color32 = color::INK;
+
+/// Radius family: controls 8, cards and panels 12 (tokens §4).
+pub const R_SM: f32 = tokens::RADIUS_CONTROL;
+pub const R_MD: f32 = tokens::RADIUS_CARD;
+pub const R_LG: f32 = tokens::RADIUS_CARD;
 
 /// Spacing scale — every margin, gap and padding comes from here.
-pub const S1: f32 = 4.0;
-pub const S2: f32 = 8.0;
-pub const S3: f32 = 12.0;
-pub const S4: f32 = 16.0;
-pub const S5: f32 = 24.0;
-pub const S6: f32 = 32.0;
+/// (S5/S6 corrected to the skill scale 20/24 in round 12; nothing
+/// outside this file read the old 24/32 values.)
+pub const S1: f32 = tokens::S1;
+pub const S2: f32 = tokens::S2;
+pub const S3: f32 = tokens::S3;
+pub const S4: f32 = tokens::S4;
+pub const S5: f32 = tokens::S5;
+pub const S6: f32 = tokens::S6;
+pub const S8: f32 = tokens::S8;
 
 /// Type scale: one size per kind of element, nothing under 11.5.
-pub const T_LABEL: f32 = 12.0;
+/// T_LABEL/T_BODY are the caption/UI token roles; T_TITLE and
+/// T_HEADING predate the token roles and stay until the screens
+/// that use them move to TYPE_H2/TYPE_TITLE in a later chunk.
+pub const T_LABEL: f32 = tokens::TYPE_CAPTION.size;
 pub const T_SMALL: f32 = 11.5;
-pub const T_BODY: f32 = 13.0;
+pub const T_BODY: f32 = tokens::TYPE_UI.size;
 pub const T_TITLE: f32 = 18.0;
 pub const T_HEADING: f32 = 22.0;
 
@@ -113,31 +123,32 @@ pub fn palette_for(appearance: Appearance) -> Palette {
     match appearance {
         Appearance::Dark => Palette {
             // Claude dark: warm near-black canvas, raised warm grey
-            // surfaces, cream text, warm hairlines.
-            bg: Color32::from_rgb(0x1F, 0x1F, 0x1E),
-            sidebar: Color32::from_rgb(0x1F, 0x1F, 0x1E),
-            workspace: Color32::from_rgb(0x1F, 0x1F, 0x1E),
-            surface: Color32::from_rgb(0x2C, 0x2C, 0x2A),
-            elevated: Color32::from_rgb(0x2C, 0x2C, 0x2A),
-            well: Color32::from_rgb(0x17, 0x17, 0x16),
-            text: CREAM,
-            secondary: Color32::from_rgb(0xB0, 0xAE, 0xA5),
-            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
-            border: Color32::from_rgb(0x3B, 0x3B, 0x38), // barely-there warm grey (opaque: alpha borders render bright via glow)
-            accent: ACCENT,
-            accent_bg: Color32::from_rgb(0x30, 0x30, 0x2E),
-            hover: Color32::from_rgb(0x29, 0x29, 0x27),
-            faint: Color32::from_rgb(0x24, 0x24, 0x23),
-            primary: CREAM,
-            primary_hover: Color32::from_rgb(0xE8, 0xE6, 0xDC),
-            primary_press: Color32::from_rgb(0xD8, 0xD5, 0xC8),
-            on_primary: Color32::from_rgb(0x1F, 0x1F, 0x1E),
-            aqua: rgba(0x62, 0x99, 0x87, 30),   // mineral
-            mint: rgba(0x78, 0x8C, 0x5D, 30),   // olive
-            peach: rgba(0xEB, 0xC9, 0xB7, 26),  // peach
-            yellow: rgba(0xE3, 0xDA, 0xCC, 24), // oat
-            pink: rgba(0xD9, 0x77, 0x57, 30),   // clay tint
-            sky: rgba(0xCB, 0xCA, 0xDB, 24),    // heather
+            // surfaces, cream text, warm hairlines. All values are
+            // the skill §6 tokens.
+            bg: color::CANVAS,
+            sidebar: color::CANVAS,
+            workspace: color::CANVAS,
+            surface: color::RAISED,
+            elevated: color::RAISED,
+            well: color::WELL,
+            text: color::TEXT,
+            secondary: color::TEXT_2,
+            muted: color::TEXT_MUTED,
+            border: color::DIVIDER, // barely-there warm grey (opaque: alpha borders render bright via glow)
+            accent: color::CLAY,
+            accent_bg: color::ACCENT_BG,
+            hover: color::HOVER,
+            faint: color::FAINT,
+            primary: color::TEXT,
+            primary_hover: color::PRIMARY_HOVER,
+            primary_press: color::PRIMARY_PRESS,
+            on_primary: color::CANVAS,
+            aqua: color::rgba(0x62_99_87, 30),   // mineral
+            mint: color::rgba(0x78_8C_5D, 30),   // olive
+            peach: color::rgba(0xEB_C9_B7, 26),  // peach
+            yellow: color::rgba(0xE3_DA_CC, 24), // oat
+            pink: color::rgba(0xD9_77_57, 30),   // clay tint
+            sky: color::rgba(0xCB_CA_DB, 24),    // heather
             glass: false,
             dark: true,
         },
@@ -151,8 +162,8 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             elevated: rgba(0xFF, 0xFE, 0xFA, 232),
             well: rgba(0xF0, 0xEE, 0xE6, 170),
             text: INK,
-            secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
-            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
+            secondary: color::TEXT_2_LIGHT,
+            muted: color::TEXT_MUTED,
             border: rgba(0x3D, 0x39, 0x29, 28),
             accent: ACCENT_STRONG,
             accent_bg: rgba(0xE8, 0xE6, 0xDC, 210),
@@ -161,7 +172,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             primary: INK,
             primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
             primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
-            on_primary: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            on_primary: color::IVORY,
             aqua: Color32::from_rgb(0xE2, 0xEC, 0xE7),
             mint: Color32::from_rgb(0xE9, 0xED, 0xDD),
             peach: Color32::from_rgb(0xF7, 0xE8, 0xDD),
@@ -174,15 +185,15 @@ pub fn palette_for(appearance: Appearance) -> Palette {
         Appearance::Light => Palette {
             // Claude light: ivory canvas, cream sidebar, parchment
             // wells, ink text, clay punctuation.
-            bg: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            bg: color::IVORY,
             sidebar: Color32::from_rgb(0xF5, 0xF4, 0xED),
-            workspace: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            workspace: color::IVORY,
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             well: Color32::from_rgb(0xF0, 0xEE, 0xE6),
             text: INK,
-            secondary: Color32::from_rgb(0x5E, 0x5D, 0x59),
-            muted: Color32::from_rgb(0x87, 0x86, 0x7F),
+            secondary: color::TEXT_2_LIGHT,
+            muted: color::TEXT_MUTED,
             border: Color32::from_rgb(0xE4, 0xE2, 0xD9),
             // Deeper clay on ivory for link/accent readability.
             accent: ACCENT_STRONG,
@@ -192,7 +203,7 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             primary: INK,
             primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
             primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
-            on_primary: Color32::from_rgb(0xFA, 0xF9, 0xF5),
+            on_primary: color::IVORY,
             aqua: Color32::from_rgb(0xE2, 0xEC, 0xE7),   // cactus tint
             mint: Color32::from_rgb(0xE9, 0xED, 0xDD),   // olive tint
             peach: Color32::from_rgb(0xF7, 0xE8, 0xDD),  // peach tint
@@ -256,12 +267,12 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.16, rect.top() + rect.height() * 0.12),
         rect.width() * 0.30,
-        rgba(0xD9, 0x77, 0x57, 80), // clay
+        color::rgba(0xD9_77_57, 80), // clay
     );
     painter.circle_filled(
         egui::pos2(rect.left() + rect.width() * 0.10, rect.bottom() - rect.height() * 0.10),
         rect.width() * 0.26,
-        rgba(0x62, 0x99, 0x87, 90), // mineral
+        color::rgba(0x62_99_87, 90), // mineral
     );
     painter.circle_filled(
         egui::pos2(rect.right() - rect.width() * 0.30, rect.bottom() - rect.height() * 0.04),
@@ -291,9 +302,9 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     v.override_text_color = Some(p.text);
     // Text selection: warm clay wash, cream/ink text stays readable.
     v.selection.bg_fill = if dark {
-        rgba(0xD9, 0x77, 0x57, 76)
+        color::rgba(0xD9_77_57, 76)
     } else {
-        rgba(0xD9, 0x77, 0x57, 64)
+        color::rgba(0xD9_77_57, 64)
     };
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
@@ -330,14 +341,15 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance) {
     style.text_styles = [
         (TextStyle::Heading, FontId::new(T_HEADING, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(T_BODY, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Button, tokens::TYPE_UI.font_id()),
         (TextStyle::Small, FontId::new(T_SMALL, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
     .into();
     style.spacing.item_spacing = egui::vec2(S2, S1);
-    style.spacing.button_padding = egui::vec2(S3, 5.0);
+    style.spacing.button_padding =
+        egui::vec2(S3, (tokens::CONTROL_H - tokens::TYPE_UI.line_height) / 2.0);
     style.spacing.indent = S4;
-    style.spacing.interact_size = egui::vec2(36.0, 28.0);
+    style.spacing.interact_size = egui::vec2(36.0, tokens::CONTROL_COMPACT_H);
     ctx.set_style(style);
 }

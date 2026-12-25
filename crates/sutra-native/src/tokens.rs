@@ -1,0 +1,317 @@
+//! Design tokens — the single source for spacing, radius, sizing,
+//! type and colour (LifeOS UI Master Skill §2–§6).
+//!
+//! Screens import these; a raw number or hex inside a screen is a
+//! defect. `theme.rs` builds its palettes from the colour tokens
+//! here and re-exports the older constant names other screens use.
+//!
+//! Contrast: every text/background pair defined here is measured
+//! with the WCAG relative-luminance formula (`contrast_ratio`) and
+//! pinned by the unit tests at the bottom of this file — badge text
+//! at 4.5:1 or better, meaningful marks (priority dots) at 3:1.
+
+use eframe::egui::{Color32, FontFamily, FontId};
+
+// ---------------------------------------------------------------------------
+// Spacing (skill §2): base 4, these steps only. There is no s7.
+// ---------------------------------------------------------------------------
+
+pub const S1: f32 = 4.0; // icon to badge, title to subtitle
+pub const S2: f32 = 8.0; // icon to label, chip gap, inline controls
+pub const S3: f32 = 12.0; // row and card padding, sidebar inset
+pub const S4: f32 = 16.0; // form field gap, popover padding
+pub const S5: f32 = 20.0; // section gap, panel gap
+pub const S6: f32 = 24.0; // modal padding, header to content
+pub const S8: f32 = 32.0; // major page break
+
+// ---------------------------------------------------------------------------
+// Radius and sizing (skill §4)
+// ---------------------------------------------------------------------------
+
+pub const RADIUS_CHIP: f32 = 4.0;
+pub const RADIUS_CONTROL: f32 = 8.0; // controls and rows
+pub const RADIUS_CARD: f32 = 12.0; // cards, popovers, modals
+
+pub const CONTROL_H: f32 = 32.0;
+pub const CONTROL_COMPACT_H: f32 = 28.0;
+pub const ROW_H: f32 = 32.0;
+pub const CHIP_H: f32 = 24.0;
+/// Minimum desktop hit area (preferred is CONTROL_H square).
+pub const HIT_MIN: f32 = 28.0;
+
+// Icon sizes. `icons.rs` keeps its own ICON_SM/MD/LG names with the
+// same values; new code should read them from here.
+pub const ICON_SM: f32 = 14.0;
+pub const ICON_MD: f32 = 16.0;
+pub const ICON_LG: f32 = 18.0; // empty states only
+
+// ---------------------------------------------------------------------------
+// Type roles (skill §5): size / line height, set on every text run.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeRole {
+    pub size: f32,
+    pub line_height: f32,
+}
+
+impl TypeRole {
+    pub const fn new(size: f32, line_height: f32) -> Self {
+        Self { size, line_height }
+    }
+    pub fn font_id(&self) -> FontId {
+        FontId::new(self.size, FontFamily::Proportional)
+    }
+    pub fn mono_id(&self) -> FontId {
+        FontId::new(self.size, FontFamily::Monospace)
+    }
+}
+
+pub const TYPE_TITLE: TypeRole = TypeRole::new(28.0, 36.0); // page title, bold
+pub const TYPE_H1: TypeRole = TypeRole::new(24.0, 32.0); // bold
+pub const TYPE_H2: TypeRole = TypeRole::new(20.0, 28.0); // bold
+pub const TYPE_H3: TypeRole = TypeRole::new(16.0, 24.0); // bold
+pub const TYPE_BODY: TypeRole = TypeRole::new(16.0, 26.0); // note body
+pub const TYPE_SOURCE: TypeRole = TypeRole::new(14.0, 22.0); // source and code, mono
+pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 20.0); // chrome text
+pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
+
+// ---------------------------------------------------------------------------
+// Colour (skill §6, dark). Light/Glass palettes stay in theme.rs;
+// the badge and today-disc pairs below cover both appearances.
+// ---------------------------------------------------------------------------
+
+pub mod color {
+    use eframe::egui::Color32;
+
+    const fn rgb(hex: u32) -> Color32 {
+        Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    }
+    pub fn rgba(hex: u32, a: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, a)
+    }
+
+    // Dark surfaces and text.
+    pub const CANVAS: Color32 = rgb(0x1F_1F_1E); // app background
+    pub const RAISED: Color32 = rgb(0x2C_2C_2A); // popover, modal, card, active row
+    pub const WELL: Color32 = rgb(0x17_17_16); // code, inputs
+    pub const TEXT: Color32 = rgb(0xF8_F8_F6); // cream, primary
+    pub const TEXT_2: Color32 = rgb(0xB0_AE_A5); // secondary, helper text
+    pub const TEXT_MUTED: Color32 = rgb(0x87_86_7F); // meta on canvas only (4.51:1 there, 3.83:1 on raised)
+    pub const DIVIDER: Color32 = rgb(0x3B_3B_38); // decorative lines
+    pub const CLAY: Color32 = rgb(0xD9_77_57); // links, focus, today, small marks
+    pub const CLAY_STRONG: Color32 = rgb(0xC6_61_3F); // clay on ivory (light accent)
+    pub const CLAY_PRESS: Color32 = rgb(0xB5_56_3A);
+    /// Deep clay for text-bearing fills on light backgrounds: ivory
+    /// text on it measures 5.25:1, and it as text on ivory the same.
+    /// (Cream on CLAY is 2.94:1; on CLAY_STRONG, 3.81:1 — neither
+    /// may carry text.)
+    pub const CLAY_DEEP: Color32 = rgb(0xA8_4E_30);
+    pub const DANGER: Color32 = rgb(0xC9_55_3E); // muted warm danger, marks only
+    pub const INK: Color32 = rgb(0x14_14_13); // light-theme primary fill and text
+    pub const IVORY: Color32 = rgb(0xFA_F9_F5); // light canvas
+
+    // Dark derived surfaces (steps between canvas and raised).
+    pub const FAINT: Color32 = rgb(0x24_24_23);
+    pub const HOVER: Color32 = rgb(0x29_29_27);
+    pub const ACCENT_BG: Color32 = rgb(0x30_30_2E); // selected-row fill
+    pub const PRIMARY_HOVER: Color32 = rgb(0xE8_E6_DC);
+    pub const PRIMARY_PRESS: Color32 = rgb(0xD8_D5_C8);
+
+    // Light-theme text steps (for meta text where TEXT_MUTED fails:
+    // muted on ivory is 3.47:1, this is 6.26:1).
+    pub const TEXT_2_LIGHT: Color32 = rgb(0x5E_5D_59);
+
+    /// Meta text colour for a canvas background: muted is legal on
+    /// the dark canvas only; on ivory/glass use the darker step.
+    pub fn meta_on_canvas(dark: bool) -> Color32 {
+        if dark { TEXT_MUTED } else { TEXT_2_LIGHT }
+    }
+
+    /// Today disc (calendar): fill + the text colour that passes on
+    /// it. Dark: canvas text on clay, 5.28:1. Light/glass: ivory
+    /// text on deep clay, 5.25:1. Never cream on clay (2.94:1).
+    pub fn today_disc(dark: bool) -> (Color32, Color32) {
+        if dark { (CLAY, CANVAS) } else { (CLAY_DEEP, IVORY) }
+    }
+
+    /// Error message text on a raised/white surface. DANGER itself
+    /// is 3.23:1 on raised and 4.33:1 on white — a mark, not text.
+    pub fn error_text(dark: bool) -> Color32 {
+        if dark { rgb(0xF0_BD_A6) } else { CLAY_DEEP }
+    }
+
+    /// The month word beside the today disc, as text on the canvas:
+    /// clay on dark canvas 5.28:1, deep clay on ivory 5.25:1.
+    pub fn today_word(dark: bool) -> Color32 {
+        if dark { CLAY } else { CLAY_DEEP }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Due badges and priority marks (skill §6: light text on a dark
+// tint, checked at 4.5:1). Backgrounds are opaque so the measured
+// ratio is the rendered ratio on any card.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DueState {
+    Done,
+    /// Overdue by exactly one day: the strongest fill.
+    Overdue1,
+    /// Overdue by two or more days: dark clay tint.
+    Overdue2Plus,
+    /// Due today or tomorrow.
+    TodaySoon,
+    /// Due later.
+    Neutral,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BadgeColors {
+    pub bg: Color32,
+    pub fg: Color32,
+}
+
+const fn badge(bg: u32, fg: u32) -> BadgeColors {
+    BadgeColors {
+        bg: Color32::from_rgb((bg >> 16) as u8, (bg >> 8) as u8, bg as u8),
+        fg: Color32::from_rgb((fg >> 16) as u8, (fg >> 8) as u8, fg as u8),
+    }
+}
+
+/// Measured ratios (WCAG, see tests): dark done 6.61, overdue1
+/// 7.01, overdue2+ 7.45, today 7.58, neutral 6.99; light done
+/// 5.80, overdue1 7.01, overdue2+ 7.45, today 5.52, neutral 5.67.
+/// Overdue badges are the same dark clay in both appearances —
+/// the alarm reads the same on a white card as on a dark one.
+pub fn due_badge(state: DueState, dark: bool) -> BadgeColors {
+    match (state, dark) {
+        (DueState::Done, true) => badge(0x33_40_2A, 0xB7_D1_9B),
+        (DueState::Done, false) => badge(0xE9_ED_DD, 0x4C_60_38),
+        (DueState::Overdue1, _) => badge(0x84_38_1F, 0xFD_EA_DD),
+        (DueState::Overdue2Plus, _) => badge(0x4D_2B_21, 0xF0_BD_A6),
+        (DueState::TodaySoon, true) => badge(0x45_3A_22, 0xEC_D2_9B),
+        (DueState::TodaySoon, false) => badge(0xF3_EC_DD, 0x75_5A_1C),
+        (DueState::Neutral, true) => badge(0x24_24_23, 0xB0_AE_A5),
+        (DueState::Neutral, false) => badge(0xF0_EE_E6, 0x5E_5D_59),
+    }
+}
+
+/// Priority is a dot plus a text-2 label on the card surface — no
+/// chip fill. Label measured on the card: dark 6.29:1, light
+/// 6.59:1. Dots are redundant with the label (never colour alone)
+/// and still clear 3:1 on both card surfaces.
+pub fn priority_label(dark: bool) -> Color32 {
+    if dark { color::TEXT_2 } else { color::TEXT_2_LIGHT }
+}
+
+pub fn priority_dot(priority: &str) -> Color32 {
+    match priority {
+        "urgent" => color::DANGER, // 3.23:1 dark card, 4.33:1 white
+        "high" => color::CLAY,     // 4.48:1 / 3.12:1
+        // Deepened from #b09a6a (2.74:1 on white) to clear 3:1 both ways.
+        "medium" => Color32::from_rgb(0xA0, 0x8A, 0x5E), // 4.19:1 / 3.34:1
+        "low" => Color32::from_rgb(98, 153, 135),        // mineral, 4.28:1 / 3.27:1
+        _ => color::TEXT_MUTED,                          // 3.83:1 / 3.65:1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WCAG contrast measurement
+// ---------------------------------------------------------------------------
+
+fn linear_channel(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.03928 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(c: Color32) -> f32 {
+    0.2126 * linear_channel(c.r())
+        + 0.7152 * linear_channel(c.g())
+        + 0.0722 * linear_channel(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours, 1.0..=21.0.
+pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
+    let (a, b) = (relative_luminance(fg), relative_luminance(bg));
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATES: [DueState; 5] = [
+        DueState::Done,
+        DueState::Overdue1,
+        DueState::Overdue2Plus,
+        DueState::TodaySoon,
+        DueState::Neutral,
+    ];
+
+    #[test]
+    fn due_badge_text_meets_4_5_in_both_appearances() {
+        for dark in [true, false] {
+            for state in STATES {
+                let b = due_badge(state, dark);
+                let ratio = contrast_ratio(b.fg, b.bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{state:?} dark={dark}: {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn priority_label_meets_4_5_on_card_surfaces() {
+        // Card surface: raised on dark, white on light/glass.
+        assert!(contrast_ratio(priority_label(true), color::RAISED) >= 4.5);
+        assert!(contrast_ratio(priority_label(false), Color32::WHITE) >= 4.5);
+    }
+
+    #[test]
+    fn priority_dots_meet_3_0_on_card_surfaces() {
+        for p in ["urgent", "high", "medium", "low", "none"] {
+            let dot = priority_dot(p);
+            assert!(
+                contrast_ratio(dot, color::RAISED) >= 3.0,
+                "{p} dot on dark card: {:.2}:1",
+                contrast_ratio(dot, color::RAISED)
+            );
+            assert!(
+                contrast_ratio(dot, Color32::WHITE) >= 3.0,
+                "{p} dot on white card: {:.2}:1",
+                contrast_ratio(dot, Color32::WHITE)
+            );
+        }
+    }
+
+    #[test]
+    fn today_disc_and_word_meet_4_5() {
+        for dark in [true, false] {
+            let (fill, text) = color::today_disc(dark);
+            assert!(contrast_ratio(text, fill) >= 4.5, "disc dark={dark}");
+            let canvas = if dark { color::CANVAS } else { color::IVORY };
+            assert!(
+                contrast_ratio(color::today_word(dark), canvas) >= 4.5,
+                "month word dark={dark}"
+            );
+            assert!(
+                contrast_ratio(color::meta_on_canvas(dark), canvas) >= 4.5,
+                "meta dark={dark}"
+            );
+            let surface = if dark { color::RAISED } else { Color32::WHITE };
+            assert!(
+                contrast_ratio(color::error_text(dark), surface) >= 4.5,
+                "error text dark={dark}"
+            );
+        }
+    }
+}

@@ -16,7 +16,8 @@ use sutra_core::calendar::{ad_to_bs, format_bs_en, AdDate};
 use crate::app::SutraApp;
 use crate::components;
 use crate::icons::Icon;
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
+use crate::tokens::{self, color, DueState};
 
 pub const COL_W: f32 = 248.0;
 pub const PRIORITIES: [&str; 5] = ["none", "low", "medium", "high", "urgent"];
@@ -49,15 +50,22 @@ pub fn due_label(iso: &str) -> Option<String> {
 }
 
 pub fn priority_dot(p: &str) -> Color32 {
-    match p {
-        "urgent" => Color32::from_rgb(201, 85, 62),
-        "high" => Color32::from_rgb(217, 119, 87),
-        "medium" => Color32::from_rgb(176, 154, 106),
-        "low" => Color32::from_rgb(98, 153, 135),
-        _ => Color32::from_rgb(135, 134, 127),
-    }
+    tokens::priority_dot(p)
 }
 
+/// Capitalised priority label ("Urgent"), for the dot-plus-label
+/// treatment on card faces.
+pub fn priority_label(p: &str) -> &'static str {
+    PRIORITIES
+        .iter()
+        .position(|x| *x == p)
+        .map(|i| PRIORITY_LABELS[i])
+        .unwrap_or("None")
+}
+
+/// Legacy chip fill, still used by the schedule/list rows. Card
+/// faces no longer fill the priority chip (dot + label instead);
+/// retire this when those rows move over.
 pub fn priority_tint(pal: &Palette, p: &str) -> Color32 {
     match p {
         "urgent" => pal.pink,
@@ -93,26 +101,80 @@ pub fn column_tint(pal: &Palette, name: &str, index: usize) -> (Color32, Color32
     (dot, pal.faint)
 }
 
-/// Small pill used for priority / counts / metadata.
+/// Small pill used for due badges / counts / metadata: chip radius,
+/// s2 by s1 padding, caption text (skill §9 chip).
 pub fn chip(ui: &mut egui::Ui, bg: Color32, dot: Option<Color32>, text: &str, text_color: Color32) {
     egui::Frame::none()
         .fill(bg)
-        .rounding(crate::theme::R_SM)
-        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .rounding(tokens::RADIUS_CHIP)
+        .inner_margin(egui::Margin::symmetric(tokens::S2, tokens::S1))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = tokens::S2;
                 if let Some(d) = dot {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 3.5, d);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(tokens::S2, tokens::S2),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().circle_filled(rect.center(), tokens::S2 / 2.0, d);
                 }
-                ui.label(RichText::new(text).size(10.5).color(text_color));
+                ui.label(
+                    RichText::new(text)
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(text_color),
+                );
             });
         });
 }
 
-/// The scanning face shared by board and schedule cards.
+/// One-line text input at control height with the text vertically
+/// centred (skill §9 input: 32 high, padding 8x12, visible edge,
+/// clay ring on focus). egui's bare TextEdit sizes to its font and
+/// sits ~21px tall beside 32px buttons, so the field is framed and
+/// centred explicitly. `width` is the outer width.
+pub fn text_input(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    let inner_w = (width - 2.0 * tokens::S3).max(0.0);
+    let out = egui::Frame::none()
+        .fill(pal.well)
+        .stroke(egui::Stroke::new(1.0, pal.border))
+        .rounding(tokens::RADIUS_CONTROL)
+        .inner_margin(egui::Margin::symmetric(tokens::S3, 0.0))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(inner_w, tokens::CONTROL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .frame(false)
+                            .hint_text(hint)
+                            .desired_width(inner_w)
+                            .font(tokens::TYPE_UI.font_id()),
+                    )
+                },
+            )
+            .inner
+        });
+    if out.inner.has_focus() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            tokens::RADIUS_CONTROL,
+            egui::Stroke::new(2.0, pal.accent),
+        );
+    }
+    out.inner
+}
+
+/// The scanning face shared by board and schedule cards. `width`
+/// is the content width; the card's outer width is `width` plus
+/// s3 padding on both sides, so callers pass column width minus
+/// 2*s3 and every card spans its column exactly.
 #[allow(clippy::too_many_arguments)]
 pub fn task_card_face(
     ui: &mut egui::Ui,
@@ -143,9 +205,9 @@ pub fn task_card_face(
     egui::Frame::none()
         .fill(pal.surface)
         .stroke(egui::Stroke::new(1.0, pal.border))
-        .rounding(crate::theme::R_MD)
+        .rounding(tokens::RADIUS_CARD)
         .shadow(shadow)
-        .inner_margin(egui::Margin::same(10.0))
+        .inner_margin(egui::Margin::same(tokens::S3))
         .show(ui, |ui| {
             // Every card spans the column: equal left and right edges,
             // never sized by its own content.
@@ -157,10 +219,13 @@ pub fn task_card_face(
                 title,
                 0.0,
                 egui::TextFormat {
-                    font_id: egui::FontId::proportional(13.0),
-                    color: if done { pal.muted } else { pal.text },
+                    font_id: tokens::TYPE_UI.font_id(),
+                    line_height: Some(tokens::TYPE_UI.line_height),
+                    // Done reads quieter via strikethrough + text-2;
+                    // muted on the card surface is 3.83:1 (too low).
+                    color: if done { pal.secondary } else { pal.text },
                     strikethrough: if done {
-                        egui::Stroke::new(1.0, pal.muted)
+                        egui::Stroke::new(1.0, pal.secondary)
                     } else {
                         egui::Stroke::NONE
                     },
@@ -175,54 +240,59 @@ pub fn task_card_face(
 
             let has_meta = priority != "none" || due.is_some() || has_notes;
             if has_meta {
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(tokens::S2, tokens::S2);
                     if priority != "none" {
-                        chip(
-                            ui,
-                            priority_tint(pal, priority),
-                            Some(priority_dot(priority)),
-                            priority,
-                            pal.secondary,
-                        );
+                        // Dot + text-2 label, no chip fill: the faint
+                        // tint carried no information the dot and
+                        // word don't (label on card: 6.29:1 dark,
+                        // 6.59:1 light).
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S1;
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(tokens::S2, tokens::S2),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter()
+                                .circle_filled(rect.center(), tokens::S2 / 2.0, priority_dot(priority));
+                            ui.label(
+                                RichText::new(priority_label(priority))
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(tokens::priority_label(pal.dark)),
+                            );
+                        });
                     }
                     if let Some(iso) = due {
                         if let Some(label) = due_label(iso) {
-                            // Due-badge states (the Trello scheme):
-                            // done = green, due today/tomorrow = amber,
-                            // just overdue = solid red, long overdue =
-                            // light pink, otherwise neutral.
+                            // Due-badge states: done, overdue by
+                            // 2+ days (dark clay tint), overdue by
+                            // one day (strongest clay), due today/
+                            // tomorrow, otherwise neutral. Colours
+                            // come from tokens, where every pair is
+                            // measured at 4.5:1 or better — the old
+                            // danger-on-pink-tint overdue badge
+                            // measured 2.74:1.
                             let today = crate::calendar::today_ad();
                             let t_days = crate::schedule::days_from_civil(
                                 today.year, today.month, today.day);
                             let d_days = parse_ad(iso).map(|d| {
                                 crate::schedule::days_from_civil(d.year, d.month, d.day)
                             });
-                            let (fill, fg): (Color32, Color32) = if done {
-                                (pal.mint, if pal.dark {
-                                    Color32::from_rgb(168, 191, 143)
-                                } else {
-                                    Color32::from_rgb(76, 96, 56)
-                                })
+                            let state = if done {
+                                DueState::Done
                             } else {
                                 match d_days {
                                     Some(d) if d < t_days && t_days - d >= 2 => {
-                                        (pal.pink, theme::DANGER)
+                                        DueState::Overdue2Plus
                                     }
-                                    Some(d) if d < t_days => {
-                                        (theme::DANGER, theme::CREAM)
-                                    }
-                                    Some(d) if d - t_days <= 1 => {
-                                        (pal.yellow, if pal.dark {
-                                            Color32::from_rgb(227, 201, 143)
-                                        } else {
-                                            Color32::from_rgb(138, 109, 47)
-                                        })
-                                    }
-                                    _ => (pal.faint, pal.secondary),
+                                    Some(d) if d < t_days => DueState::Overdue1,
+                                    Some(d) if d - t_days <= 1 => DueState::TodaySoon,
+                                    _ => DueState::Neutral,
                                 }
                             };
+                            let badge = tokens::due_badge(state, pal.dark);
+                            let (fill, fg) = (badge.bg, badge.fg);
                             // A range in one BS month reads short:
                             // "17 → 19 Mangsir 2083", never the month twice.
                             let text = match start {
@@ -252,13 +322,17 @@ pub fn task_card_face(
                     }
                     if has_notes {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = tokens::S1;
                             let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+                                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
                                 egui::Sense::hover(),
                             );
-                            crate::icons::paint(ui.painter(), Icon::Page, rect, pal.muted);
-                            ui.label(RichText::new("Notes").size(10.5).color(pal.muted));
+                            crate::icons::paint(ui.painter(), Icon::Page, rect, pal.secondary);
+                            ui.label(
+                                RichText::new("Notes")
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
+                            );
                         });
                     }
                 });
@@ -293,22 +367,15 @@ impl SutraApp {
             }
         }
 
-        ui.add_space(16.0);
+        ui.add_space(tokens::S4);
         // ---- header ----
-        // At narrow widths the counts subtitle is dropped so the search
-        // field keeps a usable width (the header stays on one row).
+        // One header pattern across screens: title + subtitle on the
+        // shared left edge, no icon tile (Calendar/Tasks/Notes have
+        // none). At narrow widths the counts subtitle is dropped so
+        // the search field keeps a usable width (one row throughout).
         let narrow = ui.available_width() < 640.0;
         let mut create_new = false;
         ui.horizontal(|ui| {
-            egui::Frame::none()
-                .fill(pal.accent_bg)
-                .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::same(8.0))
-                .show(ui, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD), egui::Sense::hover());
-                    crate::icons::paint(ui.painter(), Icon::Board, rect, pal.accent);
-                });
             ui.vertical(|ui| {
                 ui.label(RichText::new("Board").size(crate::theme::T_TITLE).strong().color(pal.text));
                 if !narrow {
@@ -318,8 +385,8 @@ impl SutraApp {
                             self.board_cards.len(),
                             self.board_columns.len()
                         ))
-                        .size(12.0)
-                        .color(pal.muted),
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(color::meta_on_canvas(pal.dark)),
                     );
                 }
             });
@@ -342,11 +409,9 @@ impl SutraApp {
                         _ => None,
                     };
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.board_search)
-                        .hint_text("Search cards")
-                        .desired_width(160.0),
-                );
+                // Same 32px height as the buttons beside it, text
+                // vertically centred.
+                text_input(ui, &pal, &mut self.board_search, "Search cards", 160.0);
             });
         });
         if create_new {
@@ -355,7 +420,7 @@ impl SutraApp {
                 self.open_card_create(&col);
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(tokens::S3);
 
         // ---- view selector + column tools ----
         // The new-column input stays collapsed behind its button (it
@@ -365,7 +430,7 @@ impl SutraApp {
         let mut cancel_add_column = false;
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(300.0, 28.0),
+                egui::vec2(300.0, tokens::CONTROL_COMPACT_H),
                 egui::Layout::left_to_right(egui::Align::TOP),
                 |ui| {
                     if let Some(idx) = components::segmented(
@@ -390,10 +455,12 @@ impl SutraApp {
                         if components::secondary_button(ui, &pal, "Add").clicked() {
                             add_column = true;
                         }
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.new_column_text)
-                                .hint_text("Column name")
-                                .desired_width(170.0),
+                        let resp = text_input(
+                            ui,
+                            &pal,
+                            &mut self.new_column_text,
+                            "Column name",
+                            170.0,
                         );
                         if self.adding_column_focus {
                             resp.request_focus();
@@ -427,7 +494,7 @@ impl SutraApp {
             }
             self.adding_column = false;
         }
-        ui.add_space(12.0);
+        ui.add_space(tokens::S3);
 
         match self.board_mode {
             1 => self.schedule_view(ui),
@@ -442,6 +509,35 @@ impl SutraApp {
 // ---------------------------------------------------------------------------
 // Board mode: status columns
 // ---------------------------------------------------------------------------
+
+/// Gradient strip (s8 wide) fading the scroll viewport's edge into
+/// the workspace colour. Painted as a two-triangle mesh: plain
+/// shapes render identically everywhere, a textured mesh does not
+/// (same reasoning as the glass backdrop bands).
+fn edge_fade(ui: &egui::Ui, pal: &Palette, viewport: egui::Rect, right: bool) {
+    let fade = if pal.glass {
+        Color32::from_rgba_unmultiplied(0xFA, 0xF9, 0xF5, 220)
+    } else {
+        pal.workspace
+    };
+    let clear = Color32::from_rgba_unmultiplied(fade.r(), fade.g(), fade.b(), 0);
+    let w = tokens::S8.min(viewport.width());
+    let (x0, x1) = if right {
+        (viewport.right() - w, viewport.right())
+    } else {
+        (viewport.left() + w, viewport.left())
+    };
+    let (top, bottom) = (viewport.top(), viewport.bottom());
+    let mut mesh = egui::Mesh::default();
+    // Vertices: inner-top, inner-bottom (clear), edge-top, edge-bottom (solid).
+    mesh.colored_vertex(egui::pos2(x0, top), clear);
+    mesh.colored_vertex(egui::pos2(x0, bottom), clear);
+    mesh.colored_vertex(egui::pos2(x1, top), fade);
+    mesh.colored_vertex(egui::pos2(x1, bottom), fade);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
 
 struct ColIntents {
     open_task: Option<String>,
@@ -480,12 +576,12 @@ impl SutraApp {
         let columns = self.board_columns.clone();
         let mut it = ColIntents::default();
 
-        egui::ScrollArea::horizontal()
+        let out = egui::ScrollArea::horizontal()
             .id_salt("board_hscroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = tokens::S3;
                     for (idx, col) in columns.iter().enumerate() {
                         if self.collapsed_columns.contains(&col.id) {
                             self.collapsed_column(ui, &pal, col, avail_h, &mut it);
@@ -495,6 +591,16 @@ impl SutraApp {
                     }
                 });
             });
+        // Edge fade cue: when columns continue off-screen, the cut
+        // column fades into the canvas instead of ending mid-card
+        // with only a thin scrollbar as the hint.
+        let max_offset = (out.content_size.x - out.inner_rect.width()).max(0.0);
+        if out.state.offset.x < max_offset - 0.5 {
+            edge_fade(ui, &pal, out.inner_rect, true);
+        }
+        if out.state.offset.x > 0.5 {
+            edge_fade(ui, &pal, out.inner_rect, false);
+        }
 
         if let Some(task_id) = it.open_task {
             self.open_card_detail(&task_id);
@@ -575,22 +681,27 @@ impl SutraApp {
         let idx = self.board_columns.iter().position(|c| c.id == col.id).unwrap_or(0);
         let (_dot, bg) = column_tint(pal, &col.name, idx);
         ui.allocate_ui_with_layout(
-            egui::vec2(46.0, avail_h),
+            egui::vec2(48.0, avail_h),
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
                 let resp = egui::Frame::none()
                     .fill(bg)
-                    .rounding(crate::theme::R_MD)
-                    .inner_margin(egui::Margin::symmetric(6.0, 10.0))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::symmetric(tokens::S2, tokens::S3))
                     .show(ui, |ui| {
-                        ui.set_width(34.0);
-                        ui.set_height((avail_h - 20.0).max(60.0));
+                        ui.set_width(tokens::ROW_H);
+                        ui.set_height((avail_h - 2.0 * tokens::S3).max(60.0));
                         if components::icon_button(ui, pal, Icon::PanelLeft, "Expand column").clicked() {
                             it.toggle_collapse = Some(col.id.clone());
                         }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(format!("{count}")).size(11.5).strong().color(pal.secondary));
-                        ui.add_space(8.0);
+                        ui.add_space(tokens::S2);
+                        ui.label(
+                            RichText::new(format!("{count}"))
+                                .size(tokens::TYPE_CAPTION.size)
+                                .strong()
+                                .color(pal.secondary),
+                        );
+                        ui.add_space(tokens::S2);
                         let stacked: String = col
                             .name
                             .chars()
@@ -598,7 +709,11 @@ impl SutraApp {
                             .map(|c| c.to_string())
                             .collect::<Vec<_>>()
                             .join("\n");
-                        ui.label(RichText::new(stacked).size(11.0).color(pal.secondary));
+                        ui.label(
+                            RichText::new(stacked)
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
+                        );
                     })
                     .response;
                 if resp.clicked() {
@@ -635,189 +750,213 @@ impl SutraApp {
             .filter(|c| c.id != col.id)
             .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
-        let (dot, bg) = column_tint(pal, &col.name, col_index);
+        let (dot, _bg) = column_tint(pal, &col.name, col_index);
         let filtering = !self.board_search.trim().is_empty() || self.board_priority_filter.is_some();
 
+        // Column > card, no middle box: the column is spacing and a
+        // header on the canvas, cards are the only filled layer.
+        // Header, cards and quick-add share one left edge and the
+        // full column width.
         ui.allocate_ui_with_layout(
             egui::vec2(COL_W, avail_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                egui::Frame::none()
-                    .fill(bg)
-                    .rounding(crate::theme::R_MD)
-                    .inner_margin(egui::Margin::same(8.0))
-                    .show(ui, |ui| {
-                        ui.set_width(COL_W - 16.0);
-                        // ---- header ----
-                        let renaming_here =
-                            matches!(&self.renaming_column, Some((id, _)) if id == &col.id);
-                        if renaming_here {
-                            let mut commit_name: Option<String> = None;
-                            let mut cancel = false;
-                            if let Some((_, buf)) = &mut self.renaming_column {
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(buf).desired_width(COL_W - 40.0),
-                                );
-                                resp.request_focus();
-                                if resp.lost_focus() {
-                                    if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        && !buf.trim().is_empty()
-                                    {
-                                        commit_name = Some(buf.trim().to_string());
-                                    } else {
-                                        cancel = true;
-                                    }
-                                }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // ---- header ----
+                let renaming_here =
+                    matches!(&self.renaming_column, Some((id, _)) if id == &col.id);
+                if renaming_here {
+                    let mut commit_name: Option<String> = None;
+                    let mut cancel = false;
+                    if let Some((_, buf)) = &mut self.renaming_column {
+                        let resp = text_input(ui, pal, buf, "Column name", COL_W);
+                        resp.request_focus();
+                        if resp.lost_focus() {
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && !buf.trim().is_empty()
+                            {
+                                commit_name = Some(buf.trim().to_string());
+                            } else {
+                                cancel = true;
                             }
-                            if let Some(name) = commit_name {
-                                it.rename_commit = Some((col.id.clone(), name));
-                            } else if cancel {
-                                self.renaming_column = None;
-                            }
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let (drect, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(drect.center(), 4.0, dot);
-                                let resp = ui.label(
-                                    RichText::new(&col.name).size(13.0).strong().color(pal.text),
-                                );
-                                chip(ui, pal.surface, None, &format!("{}", all_cards.len()), pal.muted);
-                                if resp.double_clicked() {
-                                    it.rename_start = Some(col.id.clone());
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui.button("Rename").clicked() {
-                                        it.rename_start = Some(col.id.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Move left").clicked() {
-                                        it.move_col = Some((col.id.clone(), -1));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Move right").clicked() {
-                                        it.move_col = Some((col.id.clone(), 1));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Collapse").clicked() {
-                                        it.toggle_collapse = Some(col.id.clone());
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Delete column (cards move to the first column)").clicked() {
-                                        it.delete_col = Some(col.id.clone());
-                                        ui.close_menu();
-                                    }
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if components::icon_button(ui, pal, Icon::Plus, "New card in this column").clicked() {
-                                            it.create_in = Some(col.id.clone());
-                                        }
-                                    },
-                                );
-                            });
                         }
-                        ui.add_space(8.0);
+                    }
+                    if let Some(name) = commit_name {
+                        it.rename_commit = Some((col.id.clone(), name));
+                    } else if cancel {
+                        self.renaming_column = None;
+                    }
+                } else {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(COL_W, tokens::CONTROL_COMPACT_H),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S2;
+                            let (drect, _) = ui.allocate_exact_size(
+                                egui::vec2(tokens::S2, tokens::S2),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter()
+                                .circle_filled(drect.center(), tokens::S2 / 2.0, dot);
+                            let resp = ui.label(
+                                RichText::new(&col.name)
+                                    .size(tokens::TYPE_UI.size)
+                                    .strong()
+                                    .color(pal.text),
+                            );
+                            // Count chip: faint fill on canvas,
+                            // text-2 on it (6.99:1 dark, 5.67:1
+                            // light; muted on surface was 3.83:1).
+                            chip(
+                                ui,
+                                pal.faint,
+                                None,
+                                &format!("{}", all_cards.len()),
+                                pal.secondary,
+                            );
+                            if resp.double_clicked() {
+                                it.rename_start = Some(col.id.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Rename").clicked() {
+                                    it.rename_start = Some(col.id.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Move left").clicked() {
+                                    it.move_col = Some((col.id.clone(), -1));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Move right").clicked() {
+                                    it.move_col = Some((col.id.clone(), 1));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Collapse").clicked() {
+                                    it.toggle_collapse = Some(col.id.clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Delete column (cards move to the first column)").clicked() {
+                                    it.delete_col = Some(col.id.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::icon_button(ui, pal, Icon::Plus, "New card in this column").clicked() {
+                                        it.create_in = Some(col.id.clone());
+                                    }
+                                },
+                            );
+                        },
+                    );
+                }
+                ui.add_space(tokens::S2);
 
-                        // ---- cards in this column's drop zone ----
-                        let mut card_rects: Vec<(String, egui::Rect)> = Vec::new();
-                        let (zone, hover) = ui.dnd_drop_zone::<DragItem, _>(
-                            egui::Frame::none(),
-                            |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt(format!("col_scroll_{}", col.id))
-                                    .max_height((avail_h - 150.0).max(80.0))
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        ui.set_width(COL_W - 16.0);
-                                        if cards.is_empty() {
-                                            ui.label(
-                                                RichText::new(if filtering {
-                                                    "No cards match the filter."
-                                                } else {
-                                                    "No cards yet. Add one below, or drop a card here."
-                                                })
-                                                .size(12.0)
-                                                .color(pal.muted),
+                // ---- cards in this column's drop zone ----
+                // Header + gaps + quick-add reserve the rest.
+                let scroll_max = (avail_h
+                    - tokens::CONTROL_COMPACT_H
+                    - tokens::CONTROL_H
+                    - 2.0 * tokens::S2)
+                    .max(80.0);
+                let mut card_rects: Vec<(String, egui::Rect)> = Vec::new();
+                let (zone, hover) = ui.dnd_drop_zone::<DragItem, _>(
+                    egui::Frame::none(),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(format!("col_scroll_{}", col.id))
+                            .max_height(scroll_max)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                // Every card spans the full available
+                                // column width (whatever the scrollbar
+                                // leaves), never sized by its content.
+                                let card_content_w =
+                                    ui.available_width() - 2.0 * tokens::S3;
+                                if cards.is_empty() {
+                                    ui.label(
+                                        RichText::new(if filtering {
+                                            "No cards match the filter."
+                                        } else {
+                                            "No cards yet. Add one below, or drop a card here."
+                                        })
+                                        .size(tokens::TYPE_CAPTION.size)
+                                        .color(color::meta_on_canvas(pal.dark)),
+                                    );
+                                    ui.add_space(tokens::S1);
+                                }
+                                for card in &cards {
+                                    let inner = ui.dnd_drag_source(
+                                        egui::Id::new(("card", &card.card_id)),
+                                        DragItem::Card(card.card_id.clone()),
+                                        |ui| {
+                                            task_card_face(
+                                                ui,
+                                                pal,
+                                                &card.title,
+                                                &card.priority,
+                                                card.start_date.as_deref(),
+                                                card.due_date.as_deref(),
+                                                !card.description.trim().is_empty(),
+                                                card.status == "done",
+                                                card_content_w,
                                             );
-                                            ui.add_space(4.0);
-                                        }
-                                        for card in &cards {
-                                            let inner = ui.dnd_drag_source(
-                                                egui::Id::new(("card", &card.card_id)),
-                                                DragItem::Card(card.card_id.clone()),
-                                                |ui| {
-                                                    task_card_face(
-                                                        ui,
-                                                        pal,
-                                                        &card.title,
-                                                        &card.priority,
-                                                        card.start_date.as_deref(),
-                                                        card.due_date.as_deref(),
-                                                        !card.description.trim().is_empty(),
-                                                        card.status == "done",
-                                                        COL_W - 36.0,
-                                                    );
-                                                },
-                                            );
-                                            card_rects.push((card.card_id.clone(), inner.response.rect));
-                                            if inner.response.clicked() {
-                                                it.open_task = Some(card.task_id.clone());
+                                        },
+                                    );
+                                    card_rects.push((card.card_id.clone(), inner.response.rect));
+                                    if inner.response.clicked() {
+                                        it.open_task = Some(card.task_id.clone());
+                                    }
+                                    inner.response.context_menu(|ui| {
+                                        ui.label(
+                                            RichText::new("Move to")
+                                                .size(tokens::TYPE_CAPTION.size)
+                                                .color(pal.secondary),
+                                        );
+                                        for (cid, cname) in &other_columns {
+                                            if ui.button(cname).clicked() {
+                                                it.menu_move = Some((card.card_id.clone(), cid.clone()));
+                                                ui.close_menu();
                                             }
-                                            inner.response.context_menu(|ui| {
-                                                ui.label(RichText::new("Move to").size(11.5).color(pal.muted));
-                                                for (cid, cname) in &other_columns {
-                                                    if ui.button(cname).clicked() {
-                                                        it.menu_move = Some((card.card_id.clone(), cid.clone()));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                            ui.add_space(8.0);
                                         }
                                     });
-                            },
-                        );
-                        if hover.is_some() {
-                            ui.painter().rect_stroke(
-                                zone.response.rect,
-                                crate::theme::R_MD,
-                                egui::Stroke::new(1.5, pal.accent),
-                            );
-                        }
-                        if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
-                            if let DragItem::Card(card_id) = &*payload {
-                                let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
-                                let others: Vec<&egui::Rect> = card_rects
-                                    .iter()
-                                    .filter(|(cid, _)| cid != card_id)
-                                    .map(|(_, rect)| rect)
-                                    .collect();
-                                let index = others
-                                    .iter()
-                                    .position(|rect| pos.y < rect.center().y)
-                                    .unwrap_or(others.len());
-                                it.drop_move = Some((card_id.clone(), col.id.clone(), index));
-                            }
-                        }
+                                    ui.add_space(tokens::S2);
+                                }
+                            });
+                    },
+                );
+                if hover.is_some() {
+                    ui.painter().rect_stroke(
+                        zone.response.rect,
+                        tokens::RADIUS_CARD,
+                        egui::Stroke::new(1.5, pal.accent),
+                    );
+                }
+                if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
+                    if let DragItem::Card(card_id) = &*payload {
+                        let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                        let others: Vec<&egui::Rect> = card_rects
+                            .iter()
+                            .filter(|(cid, _)| cid != card_id)
+                            .map(|(_, rect)| rect)
+                            .collect();
+                        let index = others
+                            .iter()
+                            .position(|rect| pos.y < rect.center().y)
+                            .unwrap_or(others.len());
+                        it.drop_move = Some((card_id.clone(), col.id.clone(), index));
+                    }
+                }
 
-                        ui.add_space(8.0);
-                        // ---- quick add ----
-                        let text = self.new_card_text.entry(col.id.clone()).or_default();
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(text)
-                                .hint_text("Add a card…")
-                                .desired_width(COL_W - 16.0),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            it.add_card_to = Some(col.id.clone());
-                        }
-                    });
+                ui.add_space(tokens::S2);
+                // ---- quick add ----
+                let text = self.new_card_text.entry(col.id.clone()).or_default();
+                let resp = text_input(ui, pal, text, "Add a card…", COL_W);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    it.add_card_to = Some(col.id.clone());
+                }
             },
         );
     }
@@ -862,17 +1001,17 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(crate::theme::R_LG)
-                    .inner_margin(egui::Margin::same(18.0)),
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S6)),
             )
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if creating { "New card" } else { "Card" })
-                            .size(12.0)
+                            .size(tokens::TYPE_CAPTION.size)
                             .strong()
-                            .color(pal.muted),
+                            .color(pal.secondary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::X, "Close").clicked() {
@@ -880,7 +1019,7 @@ impl SutraApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(tokens::S1);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.card_title_buf)
                         .font(egui::TextStyle::Heading)
@@ -888,9 +1027,9 @@ impl SutraApp {
                         .hint_text("Card title")
                         .desired_width(f32::INFINITY),
                 );
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
                 ui.checkbox(&mut self.card_done, "Mark complete");
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
 
                 // Column (board placement).
                 components::section_label(ui, &pal, "Column");
@@ -902,7 +1041,7 @@ impl SutraApp {
                         }
                     }
                 });
-                ui.add_space(12.0);
+                ui.add_space(tokens::S3);
 
                 // Priority.
                 components::section_label(ui, &pal, "Priority");
@@ -911,7 +1050,7 @@ impl SutraApp {
                     .position(|p| *p == self.card_priority)
                     .unwrap_or(0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(340.0, 28.0),
+                    egui::vec2(340.0, tokens::CONTROL_COMPACT_H),
                     egui::Layout::left_to_right(egui::Align::TOP),
                     |ui| {
                         if let Some(idx) = components::segmented(ui, &pal, &PRIORITY_LABELS, cur) {
@@ -919,7 +1058,7 @@ impl SutraApp {
                         }
                     },
                 );
-                ui.add_space(12.0);
+                ui.add_space(tokens::S3);
 
                 // Start + due dates (AD), each with its BS reading.
                 ui.horizontal_top(|ui| {
@@ -931,10 +1070,14 @@ impl SutraApp {
                                 .desired_width(120.0),
                         );
                         if let Some(label) = due_label(&self.card_start_buf) {
-                            ui.label(RichText::new(label).size(12.0).color(pal.secondary));
+                            ui.label(
+                                RichText::new(label)
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
+                            );
                         }
                     });
-                    ui.add_space(20.0);
+                    ui.add_space(tokens::S5);
                     ui.vertical(|ui| {
                         components::section_label(ui, &pal, "Due date");
                         ui.add(
@@ -943,17 +1086,21 @@ impl SutraApp {
                                 .desired_width(120.0),
                         );
                         if let Some(label) = due_label(&self.card_due_buf) {
-                            ui.label(RichText::new(label).size(12.0).color(pal.secondary));
+                            ui.label(
+                                RichText::new(label)
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
+                            );
                         } else if !self.card_due_buf.trim().is_empty() {
                             ui.label(
                                 RichText::new("Use YYYY-MM-DD")
-                                    .size(12.0)
-                                    .color(theme::DANGER),
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(color::error_text(pal.dark)),
                             );
                         }
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(tokens::S3);
 
                 // Notes — the work's context.
                 components::section_label(ui, &pal, "Notes");
@@ -964,10 +1111,14 @@ impl SutraApp {
                         .desired_rows(8),
                 );
                 if let Some(err) = &self.card_err {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
+                    ui.add_space(tokens::S2);
+                    ui.label(
+                        RichText::new(err)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(color::error_text(pal.dark)),
+                    );
                 }
-                ui.add_space(16.0);
+                ui.add_space(tokens::S4);
 
                 ui.horizontal(|ui| {
                     if !creating {
@@ -975,7 +1126,7 @@ impl SutraApp {
                             if ui
                                 .add(egui::Button::new(
                                     RichText::new("Delete this card for good?")
-                                        .color(theme::DANGER),
+                                        .color(color::error_text(pal.dark)),
                                 ))
                                 .clicked()
                             {

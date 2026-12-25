@@ -16,6 +16,7 @@ use crate::calendar::{self, today_ad, BS_MONTHS};
 use crate::components;
 use crate::schedule::{add_days, iso_of};
 use crate::theme::Palette;
+use crate::tokens::{self, color};
 
 pub const HOUR_H: f32 = 40.0;
 const GUTTER_W: f32 = 46.0;
@@ -214,7 +215,7 @@ impl SutraApp {
     fn cal_header_controls(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let seg = ui.allocate_ui(egui::vec2(228.0, 28.0), |ui| {
+            let seg = ui.allocate_ui(egui::vec2(228.0, tokens::CONTROL_COMPACT_H), |ui| {
                 components::segmented(ui, &pal, &["Week", "Month", "Day"], self.cal_mode as usize)
             });
             if let Some(m) = seg.inner {
@@ -236,19 +237,25 @@ impl SutraApp {
                 self.cal_scroll_pending = true;
                 self.reload_cal_events(false);
             }
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+            let (r, resp) = ui.allocate_exact_size(
+                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+                egui::Sense::click(),
+            );
             if resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, pal.hover);
+                ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
             }
-            crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
+            crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
             if resp.clicked() {
                 self.cal_step(1);
             }
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+            let (r, resp) = ui.allocate_exact_size(
+                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+                egui::Sense::click(),
+            );
             if resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, pal.hover);
+                ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
             }
-            crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
+            crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
             if resp.clicked() {
                 self.cal_step(-1);
             }
@@ -260,7 +267,7 @@ impl SutraApp {
         self.reload_cal_events(false);
 
         // ---- header ----
-        ui.add_space(8.0);
+        ui.add_space(tokens::S2);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,13 +277,22 @@ impl SutraApp {
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(tokens::S1);
         let narrow = ui.available_width() < 660.0;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new(self.cal_primary_line()).size(16.0).strong().color(pal.text));
+                ui.label(
+                    RichText::new(self.cal_primary_line())
+                        .size(tokens::TYPE_H3.size)
+                        .strong()
+                        .color(pal.text),
+                );
                 if !narrow {
-                    ui.label(RichText::new(self.cal_secondary_line()).size(12.0).color(pal.muted));
+                    ui.label(
+                        RichText::new(self.cal_secondary_line())
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(color::meta_on_canvas(pal.dark)),
+                    );
                 }
             });
             if !narrow {
@@ -284,11 +300,14 @@ impl SutraApp {
             }
         });
         if narrow {
-            ui.add_space(4.0);
+            ui.add_space(tokens::S1);
             ui.horizontal(|ui| {
                 self.cal_header_controls(ui);
             });
         }
+        // s4 between the toolbar and the day headers / month grid:
+        // the headers were crowding the controls above them.
+        ui.add_space(tokens::S4);
         match self.cal_mode {
             0 => {
                 let days = self.week_days();
@@ -365,6 +384,22 @@ fn hour_label(h: i64) -> String {
 /// Blend colour `a` toward colour `b` by t (0 = a, 1 = b). Used to
 /// soften the Saturday column and to dim past events (Skylight's
 /// "dim past events" calm cue).
+/// Soften a tint toward the workspace by t. In Glass the workspace
+/// is transparent, so blending toward it would darken the RGB;
+/// there the alpha is scaled down instead.
+fn faint_tint(pal: &Palette, c: egui::Color32, t: f32) -> egui::Color32 {
+    if pal.glass {
+        egui::Color32::from_rgba_unmultiplied(
+            c.r(),
+            c.g(),
+            c.b(),
+            (c.a() as f32 * (1.0 - t)) as u8,
+        )
+    } else {
+        blend(c, pal.workspace, t)
+    }
+}
+
 fn blend(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     egui::Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
@@ -440,85 +475,123 @@ impl SutraApp {
         let mut goto_day: Option<AdDate> = None;
 
         // ---- day headers ----
+        // Three caption/UI lines: weekday (16), BS date (20), AD
+        // date (16), plus s1 under. Today's disc circles the day
+        // number only, sized to the number, with an s1 gap before
+        // the month word — the old fixed-radius disc (0.92 * font
+        // size) overran a two-digit number and covered "Poush".
+        let header_h = tokens::TYPE_CAPTION.line_height
+            + tokens::TYPE_UI.line_height
+            + tokens::TYPE_CAPTION.line_height
+            + tokens::S1;
+        let meta = color::meta_on_canvas(pal.dark);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            ui.allocate_exact_size(egui::vec2(GUTTER_W, 46.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(GUTTER_W, header_h), egui::Sense::hover());
             for day in days {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(col_w, 52.0), egui::Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(col_w, header_h), egui::Sense::click());
                 let is_today = *day == today;
                 let p = ui.painter();
                 let cx = rect.center().x;
                 let wd = weekday_name(*day);
                 p.text(
-                    egui::pos2(cx, rect.top() + 2.0),
+                    egui::pos2(cx, rect.top()),
                     egui::Align2::CENTER_TOP,
-                    if col_w >= 78.0 { wd } else { &wd[..3] },
-                    egui::FontId::proportional(9.5),
-                    pal.muted,
+                    if col_w >= 96.0 { wd } else { &wd[..3] },
+                    tokens::TYPE_CAPTION.font_id(),
+                    meta,
                 );
+                let date_y = rect.top() + tokens::TYPE_CAPTION.line_height;
                 if let Some(bs) = bs_of(*day) {
                     // Very narrow columns show the day number only —
                     // the month is already in the header line above.
-                    // Today gets a filled disc behind its number (the
-                    // reference calendars' unmistakable marker).
                     let num = bs.day.to_string();
-                    let size = if col_w < 84.0 && col_w >= 64.0 { 11.0 } else { 13.0 };
+                    let role = if col_w < 84.0 {
+                        tokens::TYPE_CAPTION
+                    } else {
+                        tokens::TYPE_UI
+                    };
+                    let month = if col_w >= 64.0 {
+                        BS_MONTHS[(bs.month - 1) as usize]
+                    } else {
+                        ""
+                    };
                     if is_today {
-                        let month = if col_w >= 64.0 {
-                            BS_MONTHS[(bs.month - 1) as usize]
-                        } else {
-                            ""
-                        };
+                        let (disc_fill, disc_text) = color::today_disc(pal.dark);
                         let num_g = ui.fonts(|f| {
-                            f.layout_no_wrap(num.clone(), egui::FontId::proportional(size), crate::theme::CREAM)
+                            f.layout_no_wrap(num.clone(), role.font_id(), disc_text)
                         });
-                        let mon_g = if month.is_empty() {
+                        let mut mon_g = if month.is_empty() {
                             None
                         } else {
                             Some(ui.fonts(|f| {
-                                f.layout_no_wrap(month.to_string(), egui::FontId::proportional(size), pal.accent)
+                                f.layout_no_wrap(
+                                    month.to_string(),
+                                    role.font_id(),
+                                    color::today_word(pal.dark),
+                                )
                             }))
                         };
-                        let num_w = num_g.size().x;
-                        let total = num_w
-                            + mon_g.as_ref().map(|g| 4.0 + g.size().x).unwrap_or(0.0);
+                        // Disc diameter fits the number with s1 of
+                        // padding each side, never under 20px.
+                        let disc_d = (num_g.size().x + 2.0 * tokens::S1).max(20.0);
+                        // A long month name in a narrow column
+                        // would spill into the neighbouring day;
+                        // the header line already names the month.
+                        if let Some(g) = &mon_g {
+                            if disc_d + tokens::S1 + g.size().x > col_w {
+                                mon_g = None;
+                            }
+                        }
+                        let total = disc_d
+                            + mon_g.as_ref().map(|g| tokens::S1 + g.size().x).unwrap_or(0.0);
                         let start_x = cx - total / 2.0;
-                        let cy = rect.top() + 15.0 + size * 0.62;
+                        let cy = date_y + tokens::TYPE_UI.line_height / 2.0;
                         p.circle_filled(
-                            egui::pos2(start_x + num_w / 2.0, cy),
-                            size * 0.92,
-                            pal.accent,
+                            egui::pos2(start_x + disc_d / 2.0, cy),
+                            disc_d / 2.0,
+                            disc_fill,
                         );
-                        p.galley(egui::pos2(start_x, rect.top() + 15.0), num_g, crate::theme::CREAM);
+                        // Number centred in the disc; month word
+                        // starts exactly s1 after the disc edge.
+                        let num_pos = egui::pos2(
+                            start_x + (disc_d - num_g.size().x) / 2.0,
+                            cy - num_g.size().y / 2.0,
+                        );
+                        p.galley(num_pos, num_g, disc_text);
                         if let Some(g) = mon_g {
-                            p.galley(
-                                egui::pos2(start_x + num_w + 4.0, rect.top() + 15.0),
-                                g,
-                                pal.accent,
+                            let mon_pos = egui::pos2(
+                                start_x + disc_d + tokens::S1,
+                                cy - g.size().y / 2.0,
                             );
+                            p.galley(mon_pos, g, color::today_word(pal.dark));
                         }
                     } else {
-                        let label = if col_w < 64.0 {
+                        let label = if month.is_empty() {
                             num.clone()
                         } else {
-                            format!("{} {}", bs.day, BS_MONTHS[(bs.month - 1) as usize])
+                            format!("{} {}", bs.day, month)
                         };
                         p.text(
-                            egui::pos2(cx, rect.top() + 15.0),
-                            egui::Align2::CENTER_TOP,
+                            egui::pos2(cx, date_y + tokens::TYPE_UI.line_height / 2.0),
+                            egui::Align2::CENTER_CENTER,
                             label,
-                            egui::FontId::proportional(size),
+                            role.font_id(),
                             pal.text,
                         );
                     }
                 }
                 if col_w >= 64.0 {
                     p.text(
-                        egui::pos2(cx, rect.top() + 33.0),
+                        egui::pos2(
+                            cx,
+                            date_y + tokens::TYPE_UI.line_height,
+                        ),
                         egui::Align2::CENTER_TOP,
                         format!("{} {}", crate::calendar::AD_MONTHS[(day.month - 1) as usize], day.day),
-                        egui::FontId::proportional(10.5),
-                        pal.muted,
+                        tokens::TYPE_CAPTION.font_id(),
+                        meta,
                     );
                 }
                 if resp.clicked() && days.len() > 1 {
@@ -599,16 +672,19 @@ impl SutraApp {
             .collect();
         let has_hidden = hidden.iter().any(|&n| n > 0);
         let rows = (vis_lanes + if has_hidden { 1 } else { 0 }).max(1);
-        let strip_h = rows as f32 * 23.0 + 7.0;
+        // Bar 24 (chip height) + s1 row gap, s1 above and below.
+        let bar_h = tokens::CHIP_H;
+        let row_step = bar_h + tokens::S1;
+        let strip_h = rows as f32 * row_step + tokens::S1;
         {
             let (strip, _) = ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
             let p = ui.painter();
             p.text(
-                strip.min + egui::vec2(GUTTER_W - 8.0, 5.0),
+                strip.min + egui::vec2(GUTTER_W - tokens::S2, tokens::S1),
                 egui::Align2::RIGHT_TOP,
                 "All-day",
-                egui::FontId::proportional(10.0),
-                pal.muted,
+                tokens::TYPE_CAPTION.font_id(),
+                meta,
             );
             for (idx, lane) in &placed {
                 if *lane >= 3 {
@@ -618,35 +694,43 @@ impl SutraApp {
                 let x0 = strip.left() + GUTTER_W + it.start as f32 * col_w;
                 let x1 = strip.left() + GUTTER_W + (it.end + 1) as f32 * col_w;
                 let r = egui::Rect::from_min_size(
-                    egui::pos2(x0 + 3.0, strip.top() + 3.0 + *lane as f32 * 23.0),
-                    egui::vec2(x1 - x0 - 6.0, 20.0),
+                    egui::pos2(x0 + 3.0, strip.top() + tokens::S1 + *lane as f32 * row_step),
+                    egui::vec2(x1 - x0 - 6.0, bar_h),
                 );
                 let resp = ui.interact(r, egui::Id::new(("cal_bar", idx)), egui::Sense::click());
-                p.rect_filled(r, 6.0, it.tint);
+                p.rect_filled(r, tokens::RADIUS_CHIP, it.tint);
                 let text_x = if it.task {
                     p.rect_stroke(
-                        egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(8.0, 8.0)),
+                        egui::Rect::from_min_size(
+                            r.min + egui::vec2(tokens::S2, tokens::S2),
+                            egui::vec2(tokens::S2, tokens::S2),
+                        ),
                         2.0,
                         egui::Stroke::new(1.2, pal.secondary),
                     );
-                    r.left() + 19.0
+                    r.left() + tokens::S2 + tokens::S2 + tokens::S1
                 } else {
-                    r.left() + 7.0
+                    r.left() + tokens::S2
                 };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
                     &it.label,
                     0.0,
                     egui::TextFormat {
-                        font_id: egui::FontId::proportional(10.5),
+                        font_id: tokens::TYPE_CAPTION.font_id(),
+                        line_height: Some(tokens::TYPE_CAPTION.line_height),
                         color: pal.text,
                         ..Default::default()
                     },
                 );
-                job.wrap.max_width = r.right() - text_x - 4.0;
+                job.wrap.max_width = r.right() - text_x - tokens::S1;
                 job.wrap.max_rows = 1;
                 let galley = ui.fonts(|f| f.layout_job(job));
-                p.galley(egui::pos2(text_x, r.top() + 3.5), galley, pal.text);
+                p.galley(
+                    egui::pos2(text_x, r.center().y - galley.size().y / 2.0),
+                    galley,
+                    pal.text,
+                );
                 if resp.clicked() {
                     actions.push(match &it.action {
                         CalAction::OpenEvent(ev) => CalAction::OpenEvent(ev.clone()),
@@ -660,11 +744,11 @@ impl SutraApp {
                     if *n > 0 {
                         let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
                         p.text(
-                            egui::pos2(x0 + 6.0, strip.top() + 3.0 + 3.0 * 23.0),
+                            egui::pos2(x0 + tokens::S2, strip.top() + tokens::S1 + 3.0 * row_step),
                             egui::Align2::LEFT_TOP,
                             format!("+{n} more"),
-                            egui::FontId::proportional(10.0),
-                            pal.muted,
+                            tokens::TYPE_CAPTION.font_id(),
+                            meta,
                         );
                     }
                 }
@@ -683,22 +767,31 @@ impl SutraApp {
                     egui::Sense::click(),
                 );
                 let p = ui.painter();
-                // Saturday shading (Nepal's weekly holiday), today
-                // column tint, column separators.
+                // Saturday shading (Nepal's weekly holiday) and the
+                // today column. Today's tint is faint — the header
+                // disc carries today — so it no longer competes
+                // with Saturday's warmer, stronger tint. When today
+                // is Saturday the two blend instead of one hiding
+                // the other.
                 for (di, day) in days.iter().enumerate() {
                     let x = rect.left() + GUTTER_W + di as f32 * col_w;
-                    if weekday_idx(*day) == 6 {
-                        p.rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
-                            0.0,
+                    let sat = weekday_idx(*day) == 6;
+                    let is_today = *day == today;
+                    let tint = match (sat, is_today) {
+                        (true, true) => Some(blend(
                             blend(pal.pink, pal.workspace, 0.55),
-                        );
-                    }
-                    if *day == today {
+                            pal.accent_bg,
+                            0.35,
+                        )),
+                        (true, false) => Some(blend(pal.pink, pal.workspace, 0.55)),
+                        (false, true) => Some(faint_tint(&pal, pal.accent_bg, 0.55)),
+                        (false, false) => None,
+                    };
+                    if let Some(tint) = tint {
                         p.rect_filled(
                             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
                             0.0,
-                            pal.accent_bg,
+                            tint,
                         );
                     }
                     p.vline(x, rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
@@ -714,11 +807,11 @@ impl SutraApp {
                     );
                     if h < 24 {
                         p.text(
-                            egui::pos2(rect.left() + GUTTER_W - 8.0, y + 3.0),
+                            egui::pos2(rect.left() + GUTTER_W - tokens::S2, y + tokens::S1),
                             egui::Align2::RIGHT_TOP,
                             hour_label(h),
-                            egui::FontId::proportional(10.0),
-                            pal.muted,
+                            tokens::TYPE_CAPTION.font_id(),
+                            meta,
                         );
                     }
                 }
@@ -753,17 +846,25 @@ impl SutraApp {
                             p.circle_filled(egui::pos2(x + 3.0, y), 3.0, crate::theme::ACCENT);
                         }
                     }
+                    // Time pill in the gutter, today-disc colours
+                    // (measured text pairing); HH:MM without the
+                    // suffix so caption text fits the gutter.
+                    let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     let pill = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 2.0, y - 8.0),
-                        egui::vec2(GUTTER_W - 6.0, 16.0),
+                        egui::pos2(rect.left() + 2.0, y - tokens::S5 / 2.0),
+                        egui::vec2(GUTTER_W - 6.0, tokens::S5),
                     );
-                    p.rect_filled(pill, 8.0, crate::theme::ACCENT);
+                    p.rect_filled(pill, tokens::S5 / 2.0, disc_fill);
+                    let now_label = fmt_minutes(now_min as i64);
+                    let now_label = now_label
+                        .trim_end_matches(" AM")
+                        .trim_end_matches(" PM");
                     p.text(
                         pill.center(),
                         egui::Align2::CENTER_CENTER,
-                        fmt_minutes(now_min as i64),
-                        egui::FontId::proportional(9.0),
-                        crate::theme::CREAM,
+                        now_label,
+                        tokens::TYPE_CAPTION.font_id(),
+                        disc_text,
                     );
                 }
                 // Timed events.
@@ -812,10 +913,13 @@ impl SutraApp {
                                 && (e as f32) <= now_min);
                         let tint = cat_tint(&pal, &ev.category, ev.color.as_deref());
                         let tint = if past { blend(tint, pal.surface, 0.5) } else { tint };
-                        let title_color = if past { pal.muted } else { pal.text };
-                        p.rect_filled(r, crate::theme::R_SM, tint);
+                        // Past dimming is carried by the tint;
+                        // text stays at text-2 (muted on these
+                        // tints measures under 4.5:1).
+                        let title_color = if past { pal.secondary } else { pal.text };
+                        p.rect_filled(r, tokens::RADIUS_CONTROL, tint);
                         if is_dragged {
-                            p.rect_stroke(r, 6.0, egui::Stroke::new(1.6, pal.accent));
+                            p.rect_stroke(r, tokens::RADIUS_CONTROL, egui::Stroke::new(1.6, pal.accent));
                         }
                         // Edge in a deeper shade of the event's own
                         // category tint (not a uniform accent bar).
@@ -837,7 +941,8 @@ impl SutraApp {
                             &title,
                             0.0,
                             egui::TextFormat {
-                                font_id: egui::FontId::proportional(11.0),
+                                font_id: tokens::TYPE_CAPTION.font_id(),
+                                line_height: Some(tokens::TYPE_CAPTION.line_height),
                                 color: title_color,
                                 ..Default::default()
                             },
@@ -847,16 +952,17 @@ impl SutraApp {
                                 &format!("\n{} – {}", fmt_minutes(s), fmt_minutes(e)),
                                 0.0,
                                 egui::TextFormat {
-                                    font_id: egui::FontId::proportional(9.5),
-                                    color: if past { pal.muted } else { pal.secondary },
+                                    font_id: tokens::TYPE_CAPTION.font_id(),
+                                    line_height: Some(tokens::TYPE_CAPTION.line_height),
+                                    color: pal.secondary,
                                     ..Default::default()
                                 },
                             );
                         }
-                        job.wrap.max_width = r.width() - 12.0;
+                        job.wrap.max_width = r.width() - tokens::S3;
                         job.wrap.max_rows = if r.height() >= 36.0 { 2 } else { 1 };
                         let galley = ui.fonts(|f| f.layout_job(job));
-                        p.galley(r.min + egui::vec2(8.0, 3.0), galley, pal.text);
+                        p.galley(r.min + egui::vec2(tokens::S2, tokens::S1), galley, pal.text);
                         if resp.drag_stopped() && is_dragged {
                             actions.push(CalAction::CommitDrag {
                                 id: ev.id.clone(),
@@ -1052,14 +1158,14 @@ impl SutraApp {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(crate::theme::R_LG)
-                    .inner_margin(egui::Margin::same(18.0)),
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S6)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if editing { "Event" } else { "New event" })
-                            .size(17.0)
+                            .size(tokens::TYPE_H3.size)
                             .strong()
                             .color(pal.text),
                     );
@@ -1069,7 +1175,7 @@ impl SutraApp {
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.ev_title)
@@ -1077,14 +1183,14 @@ impl SutraApp {
                             .desired_width(f32::INFINITY)
                             .font(egui::TextStyle::Heading),
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
                     ui.checkbox(&mut self.ev_all_day, "All-day");
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
 
                     // Dates: AD and BS fields kept in sync both ways.
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Start · AD").size(11.0).color(pal.muted));
+                            ui.label(RichText::new("Start · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.ev_ad_start)
                                     .desired_width(150.0),
@@ -1096,7 +1202,7 @@ impl SutraApp {
                                     }
                                 }
                             }
-                            ui.label(RichText::new("Start · BS").size(11.0).color(pal.muted));
+                            ui.label(RichText::new("Start · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.ev_bs_start)
                                     .desired_width(150.0),
@@ -1109,9 +1215,9 @@ impl SutraApp {
                                 }
                             }
                         });
-                        ui.add_space(16.0);
+                        ui.add_space(tokens::S4);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("End · AD").size(11.0).color(pal.muted));
+                            ui.label(RichText::new("End · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.ev_ad_end)
                                     .desired_width(150.0),
@@ -1123,7 +1229,7 @@ impl SutraApp {
                                     }
                                 }
                             }
-                            ui.label(RichText::new("End · BS").size(11.0).color(pal.muted));
+                            ui.label(RichText::new("End · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.ev_bs_end)
                                     .desired_width(150.0),
@@ -1137,45 +1243,47 @@ impl SutraApp {
                             }
                         });
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
 
                     if !self.ev_all_day {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("Start time").size(11.0).color(pal.muted));
+                                ui.label(RichText::new("Start time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                                 ui.add(egui::TextEdit::singleline(&mut self.ev_start_time).desired_width(110.0));
                             });
-                            ui.add_space(12.0);
+                            ui.add_space(tokens::S3);
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("End time").size(11.0).color(pal.muted));
+                                ui.label(RichText::new("End time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                                 ui.add(egui::TextEdit::singleline(&mut self.ev_end_time).desired_width(110.0));
                             });
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(tokens::S2);
                     }
 
-                    ui.label(RichText::new("Category").size(11.0).color(pal.muted));
+                    ui.label(RichText::new("Category").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.horizontal_wrapped(|ui| {
                         for (key, label) in CATEGORIES {
                             let selected = self.ev_category == key;
                             let tint = cat_tint(&pal, key, None);
-                            let btn = egui::Button::new(RichText::new(label).size(12.0).color(pal.text))
+                            let btn = egui::Button::new(
+                                RichText::new(label).size(tokens::TYPE_CAPTION.size).color(pal.text),
+                            )
                                 .fill(if selected { tint } else { pal.faint })
-                                .rounding(crate::theme::R_MD);
+                                .rounding(tokens::RADIUS_CONTROL);
                             if ui.add(btn).clicked() {
                                 self.ev_category = key.to_string();
                             }
                         }
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
 
-                    ui.label(RichText::new("Location").size(11.0).color(pal.muted));
+                    ui.label(RichText::new("Location").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.ev_location)
                             .desired_width(f32::INFINITY),
                     );
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Notes").size(11.0).color(pal.muted));
+                    ui.add_space(tokens::S2);
+                    ui.label(RichText::new("Notes").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.add(
                         egui::TextEdit::multiline(&mut self.ev_desc)
                             .desired_width(f32::INFINITY)
@@ -1183,10 +1291,14 @@ impl SutraApp {
                     );
 
                     if let Some(err) = &self.ev_err {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(err.clone()).size(12.0).color(crate::theme::DANGER));
+                        ui.add_space(tokens::S2);
+                        ui.label(
+                            RichText::new(err.clone())
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(color::error_text(pal.dark)),
+                        );
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(tokens::S3);
                     ui.horizontal(|ui| {
                         if editing {
                             let label = if self.ev_delete_armed { "Confirm delete" } else { "Delete" };

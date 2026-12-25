@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, bs_weekday, days_in_bs_month, AdDate, BsDate};
 
+use crate::tokens::{self, color};
+
 pub const BS_MONTHS: [&str; 12] = [
     "Baisakh", "Jestha", "Ashadh", "Shrawan", "Bhadra", "Ashwin", "Kartik", "Mangsir", "Poush",
     "Magh", "Falgun", "Chaitra",
@@ -148,34 +150,44 @@ pub fn show(
         _ => String::new(),
     };
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+        let (r, resp) = ui.allocate_exact_size(
+            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            egui::Sense::click(),
+        );
         if resp.hovered() {
-            ui.painter().rect_filled(r, 6.0, pal.hover);
+            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
         }
-        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
+        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
         if resp.clicked() {
             state.step(-1);
         }
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+        let (r, resp) = ui.allocate_exact_size(
+            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            egui::Sense::click(),
+        );
         if resp.hovered() {
-            ui.painter().rect_filled(r, 6.0, pal.hover);
+            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
         }
-        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
+        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
         if resp.clicked() {
             state.step(1);
         }
-        ui.add_space(8.0);
+        ui.add_space(tokens::S2);
         ui.label(
             egui::RichText::new(format!(
                 "{} {}",
                 BS_MONTHS[(state.month - 1) as usize],
                 state.year
             ))
-            .size(19.0)
+            .size(tokens::TYPE_H2.size)
             .strong()
             .color(pal.text),
         );
-        ui.label(egui::RichText::new(ad_range).size(13.0).color(pal.muted));
+        ui.label(
+            egui::RichText::new(ad_range)
+                .size(tokens::TYPE_UI.size)
+                .color(color::meta_on_canvas(pal.dark)),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::components::secondary_button(ui, &pal, "Today").clicked() {
                 go_today = true;
@@ -190,7 +202,7 @@ pub fn show(
         }
     }
     if toolbar {
-        ui.add_space(12.0);
+        ui.add_space(tokens::S3);
     }
 
     let days = match days_in_bs_month(state.year, state.month) {
@@ -211,22 +223,23 @@ pub fn show(
     // Fit exactly: kill the parent layout's vertical item spacing first —
     // the default 6 px gap between week rows (~30 px over a month) is what
     // pushed the last row past the panel bottom at short window heights.
-    // Then reserve only the weekday header (22 px) in the height budget.
+    // Then reserve only the weekday header (s6) in the height budget.
     ui.spacing_mut().item_spacing.y = 0.0;
-    let cell_h = ((ui.available_height() - 22.0) / weeks as f32).clamp(52.0, 160.0);
+    let cell_h = ((ui.available_height() - tokens::S6) / weeks as f32).clamp(52.0, 160.0);
+    let meta = color::meta_on_canvas(pal.dark);
 
     // Weekday header
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         for wd in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] {
             let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(col_w, 22.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(col_w, tokens::S6), egui::Sense::hover());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 wd,
-                egui::FontId::proportional(11.5),
-                pal.muted,
+                tokens::TYPE_CAPTION.font_id(),
+                meta,
             );
         }
     });
@@ -252,77 +265,98 @@ pub fn show(
                 } else if resp.hovered() {
                     p.rect_filled(rect, 0.0, pal.hover);
                 }
-                // BS day number (large); today gets an accent disc.
-                let num_pos = rect.min + egui::vec2(9.0, 8.0);
+                // BS day number (H3); today gets a disc in the
+                // measured today colours (cream on clay was
+                // 2.94:1). Selected is carried by the cell fill;
+                // accent-coloured number text on it measured
+                // under 4.5:1, so the number stays text colour.
+                let num_pos = rect.min + egui::vec2(tokens::S2, tokens::S2);
                 if is_today {
+                    let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     let disc = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(4.0, 3.0),
-                        egui::vec2(27.0, 27.0),
+                        rect.min + egui::vec2(tokens::S1, tokens::S1),
+                        egui::vec2(tokens::CONTROL_COMPACT_H, tokens::CONTROL_COMPACT_H),
                     );
-                    p.circle_filled(disc.center(), 13.5, pal.accent);
+                    p.circle_filled(disc.center(), tokens::CONTROL_COMPACT_H / 2.0, disc_fill);
                     p.text(
                         disc.center(),
                         egui::Align2::CENTER_CENTER,
                         day.to_string(),
-                        egui::FontId::proportional(14.5),
-                        crate::theme::CREAM,
+                        tokens::TYPE_SOURCE.font_id(),
+                        disc_text,
                     );
                 } else {
                     p.text(
                         num_pos,
                         egui::Align2::LEFT_TOP,
                         day.to_string(),
-                        egui::FontId::proportional(15.0),
-                        if is_selected { pal.accent } else { pal.text },
+                        tokens::TYPE_H3.font_id(),
+                        pal.text,
                     );
                 }
-                // AD date (small, muted) under the BS number.
+                // AD date (caption, meta) under the BS number.
                 if let Some(ad) = bs_to_ad(bs).ok() {
                     p.text(
-                        rect.min + egui::vec2(9.0, 30.0),
+                        rect.min
+                            + egui::vec2(
+                                tokens::S2,
+                                tokens::S2 + tokens::TYPE_H3.line_height,
+                            ),
                         egui::Align2::LEFT_TOP,
                         format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
-                        egui::FontId::proportional(10.5),
-                        pal.muted,
+                        tokens::TYPE_CAPTION.font_id(),
+                        meta,
                     );
                 }
                 // Annotations: up to two quiet pills, then "+n more".
                 if let Some(notes) = annotations.get(&(state.year, state.month, day)) {
-                    let mut y = rect.top() + 50.0;
+                    let mut y = rect.top()
+                        + tokens::S2
+                        + tokens::TYPE_H3.line_height
+                        + tokens::TYPE_CAPTION.line_height
+                        + tokens::S1;
                     for (i, note) in notes.iter().enumerate() {
                         if i == 2 {
                             p.text(
-                                egui::pos2(rect.left() + 9.0, y),
+                                egui::pos2(rect.left() + tokens::S2, y),
                                 egui::Align2::LEFT_TOP,
                                 format!("+{} more", notes.len() - 2),
-                                egui::FontId::proportional(10.5),
-                                pal.muted,
+                                tokens::TYPE_CAPTION.font_id(),
+                                meta,
                             );
                             break;
                         }
-                        if y + 17.0 > rect.bottom() - 2.0 {
+                        if y + tokens::S5 > rect.bottom() - tokens::S1 {
                             break;
                         }
                         let pill = egui::Rect::from_min_size(
-                            egui::pos2(rect.left() + 5.0, y),
-                            egui::vec2(rect.width() - 10.0, 16.0),
+                            egui::pos2(rect.left() + tokens::S1, y),
+                            egui::vec2(rect.width() - 2.0 * tokens::S1, tokens::S5),
                         );
-                        p.rect_filled(pill, 3.0, pal.faint);
+                        p.rect_filled(pill, tokens::RADIUS_CHIP, pal.faint);
                         let mut job = egui::text::LayoutJob::default();
                         job.append(
                             note,
                             0.0,
                             egui::TextFormat {
-                                font_id: egui::FontId::proportional(10.5),
+                                font_id: tokens::TYPE_CAPTION.font_id(),
+                                line_height: Some(tokens::TYPE_CAPTION.line_height),
                                 color: pal.secondary,
                                 ..Default::default()
                             },
                         );
-                        job.wrap.max_width = pill.width() - 10.0;
+                        job.wrap.max_width = pill.width() - 2.0 * tokens::S2;
                         job.wrap.max_rows = 1;
                         let galley = ui.fonts(|f| f.layout_job(job));
-                        p.galley(pill.min + egui::vec2(5.0, 2.5), galley, pal.secondary);
-                        y += 19.0;
+                        p.galley(
+                            egui::pos2(
+                                pill.left() + tokens::S2,
+                                pill.center().y - galley.size().y / 2.0,
+                            ),
+                            galley,
+                            pal.secondary,
+                        );
+                        y += tokens::S5 + tokens::S1;
                     }
                 }
                 if resp.clicked() {
@@ -368,13 +402,17 @@ pub fn compact(
     let ad_mode = display == 1;
     let full_mode = display == 2;
 
+    let meta = color::meta_on_canvas(pal.dark);
     // ---- header: prev / month name / next / Today ----
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        let (r, resp) = ui.allocate_exact_size(
+            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            egui::Sense::click(),
+        );
         if resp.hovered() {
-            ui.painter().rect_filled(r, 5.0, pal.hover);
+            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
         }
-        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary);
+        crate::icons::chevron_left(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary);
         if resp.clicked() {
             if ad_mode {
                 state.step_ad(-1);
@@ -392,15 +430,18 @@ pub fn compact(
         };
         ui.label(
             egui::RichText::new(title)
-                .size(13.0)
+                .size(tokens::TYPE_UI.size)
                 .strong()
                 .color(pal.text),
         );
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        let (r, resp) = ui.allocate_exact_size(
+            egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            egui::Sense::click(),
+        );
         if resp.hovered() {
-            ui.painter().rect_filled(r, 5.0, pal.hover);
+            ui.painter().rect_filled(r, tokens::RADIUS_CONTROL, pal.hover);
         }
-        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM)), pal.secondary, false);
+        crate::icons::chevron(ui.painter(), egui::Rect::from_center_size(r.center(), egui::vec2(tokens::ICON_SM, tokens::ICON_SM)), pal.secondary, false);
         if resp.clicked() {
             if ad_mode {
                 state.step_ad(1);
@@ -411,10 +452,14 @@ pub fn compact(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
-                    egui::Button::new(egui::RichText::new("Today").size(12.0).color(pal.secondary))
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::new(1.0, pal.border))
-                        .rounding(crate::theme::R_SM),
+                    egui::Button::new(
+                        egui::RichText::new("Today")
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CONTROL),
                 )
                 .clicked()
             {
@@ -425,7 +470,7 @@ pub fn compact(
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(tokens::S1);
 
     // ---- grid geometry ----
     // Cells are (primary label, secondary label, BS date) so all three
@@ -443,20 +488,20 @@ pub fn compact(
             .unwrap_or(0) as usize;
         (d, wd)
     };
-    let cell_w = ((ui.available_width() - 12.0) / 7.0).clamp(24.0, 36.0);
-    let cell_h = if full_mode { 36.0 } else { 24.0 };
+    let cell_w = ((ui.available_width() - 6.0 * tokens::S1) / 7.0).clamp(24.0, 36.0);
+    let cell_h = if full_mode { 36.0 } else { tokens::S6 };
     let cell = egui::vec2(cell_w, cell_h);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
         for wd in ["S", "M", "T", "W", "T", "F", "S"] {
             let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(cell_w, 24.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(cell_w, tokens::S6), egui::Sense::hover());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 wd,
-                egui::FontId::proportional(10.5),
-                pal.muted,
+                tokens::TYPE_CAPTION.font_id(),
+                meta,
             );
         }
     });
@@ -464,7 +509,7 @@ pub fn compact(
     let weeks = total_cells.div_ceil(7);
     for week in 0..weeks {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
             for col in 0..7 {
                 let idx = week * 7 + col;
                 if idx < first_weekday || idx >= total_cells {
@@ -489,39 +534,38 @@ pub fn compact(
                     rect.center(),
                     egui::vec2(side, side),
                 );
+                // Today square in the measured disc colours
+                // (cream on clay was 2.94:1).
+                let (disc_fill, disc_text) = color::today_disc(pal.dark);
                 if is_today {
-                    ui.painter().rect_filled(square, 6.0, pal.accent);
+                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, disc_fill);
                 } else if is_selected {
-                    ui.painter().rect_filled(square, 6.0, pal.accent_bg);
+                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, pal.accent_bg);
                     ui.painter().rect_stroke(
                         square,
-                        6.0,
+                        tokens::RADIUS_CONTROL,
                         egui::Stroke::new(1.0, pal.accent),
                     );
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(square, 6.0, pal.hover);
+                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, pal.hover);
                 }
-                let color = if is_today {
-                    crate::theme::CREAM
-                } else {
-                    pal.text
-                };
+                let color = if is_today { disc_text } else { pal.text };
                 if full_mode {
                     // BS big, AD small beneath.
                     ui.painter().text(
                         egui::pos2(rect.center().x, rect.top() + 11.0),
                         egui::Align2::CENTER_CENTER,
                         day.to_string(),
-                        egui::FontId::proportional(13.0),
+                        tokens::TYPE_UI.font_id(),
                         color,
                     );
                     if let Some(ad) = bs.and_then(|b| bs_to_ad(b).ok()) {
                         ui.painter().text(
-                            egui::pos2(rect.center().x, rect.bottom() - 8.0),
+                            egui::pos2(rect.center().x, rect.bottom() - tokens::S2),
                             egui::Align2::CENTER_CENTER,
                             format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
-                            egui::FontId::proportional(9.5),
-                            if is_today { crate::theme::CREAM } else { pal.muted },
+                            tokens::TYPE_CAPTION.font_id(),
+                            if is_today { disc_text } else { meta },
                         );
                     }
                 } else {
@@ -529,7 +573,7 @@ pub fn compact(
                         rect.center() + egui::vec2(0.0, -1.0),
                         egui::Align2::CENTER_CENTER,
                         day.to_string(),
-                        egui::FontId::proportional(12.5),
+                        tokens::TYPE_UI.font_id(),
                         color,
                     );
                 }
@@ -538,7 +582,7 @@ pub fn compact(
                         ui.painter().circle_filled(
                             egui::pos2(rect.center().x, rect.bottom() - 3.5),
                             1.8,
-                            if is_today { crate::theme::CREAM } else { pal.accent },
+                            if is_today { disc_text } else { pal.accent },
                         );
                     }
                     if resp.clicked() {
