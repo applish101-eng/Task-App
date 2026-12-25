@@ -479,7 +479,6 @@ impl SutraApp {
                             Icon::Switch,
                             "Switch vault",
                         );
-                        switcher_rect = Some(switch_resp.rect);
                         if switch_resp.clicked() {
                             switcher_clicked = true;
                         }
@@ -492,8 +491,16 @@ impl SutraApp {
                         );
                         if name_resp.clicked() {
                             switcher_clicked = true;
-                            switcher_rect = Some(name_resp.rect);
                         }
+                        // The trigger is icon + name as one rect,
+                        // full row height: hover opens the popup,
+                        // click pins it (Final Phase 2).
+                        switcher_rect = Some(
+                            switch_resp
+                                .rect
+                                .union(name_resp.rect)
+                                .expand2(egui::vec2(0.0, 2.0)),
+                        );
                         // Status dot: green saved/synced, orange
                         // unsynced/pending, red not connected/error.
                         let (shape, dot_color, dot_tip) = self.status_dot();
@@ -519,31 +526,49 @@ impl SutraApp {
                 });
             });
 
-        // Vault switcher popup, anchored above the bottom-left row:
-        // recent vaults (current marked), then open/create actions.
-        if switcher_clicked {
-            self.vault_menu_open = !self.vault_menu_open;
-        }
-        if self.vault_menu_open {
-            if let Some(anchor) = switcher_rect {
+        // Vault switcher popup (Final Phase 2): directly above
+        // the trigger, 4px gap, left edges aligned — anchored
+        // by its bottom-left pivot, so its real height decides
+        // where the top lands (the old height estimate floated
+        // it far above the button). Trigger + gap + popover are
+        // one hover area with a ~300ms close delay; clicking
+        // the trigger pins it; Esc/outside click closes it.
+        let now = ctx.input(|i| i.time);
+        self.vault_popup.tick(now);
+        if let Some(trigger) = switcher_rect {
+            let pointer = ctx.pointer_latest_pos();
+            if pointer.is_some_and(|pos| trigger.contains(pos)) {
+                self.vault_popup.trigger_hovered();
+            } else {
+                self.vault_popup.trigger_left();
+            }
+            if switcher_clicked {
+                self.vault_popup.toggle_pin();
+            }
+            if self.vault_popup.open {
                 let mut close_menu = false;
-                // Popup height estimate for anchoring above the row.
-                let rows = recent_vaults.len().max(1) + 3;
-                let est_h = rows as f32 * 40.0 + 24.0;
                 let area = egui::Area::new(egui::Id::new("vault_switcher_menu"))
                     .order(egui::Order::Foreground)
+                    .pivot(Align2::LEFT_BOTTOM)
                     .fixed_pos(egui::pos2(
-                        anchor.left(),
-                        (anchor.top() - est_h - 6.0).max(8.0),
+                        trigger.left(),
+                        trigger.top() - crate::tokens::POPUP_GAP,
                     ))
                     .show(ctx, |ui| {
                         egui::Frame::none()
                             .fill(pal.elevated)
                             .stroke(egui::Stroke::new(1.0, pal.border))
-                            .rounding(10.0)
-                            .inner_margin(egui::Margin::same(8.0))
+                            .rounding(crate::tokens::RADIUS_CARD)
+                            .shadow(egui::epaint::Shadow {
+                                offset: egui::vec2(0.0, 6.0),
+                                blur: 18.0,
+                                spread: 0.0,
+                                color: egui::Color32::from_black_alpha(90),
+                            })
+                            .inner_margin(egui::Margin::same(crate::tokens::S2))
                             .show(ui, |ui| {
                                 ui.set_width(240.0);
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 if recent_vaults.is_empty() {
                                     ui.label(
                                         RichText::new("No vaults yet")
@@ -563,9 +588,17 @@ impl SutraApp {
                                         egui::Sense::click(),
                                     );
                                     if is_current {
-                                        ui.painter().rect_filled(rect, 6.0, pal.accent_bg);
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            crate::tokens::RADIUS_CONTROL,
+                                            pal.accent_bg,
+                                        );
                                     } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, 6.0, pal.hover);
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            crate::tokens::RADIUS_CONTROL,
+                                            pal.hover,
+                                        );
                                     }
                                     ui.painter().text(
                                         egui::pos2(rect.left() + 8.0, rect.top() + 4.0),
@@ -593,7 +626,9 @@ impl SutraApp {
                                         close_menu = true;
                                     }
                                 }
+                                ui.add_space(crate::tokens::S1);
                                 ui.separator();
+                                ui.add_space(crate::tokens::S1);
                                 let item = |ui: &mut egui::Ui,
                                             icon: Icon,
                                             label: &str|
@@ -611,24 +646,31 @@ impl SutraApp {
                                 }
                             });
                     });
+                // One hover area: trigger, the gap between, and
+                // the popover (their bounding union).
+                let zone = trigger.union(area.response.rect);
+                if pointer.is_some_and(|pos| zone.contains(pos)) {
+                    self.vault_popup.pointer_inside();
+                } else if self.vault_popup.pointer_outside(now) {
+                    ctx.request_repaint_after_secs(
+                        crate::tokens::POPUP_CLOSE_DELAY_SECS as f32,
+                    );
+                }
                 let pressed_outside = ctx.input(|i| {
                     i.pointer.any_pressed()
-                        && i.pointer
-                            .interact_pos()
-                            .is_some_and(|pos| {
-                                !area.response.rect.contains(pos)
-                                    && !anchor.contains(pos)
-                            })
+                        && i.pointer.interact_pos().is_some_and(|pos| {
+                            !area.response.rect.contains(pos) && !trigger.contains(pos)
+                        })
                 });
                 if close_menu
                     || pressed_outside
                     || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 {
-                    self.vault_menu_open = false;
+                    self.vault_popup.close();
                 }
-            } else {
-                self.vault_menu_open = false;
             }
+        } else {
+            self.vault_popup.close();
         }
 
         // ---- apply intents ----

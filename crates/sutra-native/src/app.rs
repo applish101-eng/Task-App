@@ -226,8 +226,9 @@ pub struct SutraApp {
     /// QA: SUTRA_OPEN_SETTINGS=background scrolls Settings to the
     /// Background section on first open.
     pub settings_scroll_bg: bool,
-    /// Vault switcher popup (bottom of sidebar) open state.
-    pub vault_menu_open: bool,
+    /// Vault switcher popup (bottom of sidebar): hover opens,
+    /// click pins, Esc/outside click closes (Final Phase 2).
+    pub vault_popup: crate::components::HoverPopup,
     /// Recent vault roots, most recent first (persisted, max 6).
     pub recent_vaults: Vec<String>,
 
@@ -438,7 +439,14 @@ impl SutraApp {
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
             settings_scroll_bg: std::env::var("SUTRA_OPEN_SETTINGS")
                 .is_ok_and(|v| v == "background"),
-            vault_menu_open: false,
+            // QA hook: SUTRA_OPEN_VAULT_MENU=1 pins it open.
+            vault_popup: {
+                let mut popup = crate::components::HoverPopup::default();
+                if std::env::var("SUTRA_OPEN_VAULT_MENU").as_deref() == Ok("1") {
+                    popup.pin();
+                }
+                popup
+            },
             recent_vaults: Vec::new(),
             open_page_id: None,
             title_buf: String::new(),
@@ -2627,10 +2635,13 @@ impl SutraApp {
                         self.layout_dirty = true;
                     }
                     ui.add_space(tokens::S2);
-                    let resp = ui.add_sized(
-                        egui::vec2(104.0, tokens::CONTROL_COMPACT_H),
-                        egui::TextEdit::singleline(&mut self.bg.hex_buf)
-                            .font(egui::FontId::monospace(tokens::TYPE_UI.size)),
+                    let resp = components::text_input_font(
+                        ui,
+                        &pal,
+                        &mut self.bg.hex_buf,
+                        "#d97757",
+                        104.0,
+                        egui::FontId::monospace(tokens::TYPE_UI.size),
                     );
                     if resp.changed() {
                         match crate::background::parse_hex(&self.bg.hex_buf) {

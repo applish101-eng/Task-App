@@ -171,17 +171,21 @@ impl SutraApp {
 
                     components::section_label(ui, &pal, "Sync with a device");
                     ui.label(RichText::new("Address (LAN IP, Tailscale IP or name)").size(11.5).color(pal.muted));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sync_addr)
-                            .hint_text("e.g. 192.168.1.8 or 100.64.0.2")
-                            .desired_width(f32::INFINITY),
+                    components::text_input(
+                        ui,
+                        &pal,
+                        &mut self.sync_addr,
+                        "e.g. 192.168.1.8 or 100.64.0.2",
+                        f32::INFINITY,
                     );
                     ui.add_space(4.0);
                     ui.label(RichText::new("Pairing code (first time only)").size(11.5).color(pal.muted));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sync_code)
-                            .hint_text("6-digit code shown on the other device")
-                            .desired_width(f32::INFINITY),
+                    components::text_input(
+                        ui,
+                        &pal,
+                        &mut self.sync_code,
+                        "6-digit code shown on the other device",
+                        f32::INFINITY,
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {

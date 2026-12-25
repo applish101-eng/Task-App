@@ -8,7 +8,7 @@ use eframe::egui::{self, RichText};
 use sutra_core::calendar::{ad_to_bs, bs_weekday, format_bs_en, AdDate};
 
 use crate::app::SutraApp;
-use crate::board::{chip, task_card_face, DragItem};
+use crate::board::{task_card_face, DragItem};
 use crate::components;
 use crate::icons::Icon;
 use crate::theme::Palette;
@@ -274,6 +274,11 @@ impl SutraApp {
         // its name. Colour is for the work, not the chrome.
         let _ = is_saturday;
         let bg = if is_today { pal.elevated } else { pal.faint };
+        // Final Phase 2: 12px padding inside the column, 8px
+        // between items, and no box around the card list itself
+        // (the column surface is the only container; the drop
+        // zone is frameless except its drag-hover marker).
+        let inner_w = DAY_W - 2.0 * crate::tokens::S3;
         ui.allocate_ui_with_layout(
             egui::vec2(DAY_W, avail_h),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -285,40 +290,75 @@ impl SutraApp {
                     } else {
                         egui::Stroke::NONE
                     })
-                    .rounding(crate::theme::R_MD)
-                    .inner_margin(egui::Margin::same(8.0))
+                    .rounding(crate::tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(crate::tokens::S3))
                     .show(ui, |ui| {
-                        ui.set_width(DAY_W - 16.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(title)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(if is_today { pal.accent } else { pal.text }),
-                            );
-                            chip(ui, pal.surface, None, &format!("{}", tasks.len()), pal.muted);
-                        });
-                        ui.label(RichText::new(subtitle).size(11.5).color(pal.secondary));
-                        ui.add_space(8.0);
+                        ui.set_width(inner_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        // Title + count badge on one centre line:
+                        // the 20px pill centres on the title.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(inner_w, crate::tokens::BADGE_H),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = crate::tokens::S2;
+                                ui.label(
+                                    RichText::new(title)
+                                        .size(crate::tokens::TYPE_UI.size)
+                                        .strong()
+                                        .color(if is_today {
+                                            pal.accent
+                                        } else {
+                                            pal.text
+                                        }),
+                                );
+                                components::count_badge(ui, pal, tasks.len());
+                            },
+                        );
+                        ui.add_space(crate::tokens::S1);
+                        ui.label(
+                            RichText::new(subtitle)
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
+                        );
+                        ui.add_space(crate::tokens::S2);
 
-                        let (zone, hover) = ui.dnd_drop_zone::<DragItem, _>(
-                            egui::Frame::none(),
+                        // Header/subtitle/input/padding reserve;
+                        // the card list scrolls in what is left.
+                        let reserve = if iso.is_some() { 112.0 } else { 72.0 };
+                        let (zone, hover) = components::drop_zone::<DragItem, _>(
+                            ui,
                             |ui| {
                                 egui::ScrollArea::vertical()
-                                    .id_salt(format!("sched_scroll_{}", iso.as_deref().unwrap_or("none")))
-                                    .max_height((avail_h - 170.0).max(80.0))
+                                    .id_salt(format!(
+                                        "sched_scroll_{}",
+                                        iso.as_deref().unwrap_or("none")
+                                    ))
+                                    .max_height((avail_h - reserve).max(80.0))
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        ui.set_width(DAY_W - 16.0);
+                                        ui.set_width(inner_w);
+                                        ui.spacing_mut().item_spacing.y = 0.0;
                                         if tasks.is_empty() {
+                                            // A message, not an input:
+                                            // plain text, no box.
                                             ui.label(
                                                 RichText::new("Nothing scheduled.")
-                                                    .size(12.0)
-                                                    .color(pal.muted),
+                                                    .size(
+                                                        crate::tokens::TYPE_CAPTION
+                                                            .size,
+                                                    )
+                                                    .color(pal.secondary),
                                             );
-                                            ui.add_space(4.0);
+                                            // Breathing room, and a
+                                            // usable drop target on
+                                            // an empty day.
+                                            ui.add_space(crate::tokens::S6);
                                         }
-                                        for t in tasks {
+                                        for (i, t) in tasks.iter().enumerate() {
+                                            if i > 0 {
+                                                ui.add_space(crate::tokens::S2);
+                                            }
                                             let inner = ui.dnd_drag_source(
                                                 egui::Id::new(("sched", &t.id)),
                                                 DragItem::Task(t.id.clone()),
@@ -330,16 +370,19 @@ impl SutraApp {
                                                         &t.priority,
                                                         t.start_date.as_deref(),
                                                         t.due_date.as_deref(),
-                                                        !t.description.trim().is_empty(),
+                                                        !t.description
+                                                            .trim()
+                                                            .is_empty(),
                                                         t.status == "done",
-                                                        DAY_W - 36.0,
+                                                        inner_w
+                                                            - 2.0
+                                                                * crate::tokens::S3,
                                                     );
                                                 },
                                             );
                                             if inner.response.clicked() {
                                                 *open_task = Some(t.id.clone());
                                             }
-                                            ui.add_space(8.0);
                                         }
                                     });
                             },
@@ -347,24 +390,30 @@ impl SutraApp {
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
-                                10.0,
+                                crate::tokens::RADIUS_CARD,
                                 egui::Stroke::new(1.5, pal.accent),
                             );
                         }
-                        if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
+                        if let Some(payload) =
+                            zone.response.dnd_release_payload::<DragItem>()
+                        {
                             if let DragItem::Task(task_id) = &*payload {
                                 *reschedule = Some((task_id.clone(), iso.clone()));
                             }
                         }
 
                         if let Some(iso) = &iso {
-                            ui.add_space(8.0);
+                            ui.add_space(crate::tokens::S2);
                             let key = format!("sched_{iso}");
                             let text = self.new_card_text.entry(key).or_default();
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(text)
-                                    .hint_text("Add a task…")
-                                    .desired_width(DAY_W - 16.0),
+                            // Shared input: 32 high, 12 side
+                            // padding, placeholder centred.
+                            let resp = components::text_input(
+                                ui,
+                                pal,
+                                text,
+                                "Add a task…",
+                                inner_w,
                             );
                             if resp.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -408,12 +457,12 @@ impl SutraApp {
                         .collect();
                     let (dot, _bg) = crate::board::column_tint(&pal, &col.name, idx);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = crate::tokens::S2;
                         let (drect, _) =
                             ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                         ui.painter().circle_filled(drect.center(), 4.0, dot);
                         ui.label(RichText::new(&col.name).size(14.0).strong().color(pal.text));
-                        chip(ui, pal.faint, None, &format!("{}", cards.len()), pal.muted);
+                        components::count_badge(ui, &pal, cards.len());
                     });
                     ui.add_space(4.0);
                     if cards.is_empty() {
@@ -487,6 +536,10 @@ impl SutraApp {
                                                     .size(12.0)
                                                     .color(pal.secondary),
                                             );
+                                            // Breathing room, and a
+                                            // usable drop target on
+                                            // an empty day.
+                                            ui.add_space(crate::tokens::S6);
                                         }
                                     }
                                 },

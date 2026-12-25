@@ -88,76 +88,6 @@ pub fn column_tint(pal: &Palette, name: &str, index: usize) -> (Color32, Color32
     (dot, pal.faint)
 }
 
-/// Small pill used for due badges / counts / metadata: chip radius,
-/// s2 by s1 padding, caption text (skill §9 chip).
-pub fn chip(ui: &mut egui::Ui, bg: Color32, dot: Option<Color32>, text: &str, text_color: Color32) {
-    egui::Frame::none()
-        .fill(bg)
-        .rounding(tokens::RADIUS_CHIP)
-        .inner_margin(egui::Margin::symmetric(tokens::S2, tokens::S1))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens::S2;
-                if let Some(d) = dot {
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(tokens::S2, tokens::S2),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().circle_filled(rect.center(), tokens::S2 / 2.0, d);
-                }
-                ui.label(
-                    RichText::new(text)
-                        .size(tokens::TYPE_CAPTION.size)
-                        .color(text_color),
-                );
-            });
-        });
-}
-
-/// One-line text input at control height with the text vertically
-/// centred (skill §9 input: 32 high, padding 8x12, visible edge,
-/// clay ring on focus). egui's bare TextEdit sizes to its font and
-/// sits ~21px tall beside 32px buttons, so the field is framed and
-/// centred explicitly. `width` is the outer width.
-pub fn text_input(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    text: &mut String,
-    hint: &str,
-    width: f32,
-) -> egui::Response {
-    let inner_w = (width - 2.0 * tokens::S3).max(0.0);
-    let out = egui::Frame::none()
-        .fill(pal.well)
-        .stroke(egui::Stroke::new(1.0, pal.border))
-        .rounding(tokens::RADIUS_CONTROL)
-        .inner_margin(egui::Margin::symmetric(tokens::S3, 0.0))
-        .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(inner_w, tokens::CONTROL_H),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .frame(false)
-                            .hint_text(hint)
-                            .desired_width(inner_w)
-                            .font(tokens::TYPE_UI.font_id()),
-                    )
-                },
-            )
-            .inner
-        });
-    if out.inner.has_focus() {
-        ui.painter().rect_stroke(
-            out.response.rect,
-            tokens::RADIUS_CONTROL,
-            egui::Stroke::new(2.0, pal.accent),
-        );
-    }
-    out.inner
-}
-
 /// The scanning face shared by board and schedule cards. `width`
 /// is the content width; the card's outer width is `width` plus
 /// s3 padding on both sides, so callers pass column width minus
@@ -304,7 +234,7 @@ pub fn task_card_face(
                                 }
                                 _ => label,
                             };
-                            chip(ui, fill, None, &text, fg);
+                            components::badge_pill(ui, fill, fg, &text);
                         }
                     }
                     if has_notes {
@@ -398,7 +328,7 @@ impl SutraApp {
                 }
                 // Same 32px height as the buttons beside it, text
                 // vertically centred.
-                text_input(ui, &pal, &mut self.board_search, "Search cards", 160.0);
+                components::text_input(ui, &pal, &mut self.board_search, "Search cards", 160.0);
             });
         });
         if create_new {
@@ -442,7 +372,7 @@ impl SutraApp {
                         if components::secondary_button(ui, &pal, "Add").clicked() {
                             add_column = true;
                         }
-                        let resp = text_input(
+                        let resp = components::text_input(
                             ui,
                             &pal,
                             &mut self.new_column_text,
@@ -756,7 +686,7 @@ impl SutraApp {
                     let mut commit_name: Option<String> = None;
                     let mut cancel = false;
                     if let Some((_, buf)) = &mut self.renaming_column {
-                        let resp = text_input(ui, pal, buf, "Column name", COL_W);
+                        let resp = components::text_input(ui, pal, buf, "Column name", COL_W);
                         resp.request_focus();
                         if resp.lost_focus() {
                             if ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -791,16 +721,10 @@ impl SutraApp {
                                     .strong()
                                     .color(pal.text),
                             );
-                            // Count chip: faint fill on canvas,
-                            // text-2 on it (6.99:1 dark, 5.67:1
-                            // light; muted on surface was 3.83:1).
-                            chip(
-                                ui,
-                                pal.faint,
-                                None,
-                                &format!("{}", all_cards.len()),
-                                pal.secondary,
-                            );
+                            // Count badge: shared 20px pill,
+                            // centred on the column title by
+                            // this centre-aligned header row.
+                            components::count_badge(ui, pal, all_cards.len());
                             if resp.double_clicked() {
                                 it.rename_start = Some(col.id.clone());
                             }
@@ -848,8 +772,8 @@ impl SutraApp {
                     - 2.0 * tokens::S2)
                     .max(80.0);
                 let mut card_rects: Vec<(String, egui::Rect)> = Vec::new();
-                let (zone, hover) = ui.dnd_drop_zone::<DragItem, _>(
-                    egui::Frame::none(),
+                let (zone, hover) = components::drop_zone::<DragItem, _>(
+                    ui,
                     |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt(format!("col_scroll_{}", col.id))
@@ -940,7 +864,7 @@ impl SutraApp {
                 ui.add_space(tokens::S2);
                 // ---- quick add ----
                 let text = self.new_card_text.entry(col.id.clone()).or_default();
-                let resp = text_input(ui, pal, text, "Add a card…", COL_W);
+                let resp = components::text_input(ui, pal, text, "Add a card…", COL_W);
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     it.add_card_to = Some(col.id.clone());
                 }
@@ -1051,10 +975,12 @@ impl SutraApp {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         components::section_label(ui, &pal, "Start date");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.card_start_buf)
-                                .hint_text("YYYY-MM-DD")
-                                .desired_width(120.0),
+                        components::text_input(
+                            ui,
+                            &pal,
+                            &mut self.card_start_buf,
+                            "YYYY-MM-DD",
+                            120.0,
                         );
                         if let Some(label) = due_label(&self.card_start_buf) {
                             ui.label(
@@ -1067,10 +993,12 @@ impl SutraApp {
                     ui.add_space(tokens::S5);
                     ui.vertical(|ui| {
                         components::section_label(ui, &pal, "Due date");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.card_due_buf)
-                                .hint_text("YYYY-MM-DD")
-                                .desired_width(120.0),
+                        components::text_input(
+                            ui,
+                            &pal,
+                            &mut self.card_due_buf,
+                            "YYYY-MM-DD",
+                            120.0,
                         );
                         if let Some(label) = due_label(&self.card_due_buf) {
                             ui.label(

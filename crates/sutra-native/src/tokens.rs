@@ -36,6 +36,16 @@ pub const CONTROL_H: f32 = 32.0;
 pub const CONTROL_COMPACT_H: f32 = 28.0;
 pub const ROW_H: f32 = 32.0;
 pub const CHIP_H: f32 = 24.0;
+/// Count/due badge pill (Final Phase 2): 20 high, 6 side padding.
+/// 6 is off the spacing scale by explicit spec, like the 18 tab gap.
+pub const BADGE_H: f32 = 20.0;
+pub const BADGE_PAD_X: f32 = 6.0;
+/// Popup opens this far from its trigger (Final Phase 2): the
+/// trigger, the gap and the popover are one hover area.
+pub const POPUP_GAP: f32 = S1;
+/// Hover popup closes this long after the pointer leaves the
+/// trigger + gap + popover union (Final Phase 2).
+pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 pub const HIT_MIN: f32 = 28.0;
 

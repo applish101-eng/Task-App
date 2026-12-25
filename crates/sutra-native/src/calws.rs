@@ -1191,9 +1191,12 @@ impl SutraApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("Start · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.ev_ad_start)
-                                    .desired_width(150.0),
+                            let r = components::text_input(
+                                ui,
+                                &pal,
+                                &mut self.ev_ad_start,
+                                "YYYY-MM-DD",
+                                150.0,
                             );
                             if r.changed() {
                                 if let Some(ad) = parse_ad(&self.ev_ad_start) {
@@ -1203,9 +1206,12 @@ impl SutraApp {
                                 }
                             }
                             ui.label(RichText::new("Start · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.ev_bs_start)
-                                    .desired_width(150.0),
+                            let r = components::text_input(
+                                ui,
+                                &pal,
+                                &mut self.ev_bs_start,
+                                "YYYY-MM-DD",
+                                150.0,
                             );
                             if r.changed() {
                                 if let Some(bs) = parse_ad(&self.ev_bs_start) {
@@ -1218,9 +1224,12 @@ impl SutraApp {
                         ui.add_space(tokens::S4);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("End · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.ev_ad_end)
-                                    .desired_width(150.0),
+                            let r = components::text_input(
+                                ui,
+                                &pal,
+                                &mut self.ev_ad_end,
+                                "YYYY-MM-DD",
+                                150.0,
                             );
                             if r.changed() {
                                 if let Some(ad) = parse_ad(&self.ev_ad_end) {
@@ -1230,9 +1239,12 @@ impl SutraApp {
                                 }
                             }
                             ui.label(RichText::new("End · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.ev_bs_end)
-                                    .desired_width(150.0),
+                            let r = components::text_input(
+                                ui,
+                                &pal,
+                                &mut self.ev_bs_end,
+                                "YYYY-MM-DD",
+                                150.0,
                             );
                             if r.changed() {
                                 if let Some(bs) = parse_ad(&self.ev_bs_end) {
@@ -1249,12 +1261,12 @@ impl SutraApp {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("Start time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                                ui.add(egui::TextEdit::singleline(&mut self.ev_start_time).desired_width(110.0));
+                                components::text_input(ui, &pal, &mut self.ev_start_time, "HH:MM", 110.0);
                             });
                             ui.add_space(tokens::S3);
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("End time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                                ui.add(egui::TextEdit::singleline(&mut self.ev_end_time).desired_width(110.0));
+                                components::text_input(ui, &pal, &mut self.ev_end_time, "HH:MM", 110.0);
                             });
                         });
                         ui.add_space(tokens::S2);
@@ -1278,9 +1290,12 @@ impl SutraApp {
                     ui.add_space(tokens::S2);
 
                     ui.label(RichText::new("Location").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ev_location)
-                            .desired_width(f32::INFINITY),
+                    components::text_input(
+                        ui,
+                        &pal,
+                        &mut self.ev_location,
+                        "Location",
+                        f32::INFINITY,
                     );
                     ui.add_space(tokens::S2);
                     ui.label(RichText::new("Notes").size(tokens::TYPE_CAPTION.size).color(pal.secondary));

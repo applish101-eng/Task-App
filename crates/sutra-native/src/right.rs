@@ -237,26 +237,12 @@ impl SutraApp {
                         );
                     }
                     for kind in &stack {
-                        // dnd_drop_zone overrides its frame with the
-                        // inactive-widget fill/stroke; scope those to
-                        // nothing so panels stay borderless (tone
-                        // difference only, no outline).
-                        let (zone, hover) = ui
-                            .scope(|ui| {
-                                let v = &mut ui.style_mut().visuals;
-                                v.widgets.inactive.bg_fill =
-                                    egui::Color32::TRANSPARENT;
-                                v.widgets.inactive.bg_stroke = Stroke::NONE;
-                                ui.dnd_drop_zone::<SidePanelKind, _>(
-                                    egui::Frame::none(),
-                                    |ui| {
-                                        self.panel_card(
-                                            ui, &pal, *kind, &data, &mut it, false,
-                                        );
-                                    },
-                                )
-                            })
-                            .inner;
+                        // Frameless drop zone: panels stay
+                        // borderless (tone difference only).
+                        let (zone, hover) =
+                            components::drop_zone::<SidePanelKind, _>(ui, |ui| {
+                                self.panel_card(ui, &pal, *kind, &data, &mut it, false);
+                            });
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
@@ -285,23 +271,13 @@ impl SutraApp {
                             ui.ctx(),
                         )
                     {
-                        let (zone, hover) = ui
-                            .scope(|ui| {
-                                let v = &mut ui.style_mut().visuals;
-                                v.widgets.inactive.bg_fill =
-                                    egui::Color32::TRANSPARENT;
-                                v.widgets.inactive.bg_stroke = Stroke::NONE;
-                                ui.dnd_drop_zone::<SidePanelKind, _>(
-                                    egui::Frame::none(),
-                                    |ui| {
-                                        ui.allocate_exact_size(
-                                            egui::vec2(ui.available_width(), 24.0),
-                                            egui::Sense::hover(),
-                                        );
-                                    },
-                                )
-                            })
-                            .inner;
+                        let (zone, hover) =
+                            components::drop_zone::<SidePanelKind, _>(ui, |ui| {
+                                ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 24.0),
+                                    egui::Sense::hover(),
+                                );
+                            });
                         if hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
@@ -677,10 +653,12 @@ impl SutraApp {
                 // Enter adds, Esc cancels; no permanent input row.
                 if self.quick_add_open {
                     ui.add_space(4.0);
-                    let resp = ui.add_sized(
-                        [ui.available_width(), tokens::CONTROL_H],
-                        egui::TextEdit::singleline(&mut self.quick_task)
-                            .hint_text("Task for this date — Enter to add"),
+                    let resp = components::text_input(
+                        ui,
+                        pal,
+                        &mut self.quick_task,
+                        "Task for this date — Enter to add",
+                        f32::INFINITY,
                     );
                     if self.quick_add_focus {
                         resp.request_focus();

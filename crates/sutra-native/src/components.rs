@@ -190,6 +190,211 @@ pub fn secondary_button_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Respons
     resp
 }
 
+/// The one shared single-line input (Final Phase 2): 32 high,
+/// 12 side padding, text and placeholder vertically centred,
+/// visible edge, clay ring on focus (skill §9). Every standard
+/// field uses this — schedule/board quick-add, search cards,
+/// right-panel quick task, sync address/code, event/card dates,
+/// location, hex. The only single-line fields that are not this
+/// are heading-role titles (note/card/event title), the search
+/// palette field (16px, frameless inside its modal) and the
+/// inline tree rename (row-height, in place).
+/// `width` is the outer width; pass `f32::INFINITY` for full width.
+pub fn text_input(
+    ui: &mut Ui,
+    pal: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
+    text_input_font(ui, pal, text, hint, width, tokens::TYPE_UI.font_id())
+}
+
+/// `text_input` with a caller font (the hex field is mono).
+/// Same box, padding and centring either way.
+pub fn text_input_font(
+    ui: &mut Ui,
+    pal: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    font: FontId,
+) -> Response {
+    let width = if width.is_finite() {
+        width
+    } else {
+        ui.available_width()
+    };
+    let inner_w = (width - 2.0 * tokens::S3).max(0.0);
+    let out = egui::Frame::none()
+        .fill(pal.well)
+        .stroke(Stroke::new(1.0, pal.border))
+        .rounding(tokens::RADIUS_CONTROL)
+        .inner_margin(egui::Margin::symmetric(tokens::S3, 0.0))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(inner_w, tokens::CONTROL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .frame(false)
+                            .hint_text(hint)
+                            .desired_width(inner_w)
+                            .font(font),
+                    )
+                },
+            )
+            .inner
+        });
+    if out.inner.has_focus() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            tokens::RADIUS_CONTROL,
+            Stroke::new(2.0, pal.accent),
+        );
+    }
+    out.inner
+}
+
+/// The one shared badge pill (Final Phase 2): 20 high, 6 side
+/// padding, caption text centred on the pill. Count badges and
+/// due badges are this same pill with different colours.
+pub fn badge_pill(ui: &mut Ui, bg: Color32, fg: Color32, text: &str) {
+    let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+    let text_w = ui
+        .fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), fg))
+        .size()
+        .x;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(text_w + 2.0 * tokens::BADGE_PAD_X, tokens::BADGE_H),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, tokens::BADGE_H / 2.0, bg);
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, text, font, fg);
+}
+
+/// Count badge beside a column/group title: the shared pill in
+/// the neutral colours (text-2 on accent_bg; muted on a
+/// surface would be 3.83:1). Callers centre
+/// it on the title by putting both in a centre-aligned row.
+pub fn count_badge(ui: &mut Ui, pal: &Palette, count: usize) {
+    // accent_bg, not faint: the pill must read on canvas, on a
+    // faint schedule column and on an elevated today column.
+    badge_pill(ui, pal.accent_bg, pal.secondary, &format!("{count}"));
+}
+
+/// Frameless drag-and-drop zone. egui's `dnd_drop_zone` paints
+/// the inactive-widget fill/stroke over its frame whatever
+/// frame it is given — that was the stray box around the
+/// schedule card list (and around "Nothing scheduled."). Scope
+/// those visuals to nothing; callers paint their own hover
+/// marker while a drag is over the zone.
+pub fn drop_zone<Payload, R>(
+    ui: &mut Ui,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (egui::InnerResponse<R>, Option<std::sync::Arc<Payload>>)
+where
+    Payload: std::any::Any + Send + Sync,
+{
+    ui.scope(|ui| {
+        let v = &mut ui.style_mut().visuals;
+        v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.active.bg_fill = Color32::TRANSPARENT;
+        v.widgets.active.bg_stroke = Stroke::NONE;
+        ui.dnd_drop_zone::<Payload, _>(egui::Frame::none(), body)
+    })
+    .inner
+}
+
+/// Hover popup state (Final Phase 2), shared by the vault
+/// switcher and the note outline. The trigger, the 4px gap and
+/// the popover are one hover area: hovering the trigger opens,
+/// leaving the whole union starts a ~300ms close delay (so the
+/// pointer can cross the gap), re-entering cancels it. Clicking
+/// the trigger pins it open (pointer may leave); Esc or an
+/// outside click closes it outright.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HoverPopup {
+    pub open: bool,
+    pub pinned: bool,
+    close_at: Option<f64>,
+    /// After Esc/outside-click/choosing an item while the
+    /// pointer is still on the trigger, hover must not reopen
+    /// it instantly; suppression clears when the pointer
+    /// leaves the trigger.
+    hover_suppressed: bool,
+}
+
+impl HoverPopup {
+    /// Pointer is on the trigger: open (hover) and cancel any
+    /// pending close.
+    pub fn trigger_hovered(&mut self) {
+        if !self.hover_suppressed {
+            self.open = true;
+        }
+        self.close_at = None;
+    }
+
+    /// Pointer is no longer on the trigger.
+    pub fn trigger_left(&mut self) {
+        self.hover_suppressed = false;
+    }
+
+    /// Pointer is somewhere in the trigger + gap + popover union.
+    pub fn pointer_inside(&mut self) {
+        self.close_at = None;
+    }
+
+    /// Pointer left the union: close after the delay unless
+    /// pinned. Returns true when a repaint must be scheduled
+    /// for the deadline.
+    pub fn pointer_outside(&mut self, now: f64) -> bool {
+        if self.open && !self.pinned && self.close_at.is_none() {
+            self.close_at = Some(now + tokens::POPUP_CLOSE_DELAY_SECS);
+            return true;
+        }
+        false
+    }
+
+    /// Advance time; closes when the delay has elapsed.
+    pub fn tick(&mut self, now: f64) {
+        if !self.pinned && self.close_at.is_some_and(|t| now >= t) {
+            self.close();
+        }
+    }
+
+    /// Click on the trigger: pin open, or unpin (it then stays
+    /// until the pointer leaves the union).
+    pub fn toggle_pin(&mut self) {
+        if self.pinned {
+            self.pinned = false;
+        } else {
+            self.pin();
+        }
+    }
+
+    /// Open pinned (keyboard shortcut, QA hook).
+    pub fn pin(&mut self) {
+        self.open = true;
+        self.pinned = true;
+        self.close_at = None;
+        self.hover_suppressed = false;
+    }
+
+    /// Esc / outside click / choosing an item.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.pinned = false;
+        self.close_at = None;
+        self.hover_suppressed = true;
+    }
+}
+
 /// Task row: 32px (skill §4 row), hover fill with 8px inner
 /// padding, 16px checkbox visual in a 28px hit area centred on
 /// the title's first line, meta right-aligned. With a `DueState`
@@ -270,17 +475,19 @@ pub fn task_row_due(
             .size()
             .x;
         if let Some(state) = due_state {
+            // Same pill as count badges (badge_pill geometry),
+            // painted right-aligned in the row instead of flowed.
             let badge = tokens::due_badge(state, pal.dark);
-            meta_w = text_w + 2.0 * tokens::S2;
+            meta_w = text_w + 2.0 * tokens::BADGE_PAD_X;
             let badge_rect = Rect::from_min_size(
                 egui::pos2(
                     rect.right() - tokens::S2 - meta_w,
-                    rect.center().y - tokens::CHIP_H / 2.0,
+                    rect.center().y - tokens::BADGE_H / 2.0,
                 ),
-                egui::vec2(meta_w, tokens::CHIP_H),
+                egui::vec2(meta_w, tokens::BADGE_H),
             );
             ui.painter()
-                .rect_filled(badge_rect, tokens::RADIUS_CHIP, badge.bg);
+                .rect_filled(badge_rect, tokens::BADGE_H / 2.0, badge.bg);
             ui.painter()
                 .text(badge_rect.center(), Align2::CENTER_CENTER, m, font, badge.fg);
         } else {
@@ -519,3 +726,58 @@ pub fn nav_row_hint(
     );
     resp
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HoverPopup;
+
+    #[test]
+    fn hover_opens_and_close_waits_300ms() {
+        let mut p = HoverPopup::default();
+        assert!(!p.open);
+        p.trigger_hovered();
+        assert!(p.open && !p.pinned);
+        // Pointer crosses the gap: still open, delay running.
+        assert!(p.pointer_outside(10.0));
+        p.tick(10.29);
+        assert!(p.open, "must not close before ~300ms");
+        // Re-entering the popover cancels the close.
+        p.pointer_inside();
+        p.tick(11.0);
+        assert!(p.open);
+        // Leaving for good closes after the delay.
+        assert!(p.pointer_outside(11.0));
+        p.tick(11.30);
+        assert!(!p.open);
+    }
+
+    #[test]
+    fn click_pins_esc_closes() {
+        let mut p = HoverPopup::default();
+        p.trigger_hovered();
+        p.toggle_pin();
+        assert!(p.open && p.pinned);
+        // Pinned: pointer may leave, no close is scheduled.
+        assert!(!p.pointer_outside(0.0));
+        p.tick(100.0);
+        assert!(p.open);
+        // Second click unpins; leaving then closes it.
+        p.toggle_pin();
+        assert!(p.open && !p.pinned);
+        assert!(p.pointer_outside(100.0));
+        p.tick(100.31);
+        assert!(!p.open);
+        // Esc / outside click closes even when pinned, and
+        // hover does not reopen it while the pointer is still
+        // on the trigger.
+        p.pin();
+        p.close();
+        assert!(!p.open && !p.pinned);
+        p.trigger_hovered();
+        assert!(!p.open, "Esc while hovering must stay closed");
+        p.trigger_left();
+        p.trigger_hovered();
+        assert!(p.open);
+    }
+}
+
