@@ -2590,6 +2590,7 @@ impl SutraApp {
             ("Ctrl+K", "Search notes and tasks"),
             ("Ctrl+N", "New note in the open note's folder"),
             ("Ctrl+E", "Cycle Source / Split / Rendered"),
+            ("Ctrl+Shift+O", "Note outline"),
             ("Ctrl+B", "Toggle left sidebar"),
             ("Ctrl+Shift+B", "Toggle right panel"),
             ("↑ / ↓ + Enter", "Move and open in search"),

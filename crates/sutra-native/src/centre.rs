@@ -223,6 +223,55 @@ struct SplitSync {
     rail: RailState,
 }
 
+/// Note outline state (Phase 1), kept in egui temp data.
+/// Headings re-parse only when the buffer hash changes.
+#[derive(Clone, Default)]
+pub struct OutlineState {
+    hash: u64,
+    entries: Vec<crate::outline::OutlineEntry>,
+    open: bool,
+    keyboard: bool,
+    selected: usize,
+    pending: Option<usize>,
+    rnd_pos: Vec<(u8, f32)>,
+    qa_done: bool,
+}
+
+const OUTLINE_ID: &str = "lifeos_outline";
+/// Gutter reserved right of the editor for the resting rail.
+const OUTLINE_GUTTER: f32 = 48.0;
+const OUTLINE_POPOVER_W: f32 = 240.0;
+
+/// Ctrl+Shift+O (main.rs): toggle the outline popover.
+pub fn toggle_outline(ctx: &egui::Context) {
+    let id = egui::Id::new(OUTLINE_ID);
+    let mut st: OutlineState = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    st.open = !st.open;
+    st.keyboard = st.open;
+    ctx.data_mut(|d| d.insert_temp(id, st));
+}
+
+/// Align rendered heading y-positions to outline entries.
+/// A hidden leading H1 yields one fewer position: it maps to 0.
+fn outline_targets(
+    entries: &[crate::outline::OutlineEntry],
+    pos: &[(u8, f32)],
+) -> Vec<f32> {
+    let mut ys: Vec<f32> = pos
+        .iter()
+        .filter(|(l, _)| *l <= 3)
+        .map(|(_, y)| *y)
+        .collect();
+    if ys.len() + 1 == entries.len() {
+        ys.insert(0, 0.0);
+    }
+    ys.truncate(entries.len());
+    while ys.len() < entries.len() {
+        ys.push(ys.last().copied().unwrap_or(0.0));
+    }
+    ys
+}
+
 impl SutraApp {
     pub fn show_centre(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
@@ -455,17 +504,101 @@ impl SutraApp {
             }
         }
 
+        // ---- note outline (Phase 1) ----
+        let outline_id = egui::Id::new(OUTLINE_ID);
+        let mut outline: OutlineState =
+            ui.ctx().data(|d| d.get_temp(outline_id)).unwrap_or_default();
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.body_buf.hash(&mut h);
+            let hash = h.finish();
+            if hash != outline.hash {
+                outline.hash = hash;
+                outline.entries = crate::outline::parse_outline(&self.body_buf);
+                outline.selected = outline
+                    .selected
+                    .min(outline.entries.len().saturating_sub(1));
+            }
+        }
+        if !outline.qa_done {
+            outline.qa_done = true;
+            // QA hook: SUTRA_OUTLINE=open forces the popover.
+            if std::env::var("SUTRA_OUTLINE").as_deref() == Ok("open") {
+                outline.open = true;
+                outline.keyboard = true;
+            }
+        }
+        let has_outline = outline.entries.len() >= 2;
+        if !has_outline {
+            outline.open = false;
+        }
+        // Keyboard: arrows move, Enter jumps, Esc closes. Keys are
+        // consumed before the editor widgets see them.
+        if outline.open && has_outline {
+            let (down, up, enter, esc) = ui.ctx().input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                )
+            });
+            if down {
+                outline.selected =
+                    (outline.selected + 1).min(outline.entries.len() - 1);
+            }
+            if up {
+                outline.selected = outline.selected.saturating_sub(1);
+            }
+            if enter {
+                outline.pending = Some(outline.selected);
+                outline.open = false;
+            }
+            if esc {
+                outline.open = false;
+            }
+        }
+        // Gutter: reserve a rail right of the editor when it fits
+        // without squeezing the text (Split needs 360px panes);
+        // otherwise a single outline button is shown instead.
+        let editor_rect = ui.available_rect_before_wrap();
+        let gutter_fits = has_outline
+            && match mode {
+                EditorMode::Split => {
+                    editor_rect.width() >= 2.0 * SPLIT_PANE_MIN + tokens::S6 + OUTLINE_GUTTER
+                }
+                _ => editor_rect.width() >= 520.0,
+            };
+        if gutter_fits {
+            ui.set_max_width(editor_rect.width() - OUTLINE_GUTTER);
+        }
+        // Pending jump targets (one-shot scroll offsets).
+        let rnd_targets = outline_targets(&outline.entries, &outline.rnd_pos);
+        let (mut pending_rnd, mut pending_src) = (None, None);
+        if let Some(idx) = outline.pending.take() {
+            if let Some(entry) = outline.entries.get(idx) {
+                pending_rnd = rnd_targets.get(idx).copied();
+                pending_src = Some(entry.line as f32 * tokens::TYPE_SOURCE.line_height);
+            }
+        }
+        let mut cap_off = 0.0f32;
+        let mut cap_pos: Vec<(u8, f32)> = Vec::new();
+
         match mode {
             EditorMode::Rendered => {
                 let text = self.body_buf.clone();
-                Self::editor_scroll(ui, "editor_scroll", None, |ui| {
-                    crate::markdown::render(ui, &pal, &text, true);
+                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
+                    cap_pos =
+                        crate::markdown::render_heading_positions(ui, &pal, &text, true);
                 });
+                cap_off = off;
             }
             EditorMode::Source => {
-                Self::editor_scroll(ui, "editor_scroll", None, |ui| {
+                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_src, |ui| {
                     self.source_edit(ui, avail_h);
                 });
+                cap_off = off;
             }
             EditorMode::Split => {
                 // 24px gutter with a hairline; each pane reserves
@@ -473,7 +606,7 @@ impl SutraApp {
                 let pane_w = ((ui.available_width() - tokens::S6) / 2.0).max(0.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let pending_src = sync.pending_src.take();
+                    let pending_src = pending_src.or_else(|| sync.pending_src.take());
                     let (src_off, src_max) = ui
                         .allocate_ui_with_layout(
                             egui::vec2(pane_w, avail_h),
@@ -515,7 +648,7 @@ impl SutraApp {
                     );
 
                     let text = self.body_buf.clone();
-                    let pending_rnd = sync.pending_rnd.take();
+                    let pending_rnd = pending_rnd.or_else(|| sync.pending_rnd.take());
                     let (rnd_off, rnd_max) = ui
                         .allocate_ui_with_layout(
                             egui::vec2(pane_w, avail_h),
@@ -526,7 +659,9 @@ impl SutraApp {
                                     "editor_scroll_rnd",
                                     pending_rnd,
                                     |ui| {
-                                        crate::markdown::render(ui, &pal, &text, true);
+                                        cap_pos = crate::markdown::render_heading_positions(
+                                            ui, &pal, &text, true,
+                                        );
                                     },
                                 )
                             },
@@ -545,10 +680,297 @@ impl SutraApp {
                         }
                     }
                     sync.last_rnd = rnd_off;
+                    cap_off = rnd_off;
                 });
             }
         }
+        if !cap_pos.is_empty() {
+            outline.rnd_pos = cap_pos;
+        }
+        if has_outline {
+            self.outline_ui(ui, &pal, mode, editor_rect, gutter_fits, cap_off, &mut outline);
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(outline_id, outline));
         ui.ctx().data_mut(|d| d.insert_temp(sync_id, sync));
+    }
+
+    /// Resting rail (or fallback button) + popover for the note
+    /// outline. The rail sits in its own gutter right of the
+    /// editor, vertically centred; it never covers text or the
+    /// scrollbar. Hover or Ctrl+Shift+O opens the popover.
+    #[allow(clippy::too_many_arguments)]
+    fn outline_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        mode: EditorMode,
+        editor_rect: Rect,
+        gutter_fits: bool,
+        scroll_off: f32,
+        outline: &mut OutlineState,
+    ) {
+        let entries = outline.entries.clone();
+        // Current section from scroll position.
+        let targets = outline_targets(&entries, &outline.rnd_pos);
+        let current = entries
+            .iter()
+            .enumerate()
+            .rposition(|(i, e)| {
+                let y = match mode {
+                    EditorMode::Source => e.line as f32 * tokens::TYPE_SOURCE.line_height,
+                    _ => targets.get(i).copied().unwrap_or(0.0),
+                };
+                y <= scroll_off + tokens::S3
+            })
+            .unwrap_or(0);
+
+        // Anchor geometry: rail in the gutter, else a button at
+        // the editor's top-right (left of the scrollbar reserve).
+        let (anchor, rail_rect) = if gutter_fits {
+            let rail = Rect::from_min_size(
+                egui::pos2(editor_rect.right() - OUTLINE_GUTTER, editor_rect.top()),
+                egui::vec2(OUTLINE_GUTTER, editor_rect.height()),
+            );
+            (rail, Some(rail))
+        } else {
+            let btn = Rect::from_min_size(
+                egui::pos2(
+                    editor_rect.right() - tokens::S4 - tokens::HIT_MIN,
+                    editor_rect.top() + tokens::S2,
+                ),
+                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            );
+            (btn, None)
+        };
+        let anchor_resp = ui.interact(
+            anchor,
+            egui::Id::new("lifeos_outline_anchor"),
+            Sense::click(),
+        );
+        if let Some(rail) = rail_rect {
+            // Resting lines: longer for higher levels, current
+            // section brighter. Pitch compresses for long notes.
+            let n = entries.len() as f32;
+            let pitch = (editor_rect.height() * 0.6 / n).clamp(4.0, 12.0);
+            let total_h = pitch * n;
+            let y0 = rail.center().y - total_h / 2.0;
+            for (i, e) in entries.iter().enumerate() {
+                let w = match e.level {
+                    1 => tokens::S6,
+                    2 => tokens::S4,
+                    _ => tokens::S3,
+                };
+                let y = y0 + pitch * i as f32 + pitch / 2.0;
+                let color = if i == current {
+                    pal.text
+                } else if anchor_resp.hovered() || outline.open {
+                    pal.secondary
+                } else {
+                    tokens::color::meta_on_canvas(pal.dark)
+                };
+                ui.painter().hline(
+                    (rail.right() - tokens::S2 - w)..=(rail.right() - tokens::S2),
+                    y,
+                    Stroke::new(2.0, color),
+                );
+            }
+            if anchor_resp.hovered() && !outline.open {
+                outline.open = true;
+                outline.keyboard = false;
+                outline.selected = current;
+            }
+            if anchor_resp.clicked() {
+                if let Some(pos) = anchor_resp.interact_pointer_pos() {
+                    let idx = ((pos.y - y0) / pitch).floor() as i32;
+                    if idx >= 0 && (idx as usize) < entries.len() {
+                        outline.pending = Some(idx as usize);
+                        outline.open = false;
+                    }
+                }
+            }
+        } else {
+            // Fallback button: three outline lines, level widths.
+            if anchor_resp.hovered() || outline.open {
+                ui.painter()
+                    .rect_filled(anchor, tokens::RADIUS_CONTROL, pal.hover);
+            }
+            for (i, w) in [tokens::S4, tokens::S3, tokens::S2].iter().enumerate() {
+                let y = anchor.center().y + (i as f32 - 1.0) * 6.0;
+                ui.painter().hline(
+                    (anchor.center().x - tokens::S2)..=(anchor.center().x - tokens::S2 + w),
+                    y,
+                    Stroke::new(2.0, pal.secondary),
+                );
+            }
+            if anchor_resp.clicked() {
+                outline.open = !outline.open;
+                outline.keyboard = outline.open;
+                outline.selected = current;
+            }
+        }
+        anchor_resp.on_hover_text("Outline (Ctrl+Shift+O)");
+
+        if !outline.open {
+            return;
+        }
+        // Popover: level-2 elevation, left of the anchor.
+        let screen = ui.ctx().screen_rect();
+        let pop_h = (entries.len() as f32 * tokens::ROW_H + 2.0 * tokens::S4)
+            .min(screen.height() * 0.7);
+        let pop_pos = if gutter_fits {
+            egui::pos2(
+                (anchor.left() - OUTLINE_POPOVER_W - tokens::S2).max(screen.left() + tokens::S2),
+                (anchor.center().y - pop_h / 2.0)
+                    .clamp(screen.top() + tokens::S2, screen.bottom() - pop_h - tokens::S2),
+            )
+        } else {
+            egui::pos2(
+                (anchor.right() - OUTLINE_POPOVER_W).max(screen.left() + tokens::S2),
+                anchor.bottom() + tokens::S2,
+            )
+        };
+        let mut jump: Option<usize> = None;
+        let mut hovered_row: Option<usize> = None;
+        let area = egui::Area::new(egui::Id::new("lifeos_outline_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 6.0),
+                        blur: 18.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(90),
+                    })
+                    .inner_margin(egui::Margin::same(tokens::S4))
+                    .show(ui, |ui| {
+                        ui.set_width(OUTLINE_POPOVER_W - 2.0 * tokens::S4);
+                        egui::ScrollArea::vertical()
+                            .max_height(pop_h - 2.0 * tokens::S4)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (i, e) in entries.iter().enumerate() {
+                                    let indent = tokens::S3 * (e.level - 1) as f32;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), tokens::ROW_H),
+                                        Sense::click(),
+                                    );
+                                    let selected = i == outline.selected;
+                                    if selected || resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            tokens::RADIUS_CONTROL,
+                                            pal.hover,
+                                        );
+                                    }
+                                    let color = if i == current || selected {
+                                        pal.text
+                                    } else {
+                                        pal.secondary
+                                    };
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(
+                                        &e.text,
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: tokens::TYPE_UI.font_id(),
+                                            line_height: Some(tokens::TYPE_UI.line_height),
+                                            color,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    job.wrap.max_width =
+                                        (rect.width() - indent - tokens::S2).max(40.0);
+                                    job.wrap.max_rows = 1;
+                                    let galley = ui.fonts(|f| f.layout_job(job));
+                                    ui.painter().galley(
+                                        egui::pos2(
+                                            rect.left() + indent,
+                                            rect.center().y - galley.size().y / 2.0,
+                                        ),
+                                        galley,
+                                        color,
+                                    );
+                                    if resp.hovered() {
+                                        hovered_row = Some(i);
+                                        outline.selected = i;
+                                        ui.ctx()
+                                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        jump = Some(i);
+                                    }
+                                    resp.on_hover_text(&e.text);
+                                    // Preview: first lines under the
+                                    // hovered/selected heading.
+                                    if (hovered_row == Some(i)
+                                        || (hovered_row.is_none() && selected))
+                                        && !e.preview.is_empty()
+                                    {
+                                        for line in &e.preview {
+                                            // Explicit line height +
+                                            // wrap width: plain labels
+                                            // overlapped wrapped lines.
+                                            let shown: String =
+                                                line.chars().take(110).collect();
+                                            let mut job = egui::text::LayoutJob::default();
+                                            job.append(
+                                                &shown,
+                                                0.0,
+                                                egui::TextFormat {
+                                                    font_id: tokens::TYPE_CAPTION.font_id(),
+                                                    // UI line height: caption
+                                                    // leading read cramped
+                                                    // in the popover preview.
+                                                    line_height: Some(
+                                                        tokens::TYPE_UI.line_height,
+                                                    ),
+                                                    color: pal.secondary,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            job.wrap.max_width = (ui.available_width()
+                                                - indent
+                                                - tokens::S2)
+                                                .max(40.0);
+                                            job.wrap.max_rows = 3;
+                                            let galley = ui.fonts(|f| f.layout_job(job));
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(
+                                                    ui.available_width(),
+                                                    galley.size().y,
+                                                ),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().galley(
+                                                egui::pos2(rect.left() + indent, rect.top()),
+                                                galley,
+                                                pal.secondary,
+                                            );
+                                        }
+                                        ui.add_space(tokens::S1);
+                                    }
+                                }
+                            });
+                    });
+            });
+        if let Some(idx) = jump {
+            outline.pending = Some(idx);
+            outline.open = false;
+            return;
+        }
+        // Hover-opened popovers close when the pointer leaves the
+        // anchor + popover union; keyboard-opened stay until
+        // Esc / Enter / Ctrl+Shift+O.
+        if !outline.keyboard {
+            let zone = anchor.union(area.response.rect);
+            if !ui.rect_contains_pointer(zone) {
+                outline.open = false;
+            }
+        }
     }
 
     /// Source editor: 14/22 mono (TYPE_SOURCE on every run via

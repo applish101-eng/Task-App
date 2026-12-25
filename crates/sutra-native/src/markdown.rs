@@ -737,11 +737,17 @@ fn render_blocks(
     blocks: &[Block],
     counter: &mut usize,
     base_color: egui::Color32,
+    heading_pos: &mut Vec<(u8, f32)>,
 ) {
     let mut prev: Option<&Block> = None;
     for block in blocks {
         ui.add_space(gap_before(block, prev));
-        render_block(ui, pal, block, counter, base_color);
+        if let Block::Heading(level, _) = block {
+            // Outline scroll target: content-space y of the
+            // heading (cursor top after its gap).
+            heading_pos.push((*level, ui.cursor().top()));
+        }
+        render_block(ui, pal, block, counter, base_color, heading_pos);
         prev = Some(block);
     }
 }
@@ -752,6 +758,7 @@ fn render_block(
     block: &Block,
     counter: &mut usize,
     base_color: egui::Color32,
+    heading_pos: &mut Vec<(u8, f32)>,
 ) {
     match block {
         Block::Heading(level, runs) => {
@@ -865,7 +872,7 @@ fn render_block(
                     bottom: 0.0,
                 })
                 .show(ui, |ui| {
-                    render_blocks(ui, pal, inner, counter, pal.secondary);
+                    render_blocks(ui, pal, inner, counter, pal.secondary, heading_pos);
                 });
             let r = resp.response.rect;
             ui.painter().rect_filled(
@@ -972,7 +979,34 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str, hide_leading_h1: boo
         strip_leading_h1(&mut blocks);
     }
     let mut counter = 0usize;
-    render_blocks(ui, pal, &blocks, &mut counter, pal.text);
+    let mut sink = Vec::new();
+    render_blocks(ui, pal, &blocks, &mut counter, pal.text, &mut sink);
+}
+
+/// Like `render`, but returns (level, content_y) for every
+/// heading painted, in document order. content_y is relative to
+/// the ui cursor top at entry, so it is a scroll offset target
+/// for the enclosing ScrollArea. A hidden leading H1 is absent
+/// (its outline entry scrolls to 0 — caller handles that).
+pub fn render_heading_positions(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    text: &str,
+    hide_leading_h1: bool,
+) -> Vec<(u8, f32)> {
+    let origin = ui.cursor().top();
+    if text.trim().is_empty() {
+        render(ui, pal, text, hide_leading_h1);
+        return Vec::new();
+    }
+    let mut blocks = parse(text);
+    if hide_leading_h1 {
+        strip_leading_h1(&mut blocks);
+    }
+    let mut counter = 0usize;
+    let mut pos = Vec::new();
+    render_blocks(ui, pal, &blocks, &mut counter, pal.text, &mut pos);
+    pos.into_iter().map(|(l, y)| (l, (y - origin).max(0.0))).collect()
 }
 
 // ---------- source tinting ----------

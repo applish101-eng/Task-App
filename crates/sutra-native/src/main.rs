@@ -18,6 +18,7 @@ mod fonts;
 mod icons;
 mod left;
 mod markdown;
+mod outline;
 mod pomodoro;
 mod right;
 mod schedule;
@@ -58,13 +59,14 @@ impl eframe::App for SutraApp {
         // Keyboard shortcuts: Ctrl+H home, Ctrl+K search overlay,
         // Ctrl+B left sidebar, Ctrl+Shift+B right sidebar,
         // Ctrl+E cycle editor views, Ctrl+N new note.
-        let (toggle_left, toggle_right, toggle_mode, new_note, go_home, toggle_search) =
+        let (toggle_left, toggle_right, toggle_mode, new_note, go_home, toggle_search, toggle_outline) =
             ctx.input(|i| {
                 let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl;
                 let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
                 let n = i.key_pressed(egui::Key::N) && i.modifiers.ctrl && !i.modifiers.shift;
                 let h = i.key_pressed(egui::Key::H) && i.modifiers.ctrl;
                 let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
+                let o = i.key_pressed(egui::Key::O) && i.modifiers.ctrl && i.modifiers.shift;
                 (
                     b && !i.modifiers.shift,
                     b && i.modifiers.shift,
@@ -72,6 +74,7 @@ impl eframe::App for SutraApp {
                     n,
                     h,
                     k,
+                    o,
                 )
             });
         if go_home {
@@ -89,6 +92,9 @@ impl eframe::App for SutraApp {
         }
         if toggle_mode {
             self.toggle_editor_mode();
+        }
+        if toggle_outline {
+            centre::toggle_outline(ctx);
         }
         if toggle_left {
             self.left_open = !self.left_open;
