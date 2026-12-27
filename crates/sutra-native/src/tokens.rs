@@ -143,7 +143,7 @@ pub const BLOCK_FOLD_SLOT: f32 = S6;
 pub const BLOCK_TOOLBAR_H: f32 = CONTROL_H;
 pub const BLOCK_TOOLBAR_BTN: f32 = HIT_MIN;
 pub const BLOCK_DROP_LINE_H: f32 = 2.0;
-pub const NOTE_COVER_H: f32 = 200.0;
+pub const NOTE_COVER_H: f32 = 160.0;
 pub const NOTE_ICON: f32 = 56.0;
 /// Icon / cover picker modal and its grid cells.
 pub const ICON_PICKER_W: f32 = 420.0;

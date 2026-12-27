@@ -1016,12 +1016,15 @@ impl SutraApp {
         let left = ui.cursor().left();
         let top = ui.cursor().top();
         let cover_h = if has_cover { tokens::NOTE_COVER_H } else { 0.0 };
+        // 12px from icon to title (Round 5 D).
         let icon_block_h = if has_icon {
             if has_cover {
-                tokens::NOTE_ICON / 2.0 + tokens::S2
+                tokens::NOTE_ICON / 2.0 + tokens::S3
             } else {
-                tokens::NOTE_ICON + tokens::S2
+                tokens::NOTE_ICON + tokens::S3
             }
+        } else if has_cover {
+            tokens::S3
         } else {
             0.0
         };
@@ -1032,7 +1035,6 @@ impl SutraApp {
         };
         let header_h = cover_h
             + icon_block_h
-            + tokens::CONTROL_H
             + tokens::TYPE_TITLE.line_height
             + desc_h
             + tokens::S2;
@@ -1042,6 +1044,11 @@ impl SutraApp {
         let hovered = pointer.is_some_and(|p| header_rect.contains(p))
             || std::env::var("SUTRA_HEADER_HOVER").as_deref() == Ok("1");
 
+        if !has_cover {
+            // Title starts 32px from the top (canvas 16 +
+            // this 16), Round 5 D.
+            ui.add_space(tokens::S4);
+        }
         // ---- cover ----
         if let Some(cover) = &cover {
             let (rect, resp) = ui.allocate_exact_size(
@@ -1265,10 +1272,14 @@ impl SutraApp {
             });
         }
 
-        // ---- hover add-actions (reserved row: no shift) ----
-        let (add_rect, _) = ui.allocate_exact_size(
+        if has_cover && !has_icon {
+            ui.allocate_exact_size(egui::vec2(width, icon_block_h), Sense::hover());
+        }
+        // ---- hover add-actions (overlay: no reserved row,
+        // body starts higher, Round 5 D) ----
+        let add_rect = Rect::from_min_size(
+            egui::pos2(left, ui.cursor().top() - tokens::CONTROL_H),
             egui::vec2(width, tokens::CONTROL_H),
-            Sense::hover(),
         );
         if hovered && (!has_icon || !has_cover || !has_desc) {
             let mut add_icon = false;
@@ -1384,7 +1395,7 @@ impl SutraApp {
                 }
             }
         }
-        ui.add_space(tokens::S2);
+        ui.add_space(tokens::S4);
         self.note_header_h = ui.cursor().top() - header_top;
     }
 }
