@@ -571,12 +571,12 @@ pub struct SutraApp {
     /// Panels folded to their header via the chevron (Round 3
     /// §2.1), persisted in ui.layout under panels.folded.
     pub panel_folded: std::collections::HashSet<SidePanelKind>,
-    /// Part A (A1): remembered calendar size choice in the
-    /// right column. None = automatic (one week under
-    /// RIGHT_CAL_WEEK_BELOW_H window height, full month
-    /// above); Some(true) = always the full month;
-    /// Some(false) = always one week. Persisted in ui.layout
-    /// under panels.cal_month ("auto" | "month" | "week").
+    /// Remembered calendar size choice in the right column.
+    /// None = the default, the full month at every height
+    /// (waa, 2026-12-27); Some(true) = full month chosen with
+    /// the chevron; Some(false) = folded to one week.
+    /// Persisted in ui.layout under panels.cal_month
+    /// ("auto" | "month" | "week").
     pub cal_month_choice: Option<bool>,
     /// Tab drag-to-reorder in flight: (tab index, x offset).
     /// Home (index 0) is pinned and never starts a drag.
@@ -1042,7 +1042,7 @@ impl SutraApp {
             }
         }
         // QA hook: SUTRA_CAL_MONTH=week|month|auto forces the
-        // right-column calendar size choice (A1 screenshots).
+        // right-column calendar size choice for screenshots.
         match std::env::var("SUTRA_CAL_MONTH").as_deref() {
             Ok("month") => app.cal_month_choice = Some(true),
             Ok("week") => app.cal_month_choice = Some(false),

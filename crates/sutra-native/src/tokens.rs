@@ -122,17 +122,20 @@ pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
 /// one week (panel header + date line + one to-do row).
 pub const RIGHT_ZONE_GAP: f32 = S5;
 pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
-/// Part A (A1): under this window height the right-column
-/// calendar defaults to one week so the To Do list is not
-/// starved; the chevron expands the month and the choice is
-/// remembered in ui.layout (`panels.cal_month`).
+/// The right-column calendar shows the FULL month by default
+/// at every window height (waa's call, 2026-12-27, overriding
+/// Part A's one-week-under-900 default). The chevron folds it
+/// to one week and the choice is remembered in ui.layout
+/// (`panels.cal_month`). Under this height the selected-date
+/// lines under the grid stay hidden (tight headers); that
+/// height belongs to the To Do list, which gets whatever the
+/// full month and the pinned timer leave it.
 pub const RIGHT_CAL_WEEK_BELOW_H: f32 = 900.0;
-/// Part A (A1): fully visible to-do rows the middle zone must
-/// show at 768px height with the calendar in one-week mode,
-/// and the floor it must never drop below with the month
-/// expanded. Rows are counted at the two-line panel height.
-pub const RIGHT_TODO_ROWS_MIN: usize = 5;
-pub const RIGHT_TODO_ROWS_EXPANDED_MIN: usize = 3;
+/// Floor the calendar may never squeeze the middle zone
+/// below, in fully visible two-line to-do rows under the
+/// panel header and "For <date>" line. Only a very short
+/// window reaches it; at 768px the full month leaves more.
+pub const RIGHT_TODO_ROWS_FLOOR: usize = 1;
 /// Right-panel to-do row heights (A2): one title line is the
 /// shared ROW_H; a second title line adds one UI line plus
 /// the S1 top/bottom padding; a date badge on its own line
