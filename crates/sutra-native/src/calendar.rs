@@ -384,12 +384,90 @@ pub fn show(
 /// user clicked, if any. `marked` days get a dot (tasks due or events
 /// that day). `display`: 0 = BS primary, 1 = AD primary, 2 = Full
 /// (BS big + AD small in every cell). Today keeps its clay marker.
+/// Week rows the compact grid needs for the displayed month.
+pub fn compact_weeks(state: &CalState, display: u8) -> usize {
+    let (days, first_weekday) = compact_grid(state, display);
+    (first_weekday + days as usize).div_ceil(7)
+}
+
+/// (days in displayed month, weekday of the 1st, Sunday = 0).
+fn compact_grid(state: &CalState, display: u8) -> (u32, usize) {
+    if display == 1 {
+        let first = AdDate { year: state.ad_year, month: state.ad_month, day: 1 };
+        let wd = ad_to_bs(first)
+            .ok()
+            .and_then(|bs| bs_weekday(bs).ok())
+            .unwrap_or(0) as usize;
+        (days_in_ad_month(state.ad_year, state.ad_month), wd)
+    } else {
+        let d = days_in_bs_month(state.year, state.month).unwrap_or(30);
+        let wd = bs_weekday(BsDate { year: state.year, month: state.month, day: 1 })
+            .unwrap_or(0) as usize;
+        (d, wd)
+    }
+}
+
+/// Height of one compact day cell (Full mode stacks BS + AD).
+pub fn compact_cell_h(display: u8) -> f32 {
+    if display == 2 { 36.0 } else { tokens::S6 }
+}
+
+/// Which week row stays visible when the calendar folds to
+/// one week in a short window (Round 3 §2.1): the row holding
+/// today when today is in the displayed month, else the row
+/// holding the selected day, else the first row.
+pub fn compact_current_week(
+    state: &CalState,
+    selected: BsDate,
+    display: u8,
+) -> usize {
+    let (days, first_weekday) = compact_grid(state, display);
+    let row_of = |day: u32| (first_weekday + day as usize - 1) / 7;
+    let today = today_ad();
+    let today_day = if display == 1 {
+        if today.year == state.ad_year && today.month == state.ad_month {
+            Some(today.day)
+        } else {
+            None
+        }
+    } else {
+        ad_to_bs(today).ok().and_then(|bs| {
+            if bs.year == state.year && bs.month == state.month {
+                Some(bs.day)
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(day) = today_day {
+        return row_of(day);
+    }
+    let selected_day = if display == 1 {
+        bs_to_ad(selected).ok().and_then(|ad| {
+            if ad.year == state.ad_year && ad.month == state.ad_month {
+                Some(ad.day)
+            } else {
+                None
+            }
+        })
+    } else if selected.year == state.year && selected.month == state.month {
+        Some(selected.day)
+    } else {
+        None
+    };
+    match selected_day {
+        Some(day) if day >= 1 && day <= days => row_of(day),
+        _ => 0,
+    }
+}
+
 pub fn compact(
     ui: &mut egui::Ui,
     state: &mut CalState,
     selected: BsDate,
     marked: &HashSet<(i32, u32, u32)>,
     display: u8,
+    one_week: bool,
 ) -> Option<BsDate> {
     let pal = crate::theme::palette_of(ui.ctx());
     let mut clicked = None;
@@ -490,26 +568,14 @@ pub fn compact(
     // ---- grid geometry ----
     // Cells are (primary label, secondary label, BS date) so all three
     // display modes share one painter.
-    let (days, first_weekday): (u32, usize) = if ad_mode {
-        let first = AdDate { year: state.ad_year, month: state.ad_month, day: 1 };
-        let wd = ad_to_bs(first)
-            .ok()
-            .and_then(|bs| bs_weekday(bs).ok())
-            .unwrap_or(0) as usize;
-        (days_in_ad_month(state.ad_year, state.ad_month), wd)
-    } else {
-        let d = days_in_bs_month(state.year, state.month).unwrap_or(30);
-        let wd = bs_weekday(BsDate { year: state.year, month: state.month, day: 1 })
-            .unwrap_or(0) as usize;
-        (d, wd)
-    };
+    let (days, first_weekday) = compact_grid(state, display);
     // Seven equal columns spanning the FULL panel content width
     // (round 13): no max clamp — a clamp stranded dead space on
     // the right whenever the panel was wider than ~290px. Cells
     // only shrink below the 28px hit minimum in a very narrow
     // detached panel, where equal columns still beat a gap.
     let cell_w = (ui.available_width() - 6.0 * tokens::S1) / 7.0;
-    let cell_h = if full_mode { 36.0 } else { tokens::S6 };
+    let cell_h = compact_cell_h(display);
     let cell = egui::vec2(cell_w, cell_h);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
@@ -527,7 +593,15 @@ pub fn compact(
     });
     let total_cells = first_weekday + days as usize;
     let weeks = total_cells.div_ceil(7);
-    for week in 0..weeks {
+    // Short window (Round 3 §2.1): only the current week row
+    // renders, so nothing below the calendar gets clipped.
+    let week_range = if one_week {
+        let w = compact_current_week(state, selected, display).min(weeks - 1);
+        w..w + 1
+    } else {
+        0..weeks
+    };
+    for week in week_range {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
             for col in 0..7 {

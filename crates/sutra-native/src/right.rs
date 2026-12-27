@@ -53,6 +53,7 @@ struct PanelIntents {
     go: Option<TabView>,
     go_today_note: bool,
     toggle_panel: Option<SidePanelKind>,
+    fold_panel: Option<SidePanelKind>,
     close_panel: Option<SidePanelKind>,
     detach_panel: Option<SidePanelKind>,
     redock_panel: Option<SidePanelKind>,
@@ -96,14 +97,20 @@ fn panel_todo_row(
 }
 
 /// Height the pinned Focus Timer panel occupies in the right
-/// stack (B1): card frame margins + header + segmented control
-/// + time/Start/Reset row + progress bar, plus the optional
-/// note / session-count lines. The scrolling panels above get
-/// whatever height is left, so the timer's time, Start and
-/// Reset are always fully visible at 768px with all three
-/// panels open and a long to-do list. (The full three-zone
-/// right column is Round 3 step 2; this is the step-1 pin.)
-pub fn timer_panel_reserve(has_note: bool, has_count: bool) -> f32 {
+/// column's bottom zone (Round 3 §2.1): card frame margins +
+/// header + segmented control + time/Start/Reset row +
+/// progress bar, plus the optional note / session-count
+/// lines. Folded, it is just its header. Wrapped (panel under
+/// TIMER_WRAP_PANEL_W), Start/Reset take a second row.
+pub fn timer_panel_reserve(
+    folded: bool,
+    wrap: bool,
+    has_note: bool,
+    has_count: bool,
+) -> f32 {
+    if folded {
+        return 2.0 * tokens::S1 + tokens::CONTROL_H;
+    }
     let mut h = 2.0 * tokens::S1 // card frame top+bottom
         + tokens::CONTROL_H // header
         + tokens::S2 // header to body
@@ -113,6 +120,9 @@ pub fn timer_panel_reserve(has_note: bool, has_count: bool) -> f32 {
         + tokens::S2
         + 6.0 // progress bar
         + 9.0 * tokens::S1; // egui item_spacing between the rows + bottom breathing room
+    if wrap {
+        h += tokens::CONTROL_H + tokens::S2;
+    }
     if has_note {
         h += tokens::S1 + tokens::TYPE_CAPTION.line_height;
     }
@@ -122,11 +132,67 @@ pub fn timer_panel_reserve(has_note: bool, has_count: bool) -> f32 {
     h
 }
 
-/// Height left for the scrolling part of the right stack once
-/// the icon row and the pinned timer reserve are taken out.
-/// Never negative; a very short window squeezes the scroll
-/// area, never the timer.
-pub fn stack_scroll_height(available: f32, timer_reserve: f32) -> f32 {
+/// Under 260px of panel width the timer's Start/Reset wrap
+/// below the time (Round 3 §2.1); at or above it they share
+/// the time's row.
+pub fn timer_wraps(panel_width: f32) -> bool {
+    panel_width < tokens::TIMER_WRAP_PANEL_W
+}
+
+/// Estimated height of the Calendar panel (header + compact
+/// grid + date lines), for the short-window decision. The
+/// rendered height is measured for the zone layout itself;
+/// this estimate only decides full month vs one week.
+pub fn calendar_panel_height(
+    weeks: usize,
+    display: u8,
+    one_week: bool,
+    header_wraps: bool,
+) -> f32 {
+    let rows = if one_week { 1 } else { weeks.max(1) } as f32;
+    2.0 * tokens::S1 // card frame
+        + tokens::CONTROL_H // panel header
+        + tokens::S2
+        + tokens::CONTROL_H // month header row
+        + if header_wraps {
+            tokens::CONTROL_H + tokens::S1 // Today on its own row
+        } else {
+            0.0
+        }
+        + tokens::S1
+        + tokens::S6 // weekday row
+        + rows * (calendar::compact_cell_h(display) + tokens::S1)
+        + if one_week {
+            0.0 // date lines drop out in one-week mode
+        } else {
+            tokens::S1 + 2.0 * tokens::TYPE_CAPTION.line_height
+        }
+        + tokens::S6 // item_spacing between the rows
+}
+
+/// Short window (Round 3 §2.1): fold the calendar to its
+/// current week when the full month would leave the middle
+/// zone less than `min_middle_h` (or clip the timer when
+/// there is no middle panel). `timer_reserve` includes the
+/// gap above the timer; zone gaps are accounted here.
+pub fn calendar_one_week_needed(
+    available: f32,
+    full_calendar_h: f32,
+    timer_reserve: f32,
+    min_middle_h: f32,
+) -> bool {
+    let middle = available
+        - full_calendar_h
+        - timer_reserve
+        - 2.0 * tokens::RIGHT_ZONE_GAP;
+    middle < min_middle_h
+}
+
+/// Height of the middle (scrolling) zone once the calendar
+/// above it has rendered and the timer reserve below is
+/// taken out. Never negative; a very short window squeezes
+/// the scroll area, never the timer.
+pub fn middle_height(available: f32, timer_reserve: f32) -> f32 {
     (available - timer_reserve).max(0.0)
 }
 
@@ -307,123 +373,239 @@ impl SutraApp {
                 }
                 ui.add_space(8.0);
 
-                // B1: the Focus Timer is pinned below the
-                // scrolling stack (when it is in the stack, not
-                // detached), so a long to-do list can never push
-                // its time/Start/Reset off the bottom. The other
-                // panels scroll in the height that remains.
-                let timer_pinned = stack.contains(&SidePanelKind::Timer)
-                    || self
-                        .panel_closing
-                        .iter()
-                        .any(|(k, _)| *k == SidePanelKind::Timer);
-                let timer_reserve = if timer_pinned {
-                    tokens::S5
-                        + timer_panel_reserve(
-                            self.pomodoro.note.is_some(),
-                            self.pomodoro.focus_count > 0,
-                        )
+                // Three zones (Round 3 §2.1): Calendar fixed
+                // at the top, To Do / Today scrolling in the
+                // middle (the only part that scrolls), Focus
+                // Timer pinned at the bottom. Role decides the
+                // zone, so Calendar and Timer headers no longer
+                // drag-reorder; the middle panels still reorder
+                // among themselves, and toggle / fold / detach /
+                // close work for every panel as before. A
+                // detached panel simply leaves its zone empty
+                // and the remaining zones keep their places.
+                let in_zone = |kind: SidePanelKind| {
+                    stack.contains(&kind)
+                        || self.panel_closing.iter().any(|(k, _)| *k == kind)
+                };
+                let calendar_zone = in_zone(SidePanelKind::Calendar);
+                let timer_zone = in_zone(SidePanelKind::Timer);
+                let middle_kinds: Vec<SidePanelKind> = stack
+                    .iter()
+                    .copied()
+                    .filter(|k| {
+                        !matches!(k, SidePanelKind::Calendar | SidePanelKind::Timer)
+                    })
+                    .collect();
+                let has_middle = !middle_kinds.is_empty()
+                    || self.panel_closing.iter().any(|(k, _)| {
+                        !matches!(k, SidePanelKind::Calendar | SidePanelKind::Timer)
+                    });
+
+                // Timer reserve follows the fold/close glides,
+                // so the middle zone grows and shrinks with the
+                // panel instead of the timer clipping mid-fold.
+                let timer_fold_t = crate::motion::bool_t(
+                    ui.ctx(),
+                    egui::Id::new(("panel_fold", SidePanelKind::Timer.id()))
+                        .with("collapse"),
+                    !self.panel_folded.contains(&SidePanelKind::Timer),
+                    tokens::MOTION_PANEL_SECS,
+                );
+                let timer_open_t = crate::motion::bool_t(
+                    ui.ctx(),
+                    egui::Id::new(("side_panel", SidePanelKind::Timer.id()))
+                        .with("collapse"),
+                    stack.contains(&SidePanelKind::Timer),
+                    tokens::MOTION_PANEL_SECS,
+                );
+                let timer_wrap = timer_wraps(shown_width);
+                let timer_full = timer_panel_reserve(
+                    false,
+                    timer_wrap,
+                    self.pomodoro.note.is_some(),
+                    self.pomodoro.focus_count > 0,
+                );
+                let timer_folded_h = timer_panel_reserve(true, timer_wrap, false, false);
+                let timer_reserve = if timer_zone {
+                    (tokens::RIGHT_ZONE_GAP
+                        + timer_folded_h
+                        + timer_fold_t * (timer_full - timer_folded_h))
+                        * timer_open_t
                 } else {
                     0.0
                 };
-                let scroll_h = stack_scroll_height(ui.available_height(), timer_reserve);
+
+                // Short window: fold the calendar to its
+                // current week before the middle zone (or the
+                // timer) would clip. A user-folded calendar is
+                // already just its header.
+                let avail_h = ui.available_height();
+                let calendar_one_week = calendar_zone
+                    && !self.panel_folded.contains(&SidePanelKind::Calendar)
+                    && calendar_one_week_needed(
+                        avail_h,
+                        calendar_panel_height(
+                            calendar::compact_weeks(&self.right_cal, self.cal_display),
+                            self.cal_display,
+                            false,
+                            shown_width < tokens::CALENDAR_HEADER_WRAP_PANEL_W,
+                        ),
+                        timer_reserve,
+                        if middle_kinds
+                            .iter()
+                            .any(|k| !self.panel_folded.contains(k))
+                        {
+                            tokens::RIGHT_MIDDLE_MIN_H
+                        } else if has_middle {
+                            tokens::CONTROL_H + tokens::S2
+                        } else {
+                            0.0
+                        },
+                    );
+
+                // -- top zone: Calendar --
+                if calendar_zone {
+                    let open = stack.contains(&SidePanelKind::Calendar);
+                    let visible = crate::motion::collapsible(
+                        ui,
+                        egui::Id::new(("side_panel", SidePanelKind::Calendar.id())),
+                        open,
+                        |ui| {
+                            self.panel_card(
+                                ui,
+                                &pal,
+                                SidePanelKind::Calendar,
+                                &data,
+                                &mut it,
+                                false,
+                                calendar_one_week,
+                            );
+                        },
+                    );
+                    if !open && !visible {
+                        self.panel_closing
+                            .retain(|(k, _)| *k != SidePanelKind::Calendar);
+                    }
+                    ui.add_space(tokens::RIGHT_ZONE_GAP);
+                }
+
+                // -- middle zone: the only scrolling part --
+                // Always allocated (even empty) so the timer
+                // stays pinned to the bottom edge.
+                let middle_h = middle_height(ui.available_height(), timer_reserve);
                 egui::ScrollArea::vertical()
                     .id_salt("right_stack_scroll")
-                    .max_height(scroll_h)
+                    .max_height(middle_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                    if stack.is_empty() && !timer_pinned {
-                        ui.label(
-                            RichText::new(
-                                "No panels stacked. Use the icons above to add one.",
-                            )
-                            .size(12.5)
-                            .color(pal.muted),
-                        );
-                    }
-                    // Render list: open panels plus any still
-                    // gliding shut, at their old stack index.
-                    let mut render_list: Vec<(SidePanelKind, bool)> = stack
-                        .iter()
-                        .filter(|k| **k != SidePanelKind::Timer)
-                        .map(|k| (*k, true))
-                        .collect();
-                    for (kind, idx) in &self.panel_closing {
-                        if *kind != SidePanelKind::Timer && !stack.contains(kind) {
-                            let at = (*idx).min(render_list.len());
-                            render_list.insert(at, (*kind, false));
-                        }
-                    }
-                    let mut still_closing: Vec<(SidePanelKind, usize)> = Vec::new();
-                    for (pos, (kind, open)) in render_list.iter().enumerate() {
-                        // Panels glide open/closed (200ms): the
-                        // body clips to an animated height.
-                        let visible = crate::motion::collapsible(
-                            ui,
-                            egui::Id::new(("side_panel", kind.id())),
-                            *open,
-                            |ui| {
-                                // Frameless drop zone: panels stay
-                                // borderless (tone difference only).
-                                let (zone, hover, released) =
-                                    components::drop_zone::<SidePanelKind, _>(ui, |ui| {
-                                        self.panel_card(ui, &pal, *kind, &data, &mut it, false);
-                                    });
-                                if hover.is_some() {
-                                    ui.painter().rect_stroke(
-                                        zone.response.rect,
-                                        crate::theme::R_MD,
-                                        Stroke::new(1.5, pal.accent),
-                                    );
-                                }
-                                if let Some(payload) = released {
-                                    if *payload != *kind {
-                                        it.reorder = Some((*payload, Some(*kind)));
-                                    }
-                                }
-                            },
-                        );
-                        if !open && visible {
-                            still_closing.push((*kind, pos));
-                        }
-                        if visible {
-                            // Panels have no background/border;
-                            // spacing alone separates them.
-                            ui.add_space(20.0);
-                        }
-                    }
-                    self.panel_closing = still_closing;
-                    // Bottom padding so the last panel never sits
-                    // flush against the window edge (skill §3).
-                    ui.add_space(tokens::S6);
-                    // Drop below the stack = move to the end. Only
-                    // present while a panel drag is in flight.
-                    if stack.len() > 1
-                        && egui::DragAndDrop::has_payload_of_type::<SidePanelKind>(
-                            ui.ctx(),
-                        )
-                    {
-                        let (zone, hover, released) =
-                            components::drop_zone::<SidePanelKind, _>(ui, |ui| {
-                                ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 24.0),
-                                    egui::Sense::hover(),
-                                );
-                            });
-                        if hover.is_some() {
-                            ui.painter().rect_stroke(
-                                zone.response.rect,
-                                crate::theme::R_MD,
-                                Stroke::new(1.5, pal.accent),
+                        if stack.is_empty() && self.panel_closing.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No panels stacked. Use the icons above to add one.",
+                                )
+                                .size(12.5)
+                                .color(pal.muted),
                             );
                         }
-                        if let Some(payload) = released {
-                            it.reorder = Some((*payload, None));
+                        // Render list: middle panels in stack
+                        // order, plus any still gliding shut.
+                        let mut render_list: Vec<(SidePanelKind, bool)> =
+                            middle_kinds.iter().map(|k| (*k, true)).collect();
+                        for (kind, idx) in &self.panel_closing {
+                            if !matches!(
+                                kind,
+                                SidePanelKind::Calendar | SidePanelKind::Timer
+                            ) && !stack.contains(kind)
+                            {
+                                let at = (*idx).min(render_list.len());
+                                render_list.insert(at, (*kind, false));
+                            }
                         }
-                    }
-                });
-                if timer_pinned {
-                    ui.add_space(tokens::S5);
+                        let mut still_closing: Vec<(SidePanelKind, usize)> =
+                            Vec::new();
+                        for (pos, (kind, open)) in render_list.iter().enumerate() {
+                            let visible = crate::motion::collapsible(
+                                ui,
+                                egui::Id::new(("side_panel", kind.id())),
+                                *open,
+                                |ui| {
+                                    // Frameless drop zone: panels
+                                    // stay borderless (tone only).
+                                    let (zone, hover, released) =
+                                        components::drop_zone::<SidePanelKind, _>(
+                                            ui,
+                                            |ui| {
+                                                self.panel_card(
+                                                    ui, &pal, *kind, &data,
+                                                    &mut it, false, false,
+                                                );
+                                            },
+                                        );
+                                    if hover.is_some() {
+                                        ui.painter().rect_stroke(
+                                            zone.response.rect,
+                                            crate::theme::R_MD,
+                                            Stroke::new(1.5, pal.accent),
+                                        );
+                                    }
+                                    if let Some(payload) = released {
+                                        if *payload != *kind {
+                                            it.reorder =
+                                                Some((*payload, Some(*kind)));
+                                        }
+                                    }
+                                },
+                            );
+                            if !open && visible {
+                                still_closing.push((*kind, pos));
+                            }
+                            if visible && pos + 1 < render_list.len() {
+                                ui.add_space(tokens::RIGHT_ZONE_GAP);
+                            }
+                        }
+                        // Calendar/Timer closing entries are
+                        // retired by their own zones above/below.
+                        self.panel_closing.retain(|(k, _)| {
+                            matches!(
+                                k,
+                                SidePanelKind::Calendar | SidePanelKind::Timer
+                            )
+                        });
+                        self.panel_closing.extend(still_closing);
+                        // Bottom padding so the last panel never
+                        // sits flush against the timer zone.
+                        ui.add_space(tokens::S6);
+                        // Drop below the middle panels = move to
+                        // the end of the middle zone. Only while
+                        // a panel drag is in flight.
+                        if middle_kinds.len() > 1
+                            && egui::DragAndDrop::has_payload_of_type::<
+                                SidePanelKind,
+                            >(ui.ctx())
+                        {
+                            let (zone, hover, released) =
+                                components::drop_zone::<SidePanelKind, _>(ui, |ui| {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 24.0),
+                                        egui::Sense::hover(),
+                                    );
+                                });
+                            if hover.is_some() {
+                                ui.painter().rect_stroke(
+                                    zone.response.rect,
+                                    crate::theme::R_MD,
+                                    Stroke::new(1.5, pal.accent),
+                                );
+                            }
+                            if let Some(payload) = released {
+                                it.reorder = Some((*payload, None));
+                            }
+                        }
+                    });
+
+                // -- bottom zone: Focus Timer, pinned --
+                if timer_zone {
+                    ui.add_space(tokens::RIGHT_ZONE_GAP);
                     let timer_open = stack.contains(&SidePanelKind::Timer);
                     let visible = crate::motion::collapsible(
                         ui,
@@ -436,6 +618,7 @@ impl SutraApp {
                                 SidePanelKind::Timer,
                                 &data,
                                 &mut it,
+                                false,
                                 false,
                             );
                         },
@@ -473,7 +656,7 @@ impl SutraApp {
                 .collapsible(false)
                 .resizable(true)
                 .fixed_pos(egui::pos2(pos[0], pos[1]))
-                .default_width(272.0)
+                .default_width(tokens::RIGHT_PANEL_DEFAULT)
                 .frame(
                     egui::Frame::none()
                         .fill(pal.elevated)
@@ -488,7 +671,7 @@ impl SutraApp {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width().max(232.0));
-                    self.panel_card(ui, pal, kind, data, it, true);
+                    self.panel_card(ui, pal, kind, data, it, true, false);
                 });
             if let Some(inner) = resp {
                 // Clamp inside the window (skill §9): the stored
@@ -537,6 +720,7 @@ impl SutraApp {
         data: &PanelData,
         it: &mut PanelIntents,
         detached: bool,
+        calendar_one_week: bool,
     ) {
         // The stack wraps panels in a stroke-free style scope for
         // the drop zone; restore the app visuals for panel content
@@ -548,16 +732,79 @@ impl SutraApp {
         // content edges and nothing clusters left (round 13).
         // No background, no border in the stack; the detached
         // window paints its own surface fill.
-        let _ = detached;
+        let folded = self.panel_folded.contains(&kind);
         let frame =
             egui::Frame::none().inner_margin(egui::Margin::symmetric(tokens::S1, tokens::S1));
         frame.show(ui, |ui| {
+            // Header: fold chevron, icon + label, then extras /
+            // detach / close on the right. At the 220px panel
+            // minimum the chevron plus three right buttons
+            // leave no room for the kind icon, so the icon (not
+            // the label or any button) drops out there.
+            let label_w = ui
+                .fonts(|f| {
+                    f.layout_no_wrap(
+                        kind.label().to_string(),
+                        tokens::TYPE_UI.font_id(),
+                        pal.text,
+                    )
+                    .size()
+                    .x
+                })
+                + tokens::S2;
+            let right_buttons = if matches!(
+                kind,
+                SidePanelKind::Today | SidePanelKind::Todo
+            ) {
+                3.0
+            } else {
+                2.0
+            };
+            let right_w = right_buttons * tokens::ICON_BTN
+                + (right_buttons - 1.0) * tokens::S1;
+            let grip_w = if detached {
+                tokens::ICON_SM + tokens::S1
+            } else {
+                0.0
+            };
+            let show_icon = ui.available_width()
+                >= tokens::ICON_BTN
+                    + tokens::S1
+                    + grip_w
+                    + tokens::ICON_MD
+                    + tokens::S2
+                    + label_w
+                    + tokens::S1
+                    + right_w;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = tokens::S1;
+                // Fold to the header (Round 3 §2.1); the choice
+                // is remembered in ui.layout.
+                let (chev, chev_tip) = if folded {
+                    (
+                        Icon::ChevronRight,
+                        format!("Unfold {} panel", kind.label()),
+                    )
+                } else {
+                    (
+                        Icon::ChevronDown,
+                        format!("Fold {} panel", kind.label()),
+                    )
+                };
+                if components::icon_button(ui, pal, chev, &chev_tip).clicked() {
+                    it.fold_panel = Some(kind);
+                }
                 if detached {
                     // Visible grip = the drag handle (skill §9).
+                    let drag_w = grip_w
+                        + if show_icon {
+                            tokens::ICON_MD + tokens::S2
+                        } else {
+                            0.0
+                        }
+                        + label_w;
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(140.0, tokens::CONTROL_H),
+                        egui::vec2(drag_w, tokens::CONTROL_H),
                         egui::Sense::click_and_drag(),
                     );
                     let grip_rect = egui::Rect::from_center_size(
@@ -565,14 +812,22 @@ impl SutraApp {
                         egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
                     );
                     crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
-                    let icon_x = rect.left() + tokens::ICON_SM + tokens::S1;
-                    let icon_rect = egui::Rect::from_min_size(
-                        egui::pos2(icon_x, rect.center().y - tokens::ICON_MD / 2.0),
-                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                    );
-                    crate::icons::paint(ui.painter(), kind.icon(), icon_rect, pal.secondary);
+                    let mut text_x = rect.left() + grip_w;
+                    if show_icon {
+                        let icon_rect = egui::Rect::from_min_size(
+                            egui::pos2(text_x, rect.center().y - tokens::ICON_MD / 2.0),
+                            egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                        );
+                        crate::icons::paint(
+                            ui.painter(),
+                            kind.icon(),
+                            icon_rect,
+                            pal.secondary,
+                        );
+                        text_x += tokens::ICON_MD + tokens::S2;
+                    }
                     ui.painter().text(
-                        egui::pos2(icon_x + tokens::ICON_MD + tokens::S2, rect.center().y),
+                        egui::pos2(text_x, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         kind.label(),
                         tokens::TYPE_UI.font_id(),
@@ -589,7 +844,9 @@ impl SutraApp {
                     } else {
                         "Drag to move panel"
                     });
-                } else {
+                } else if matches!(kind, SidePanelKind::Todo | SidePanelKind::Today) {
+                    // Middle-zone panels drag to reorder among
+                    // themselves (Round 3 §2.1 zones).
                     let header_resp = ui
                         .dnd_drag_source(
                             egui::Id::new(("panel_drag", kind.id())),
@@ -597,23 +854,29 @@ impl SutraApp {
                             |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = tokens::S2;
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(
-                                            tokens::ICON_MD,
-                                            tokens::CONTROL_H,
-                                        ),
-                                        egui::Sense::hover(),
-                                    );
-                                    let icon_rect = egui::Rect::from_center_size(
-                                        rect.center(),
-                                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                                    );
-                                    crate::icons::paint(
-                                        ui.painter(),
-                                        kind.icon(),
-                                        icon_rect,
-                                        pal.secondary,
-                                    );
+                                    if show_icon {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(
+                                                tokens::ICON_MD,
+                                                tokens::CONTROL_H,
+                                            ),
+                                            egui::Sense::hover(),
+                                        );
+                                        let icon_rect =
+                                            egui::Rect::from_center_size(
+                                                rect.center(),
+                                                egui::vec2(
+                                                    tokens::ICON_MD,
+                                                    tokens::ICON_MD,
+                                                ),
+                                            );
+                                        crate::icons::paint(
+                                            ui.painter(),
+                                            kind.icon(),
+                                            icon_rect,
+                                            pal.secondary,
+                                        );
+                                    }
                                     ui.label(
                                         RichText::new(kind.label())
                                             .size(tokens::TYPE_UI.size)
@@ -624,13 +887,49 @@ impl SutraApp {
                             },
                         )
                         .response;
-                    if kind == SidePanelKind::Calendar && header_resp.clicked() {
+                    header_resp.on_hover_text("Drag to reorder panels");
+                } else {
+                    // Calendar (top zone) and Focus Timer
+                    // (bottom zone) stay in their zones; their
+                    // headers do not drag. The Calendar title
+                    // still opens the Calendar tab (B5).
+                    let drag_w = if show_icon {
+                        tokens::ICON_MD + tokens::S2
+                    } else {
+                        0.0
+                    } + label_w;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(drag_w, tokens::CONTROL_H),
+                        egui::Sense::click(),
+                    );
+                    let mut text_x = rect.left();
+                    if show_icon {
+                        let icon_rect = egui::Rect::from_min_size(
+                            egui::pos2(text_x, rect.center().y - tokens::ICON_MD / 2.0),
+                            egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                        );
+                        crate::icons::paint(
+                            ui.painter(),
+                            kind.icon(),
+                            icon_rect,
+                            pal.secondary,
+                        );
+                        text_x += tokens::ICON_MD + tokens::S2;
+                    }
+                    ui.painter().text(
+                        egui::pos2(text_x, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        kind.label(),
+                        tokens::TYPE_UI.font_id(),
+                        pal.text,
+                    );
+                    if kind == SidePanelKind::Calendar && resp.clicked() {
                         it.go = Some(TabView::Calendar);
                     }
-                    header_resp.on_hover_text(if kind == SidePanelKind::Calendar {
-                        "Drag to reorder panels · click title opens Calendar"
+                    resp.on_hover_text(if kind == SidePanelKind::Calendar {
+                        "Calendar stays at the top · click title opens Calendar"
                     } else {
-                        "Drag to reorder panels"
+                        "Focus Timer stays at the bottom"
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -700,8 +999,17 @@ impl SutraApp {
                     }
                 });
             });
-            ui.add_space(8.0);
-            self.panel_body(ui, pal, kind, data, it);
+            // Folded = header only; the body glides shut/open
+            // with the shared panel motion.
+            crate::motion::collapsible(
+                ui,
+                egui::Id::new(("panel_fold", kind.id())),
+                !folded,
+                |ui| {
+                    ui.add_space(tokens::S2);
+                    self.panel_body(ui, pal, kind, data, it, calendar_one_week);
+                },
+            );
         });
     }
 
@@ -712,6 +1020,7 @@ impl SutraApp {
         kind: SidePanelKind,
         data: &PanelData,
         it: &mut PanelIntents,
+        calendar_one_week: bool,
     ) {
         match kind {
             SidePanelKind::Today => {
@@ -797,28 +1106,34 @@ impl SutraApp {
                     self.selected_bs,
                     &data.marked,
                     self.cal_display,
+                    calendar_one_week,
                 ) {
                     it.date_clicked = Some(d);
                 }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        format_bs_en(self.selected_bs),
-                        data.weekday
-                    ))
-                    .size(12.0)
-                    .color(pal.secondary),
-                );
-                if let Some(ad) = bs_to_ad(self.selected_bs).ok() {
+                // Date lines drop out in one-week mode: the
+                // short window needs that height for the
+                // middle zone's first to-do row.
+                if !calendar_one_week {
+                    ui.add_space(tokens::S1);
                     ui.label(
                         RichText::new(format!(
-                            "AD {:04}-{:02}-{:02}",
-                            ad.year, ad.month, ad.day
+                            "{} · {}",
+                            format_bs_en(self.selected_bs),
+                            data.weekday
                         ))
-                        .size(11.5)
-                        .color(pal.muted),
+                        .size(12.0)
+                        .color(pal.secondary),
                     );
+                    if let Some(ad) = bs_to_ad(self.selected_bs).ok() {
+                        ui.label(
+                            RichText::new(format!(
+                                "AD {:04}-{:02}-{:02}",
+                                ad.year, ad.month, ad.day
+                            ))
+                            .size(11.5)
+                            .color(pal.muted),
+                        );
+                    }
                 }
             }
             SidePanelKind::Todo => {
@@ -890,33 +1205,66 @@ impl SutraApp {
                     self.pomodoro.set_mode(modes[idx]);
                 }
                 ui.add_space(tokens::S2);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                // Compact: time, Start and Reset on one row.
+                // Under 260px of panel width Start/Reset wrap
+                // below the time (Round 3 §2.1). Content width
+                // is panel width minus the S3 outer + S1 card
+                // margins on both sides.
+                let panel_width =
+                    ui.available_width() + 2.0 * (tokens::S3 + tokens::S1);
+                let label = if self.pomodoro.running { "Pause" } else { "Start" };
+                if timer_wraps(panel_width) {
                     ui.label(
                         RichText::new(self.pomodoro.display())
                             .size(tokens::TYPE_H1.size)
                             .color(pal.text),
                     );
-                    // Reset is the small secondary beside the
-                    // primary; primary takes the remaining width.
-                    // The floor stays low so the row still fits at
-                    // the 220px panel minimum (188px of content)
-                    // instead of clipping Reset (Final Phase 3).
-                    let reset_w = 56.0;
-                    let primary_w =
-                        (ui.available_width() - reset_w - tokens::S2).max(40.0);
-                    let label = if self.pomodoro.running { "Pause" } else { "Start" };
-                    if components::primary_button_wide(ui, pal, label, primary_w).clicked() {
-                        if self.pomodoro.running {
-                            self.pomodoro.pause();
-                        } else {
-                            self.pomodoro.start();
+                    ui.add_space(tokens::S2);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
+                        let reset_w = 56.0;
+                        let primary_w =
+                            (ui.available_width() - reset_w - tokens::S2).max(40.0);
+                        if components::primary_button_wide(ui, pal, label, primary_w)
+                            .clicked()
+                        {
+                            if self.pomodoro.running {
+                                self.pomodoro.pause();
+                            } else {
+                                self.pomodoro.start();
+                            }
                         }
-                    }
-                    if components::secondary_button(ui, pal, "Reset").clicked() {
-                        self.pomodoro.reset();
-                    }
-                });
+                        if components::secondary_button(ui, pal, "Reset").clicked() {
+                            self.pomodoro.reset();
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
+                        ui.label(
+                            RichText::new(self.pomodoro.display())
+                                .size(tokens::TYPE_H1.size)
+                                .color(pal.text),
+                        );
+                        // Reset is the small secondary beside the
+                        // primary; primary takes the remaining width.
+                        let reset_w = 56.0;
+                        let primary_w =
+                            (ui.available_width() - reset_w - tokens::S2).max(40.0);
+                        if components::primary_button_wide(ui, pal, label, primary_w)
+                            .clicked()
+                        {
+                            if self.pomodoro.running {
+                                self.pomodoro.pause();
+                            } else {
+                                self.pomodoro.start();
+                            }
+                        }
+                        if components::secondary_button(ui, pal, "Reset").clicked() {
+                            self.pomodoro.reset();
+                        }
+                    });
+                }
                 ui.add_space(tokens::S2);
                 components::progress_bar(ui, pal, data.timer_frac);
                 if let Some(note) = &self.pomodoro.note {
@@ -1020,13 +1368,22 @@ impl SutraApp {
                 }
             }
         }
+        if let Some(kind) = it.fold_panel {
+            if !self.panel_folded.remove(&kind) {
+                self.panel_folded.insert(kind);
+            }
+            self.layout_dirty = true;
+        }
         if it.toggle_quick_add {
+            // Adding from a folded panel unfolds it first.
+            self.panel_folded.remove(&SidePanelKind::Todo);
             self.quick_add_open = !self.quick_add_open;
             if self.quick_add_open {
                 self.quick_add_focus = true;
             }
         }
         if it.toggle_today_add {
+            self.panel_folded.remove(&SidePanelKind::Today);
             self.today_add_open = !self.today_add_open;
             if self.today_add_open {
                 self.today_add_focus = true;
@@ -1166,27 +1523,95 @@ impl SutraApp {
 }
 
 #[cfg(test)]
-mod timer_pin_tests {
-    use super::{stack_scroll_height, timer_panel_reserve};
+mod zone_tests {
+    use super::{
+        calendar_one_week_needed, calendar_panel_height, middle_height,
+        timer_panel_reserve, timer_wraps,
+    };
+    use crate::tokens;
 
     #[test]
     fn timer_reserve_covers_time_start_reset() {
         // Header + segmented + time row + progress + margins.
-        let base = timer_panel_reserve(false, false);
+        let base = timer_panel_reserve(false, false, false, false);
         assert!(base >= 160.0 && base <= 190.0, "reserve {base}");
-        assert!(timer_panel_reserve(true, true) > base);
+        assert!(timer_panel_reserve(false, false, true, true) > base);
+        // Wrapped Start/Reset add exactly one control row.
+        assert_eq!(
+            timer_panel_reserve(false, true, false, false) - base,
+            tokens::CONTROL_H + tokens::S2
+        );
+        // Folded is header only, whatever else is set.
+        assert_eq!(
+            timer_panel_reserve(true, true, true, true),
+            2.0 * tokens::S1 + tokens::CONTROL_H
+        );
     }
 
     #[test]
-    fn scroll_height_leaves_timer_fully_visible_at_768() {
+    fn timer_wraps_under_260_panel_width() {
+        assert!(timer_wraps(220.0));
+        assert!(timer_wraps(259.0));
+        assert!(!timer_wraps(260.0));
+        assert!(!timer_wraps(tokens::RIGHT_PANEL_DEFAULT));
+        assert!(!timer_wraps(420.0));
+    }
+
+    #[test]
+    fn default_width_is_288_inside_the_range() {
+        assert_eq!(tokens::RIGHT_PANEL_DEFAULT, 288.0);
+        assert!(tokens::RIGHT_PANEL_MIN < tokens::RIGHT_PANEL_DEFAULT);
+        assert!(tokens::RIGHT_PANEL_DEFAULT < tokens::RIGHT_PANEL_MAX);
+    }
+
+    #[test]
+    fn zones_leave_timer_fully_visible_at_768() {
         // 768 window: side panel inner margin 8+8, icon row
-        // 4+32+8, leaving ~708 for stack + pinned timer.
+        // 4+32+8, leaving ~708 for the three zones.
         let avail = 768.0 - 16.0 - 44.0;
-        let reserve = crate::tokens::S5 + timer_panel_reserve(true, true);
-        let scroll = stack_scroll_height(avail, reserve);
-        assert!(scroll > 300.0, "calendar+todo still get room: {scroll}");
-        assert!(scroll + reserve <= avail);
-        // A very short window squeezes scroll, never the timer.
-        assert_eq!(stack_scroll_height(100.0, reserve), 0.0);
+        let timer = tokens::RIGHT_ZONE_GAP
+            + timer_panel_reserve(false, false, true, true);
+        let calendar = calendar_panel_height(5, 0, false, false);
+        // Full month at 768: no one-week fold, and the middle
+        // zone still shows the To Do header plus rows.
+        assert!(!calendar_one_week_needed(
+            avail,
+            calendar,
+            timer,
+            tokens::RIGHT_MIDDLE_MIN_H
+        ));
+        let middle = middle_height(avail - calendar - tokens::RIGHT_ZONE_GAP, timer);
+        assert!(middle >= tokens::RIGHT_MIDDLE_MIN_H, "middle {middle}");
+        // A very short window squeezes the middle, never the timer.
+        assert_eq!(middle_height(100.0, timer), 0.0);
+    }
+
+    #[test]
+    fn short_window_folds_calendar_to_one_week() {
+        // 560 window leaves ~500 for the zones.
+        let avail = 560.0 - 16.0 - 44.0;
+        let timer = tokens::RIGHT_ZONE_GAP
+            + timer_panel_reserve(false, false, false, false);
+        let full = calendar_panel_height(5, 0, false, false);
+        let one_week = calendar_panel_height(5, 0, true, false);
+        assert!(one_week < full - 3.0 * tokens::S6);
+        assert!(calendar_one_week_needed(
+            avail,
+            full,
+            timer,
+            tokens::RIGHT_MIDDLE_MIN_H
+        ));
+        // After folding, calendar + middle + timer fit.
+        let middle = middle_height(avail - one_week - tokens::RIGHT_ZONE_GAP, timer);
+        assert!(middle > 0.0, "middle {middle}");
+        // Six-week months fold sooner; a folded middle panel
+        // (header only) does not force the calendar to fold.
+        assert!(calendar_panel_height(6, 0, false, false) > full);
+        assert!(!calendar_one_week_needed(
+            768.0 - 60.0,
+            full,
+            timer,
+            tokens::CONTROL_H
+        ));
     }
 }

@@ -97,7 +97,29 @@ pub const LEFT_PANEL_MAX: f32 = 340.0;
 pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
 pub const RIGHT_PANEL_MIN: f32 = 220.0;
 pub const RIGHT_PANEL_MAX: f32 = 420.0;
-pub const RIGHT_PANEL_DEFAULT: f32 = 272.0;
+pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
+/// Right column zones (Round 3 §2.1): Calendar fixed at the
+/// top, To Do (and Today) scroll in the middle, Focus Timer
+/// pinned at the bottom. Gap between zones, and the smallest
+/// middle viewport worth keeping before the calendar folds to
+/// one week (panel header + date line + one to-do row).
+pub const RIGHT_ZONE_GAP: f32 = S5;
+pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
+/// Under this panel width the timer wraps Start/Reset below
+/// the time instead of sharing its row (Round 3 §2.1).
+pub const TIMER_WRAP_PANEL_W: f32 = 260.0;
+/// Below this panel width the compact calendar's Today pill
+/// wraps to its own row (height estimate for §2.1 zones).
+pub const CALENDAR_HEADER_WRAP_PANEL_W: f32 = 268.0;
+/// Tab strip (Round 3 §2.7): equal gaps between tabs, and the
+/// close-button space reserved inside every closable tab at
+/// all times, so hover/active never shifts a tab. 18/24 are
+/// off the spacing scale by explicit spec, like BADGE_PAD_X.
+pub const TAB_GAP: f32 = 18.0;
+pub const TAB_CLOSE_RESERVE: f32 = 24.0;
+/// Icon (14) + gap (8) before the tab label.
+pub const TAB_ICON_SLOT: f32 = ICON_SM + S2;
+pub const TAB_LABEL_MAX: f32 = 130.0;
 /// Divider drag hit area, centred on the panel edge.
 pub const DIVIDER_HIT: f32 = S2;
 /// Dragging this far below the minimum collapses the panel.

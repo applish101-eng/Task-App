@@ -911,8 +911,22 @@ enum TabClick {
     Close,
 }
 
+/// What one rendered tab reported back to the strip.
+struct TabOutcome {
+    click: TabClick,
+    rect: Rect,
+    drag_started: bool,
+    drag_delta_x: f32,
+    drag_stopped: bool,
+    pointer_x: Option<f32>,
+}
+
 /// One tab in the strip: icon + truncated label, active = cream
 /// bottom border only, × on hover/active (Home has none).
+/// Closable tabs always reserve TAB_CLOSE_RESERVE for the ×,
+/// so hover/active never shifts this tab or its neighbours
+/// (Round 3 §2.7). Non-Home tabs drag to reorder; while
+/// dragging, the tab paints at `drag_offset_x` from its slot.
 fn render_tab(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -921,10 +935,24 @@ fn render_tab(
     active: bool,
     closable: bool,
     tab_w: f32,
-) -> (TabClick, Rect) {
+    drag_offset_x: f32,
+) -> TabOutcome {
     let font = FontId::proportional(12.5);
-    let text_w = tab_w - 22.0 - if closable { 24.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tokens::ROW_H), Sense::click());
+    let text_w = tab_w
+        - tokens::TAB_ICON_SLOT
+        - if closable { tokens::TAB_CLOSE_RESERVE } else { 0.0 };
+    let sense = if closable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tokens::ROW_H), sense);
+    let paint_rect = rect.translate(egui::vec2(drag_offset_x, 0.0));
+    if drag_offset_x != 0.0 {
+        // Lifted while dragging, so it reads over its neighbours.
+        ui.painter()
+            .rect_filled(paint_rect, tokens::RADIUS_CONTROL, pal.elevated);
+    }
     // Hover brightens over 100ms; the active underline is
     // painted by the strip so it can slide between tabs.
     let hover_t = crate::motion::hover_t(ui, resp.id, resp.hovered());
@@ -934,7 +962,7 @@ fn render_tab(
         crate::motion::lerp(pal.muted, pal.text, hover_t)
     };
     let icon_rect = Rect::from_min_size(
-        rect.min + egui::vec2(0.0, 9.0),
+        paint_rect.min + egui::vec2(0.0, 9.0),
         egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
     );
     crate::icons::paint(ui.painter(), icon, icon_rect, color);
@@ -951,13 +979,16 @@ fn render_tab(
     job.wrap.max_width = text_w;
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
-    ui.painter()
-        .galley(rect.min + egui::vec2(22.0, 9.0), galley, color);
+    ui.painter().galley(
+        paint_rect.min + egui::vec2(tokens::TAB_ICON_SLOT, 9.0),
+        galley,
+        color,
+    );
     let close_rect = Rect::from_min_size(
-        egui::pos2(rect.right() - 20.0, rect.top() + 6.0),
+        egui::pos2(paint_rect.right() - 20.0, paint_rect.top() + 6.0),
         egui::vec2(20.0, 20.0),
     );
-    if closable && (active || resp.hovered()) {
+    if closable && (active || resp.hovered() || drag_offset_x != 0.0) {
         crate::icons::paint(
             ui.painter(),
             Icon::X,
@@ -980,8 +1011,38 @@ fn render_tab(
             click = TabClick::Activate;
         }
     }
-    resp.on_hover_text(label);
-    (click, rect)
+    let outcome = TabOutcome {
+        click,
+        rect,
+        drag_started: resp.drag_started(),
+        drag_delta_x: if resp.dragged() {
+            resp.drag_delta().x
+        } else {
+            0.0
+        },
+        drag_stopped: resp.drag_stopped(),
+        pointer_x: resp.interact_pointer_pos().map(|pos| pos.x),
+    };
+    if closable {
+        resp.on_hover_text(format!("{label} · drag to reorder"));
+    } else {
+        resp.on_hover_text(label);
+    }
+    outcome
+}
+
+/// Where a dragged tab lands for a pointer x: count the tab
+/// centres left of the pointer, clamped so Home stays pinned
+/// first and the drop stays inside the strip.
+fn tab_drop_index(centres: &[f32], pointer_x: f32) -> usize {
+    if centres.len() < 2 {
+        return 0;
+    }
+    centres
+        .iter()
+        .filter(|c| **c < pointer_x)
+        .count()
+        .clamp(1, centres.len() - 1)
 }
 
 /// The active tab's cream underline, sliding to the newly
@@ -1008,6 +1069,26 @@ fn paint_tab_underline(ui: &egui::Ui, pal: &Palette, rects: &[Rect], active: usi
         target.bottom() - 1.0,
         Stroke::new(2.0, pal.text),
     );
+}
+
+#[cfg(test)]
+mod tab_drop_tests {
+    use super::tab_drop_index;
+
+    #[test]
+    fn drop_index_clamps_home_pinned_and_inside_strip() {
+        let centres = [40.0, 120.0, 220.0, 320.0];
+        // Far left / over Home: lands right after Home.
+        assert_eq!(tab_drop_index(&centres, 0.0), 1);
+        assert_eq!(tab_drop_index(&centres, 60.0), 1);
+        // Between centres.
+        assert_eq!(tab_drop_index(&centres, 170.0), 2);
+        assert_eq!(tab_drop_index(&centres, 270.0), 3);
+        // Far right: last slot, never past the end.
+        assert_eq!(tab_drop_index(&centres, 999.0), 3);
+        // Home alone cannot move.
+        assert_eq!(tab_drop_index(&[40.0], 999.0), 0);
+    }
 }
 
 impl SutraApp {
@@ -1068,12 +1149,17 @@ impl SutraApp {
     /// Tab strip across the top of the centre: icon + short label per
     /// open tab, kept simple — the active tab gets a bottom border
     /// only, inactive tabs have no style at all (muted text, hover
-    /// brightens). Small × to close (Home stays). Opening something
-    /// already open focuses its tab — that logic lives in app.rs.
+    /// brightens). Small × to close (Home stays, pinned first).
+    /// Equal 18px gaps; closable tabs reserve close-button space
+    /// at all times so nothing shifts on hover/active; non-Home
+    /// tabs drag to reorder and the order persists (ui.tabs).
+    /// Opening something already open focuses its tab — that
+    /// logic lives in app.rs.
     fn tab_strip(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let mut activate: Option<usize> = None;
         let mut close: Option<usize> = None;
+        let mut reorder: Option<(usize, usize)> = None;
         // Measure first: when the tabs fit, the strip is a plain
         // row and the empty remainder is a real widget — with the
         // title bar hidden it drags the window and double-click
@@ -1093,39 +1179,119 @@ impl SutraApp {
                             .size()
                             .x
                     })
-                    .min(130.0);
-                let tab_w = 22.0 + text_w + if closable { 24.0 } else { 0.0 };
+                    .min(tokens::TAB_LABEL_MAX);
+                let tab_w = tokens::TAB_ICON_SLOT
+                    + text_w
+                    + if closable {
+                        tokens::TAB_CLOSE_RESERVE
+                    } else {
+                        0.0
+                    };
                 (icon, label, closable, tab_w)
             })
             .collect();
-        // + one gap of slack for the inset's own item spacing.
+        // Inset + tabs + equal gaps (+ slack for the remainder
+        // widget's own item spacing when everything fits).
         let tabs_w: f32 = 16.0
             + tabs.iter().map(|t| t.3).sum::<f32>()
-            + 18.0 * tabs.len() as f32;
+            + tokens::TAB_GAP * tabs.len() as f32;
         let fits = tabs_w <= ui.available_width();
+        let active_tab = self.active_tab;
         ui.add_space(8.0);
-        if fits {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                ui.add_space(16.0);
-                let mut rects = Vec::new();
-                for (i, (icon, label, closable, tab_w)) in tabs.iter().enumerate() {
-                    let (click, rect) = render_tab(
-                        ui,
-                        &pal,
-                        *icon,
-                        label,
-                        i == self.active_tab,
-                        *closable,
-                        *tab_w,
-                    );
-                    rects.push(rect);
-                    match click {
-                        TabClick::Close => close = Some(i),
-                        TabClick::Activate => activate = Some(i),
-                        TabClick::None => {}
+
+        // Render one row of tabs; returns their slot rects.
+        // Drag state lives on the app so the offset survives
+        // across frames; the drop index comes from the pointer
+        // against the slot centres.
+        let render_row = |ui: &mut egui::Ui,
+                              app_drag: &mut Option<(usize, f32)>,
+                              activate: &mut Option<usize>,
+                              close: &mut Option<usize>,
+                              reorder: &mut Option<(usize, usize)>|
+         -> Vec<Rect> {
+            ui.spacing_mut().item_spacing.x = tokens::TAB_GAP;
+            ui.add_space(16.0);
+            let mut rects = Vec::new();
+            let mut outcomes = Vec::new();
+            for (i, (icon, label, closable, tab_w)) in tabs.iter().enumerate() {
+                let offset = match *app_drag {
+                    Some((from, off)) if from == i => off,
+                    _ => 0.0,
+                };
+                let out = render_tab(
+                    ui,
+                    &pal,
+                    *icon,
+                    label,
+                    i == active_tab,
+                    *closable,
+                    *tab_w,
+                    offset,
+                );
+                rects.push(out.rect);
+                outcomes.push(out);
+            }
+            let centres: Vec<f32> = rects.iter().map(|r| r.center().x).collect();
+            for (i, out) in outcomes.iter().enumerate() {
+                match out.click {
+                    TabClick::Close => *close = Some(i),
+                    TabClick::Activate => *activate = Some(i),
+                    TabClick::None => {}
+                }
+                if out.drag_started && tabs[i].2 {
+                    *app_drag = Some((i, 0.0));
+                }
+                if let Some((from, off)) = app_drag.as_mut() {
+                    if *from == i {
+                        *off += out.drag_delta_x;
                     }
                 }
+                if out.drag_stopped {
+                    if let Some((from, _)) = app_drag.take() {
+                        if from == i {
+                            if let Some(px) = out.pointer_x {
+                                let to = tab_drop_index(&centres, px);
+                                if to != from {
+                                    *reorder = Some((from, to));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Insertion line while dragging: at the edge the
+            // tab would land against, never over Home.
+            if let Some((from, off)) = *app_drag {
+                if let Some(dragged) = rects.get(from) {
+                    let px = dragged.center().x + off;
+                    let to = tab_drop_index(&centres, px);
+                    if to != from {
+                        let x = if to > from {
+                            rects[to].right() + tokens::TAB_GAP / 2.0
+                        } else {
+                            rects[to].left() - tokens::TAB_GAP / 2.0
+                        };
+                        ui.painter().vline(
+                            x,
+                            dragged.top() + tokens::S1
+                                ..=dragged.bottom() - tokens::S1,
+                            Stroke::new(2.0, pal.accent),
+                        );
+                    }
+                }
+            }
+            rects
+        };
+
+        if fits {
+            ui.horizontal(|ui| {
+                let rects = render_row(
+                    ui,
+                    &mut self.tab_drag,
+                    &mut activate,
+                    &mut close,
+                    &mut reorder,
+                );
                 paint_tab_underline(ui, &pal, &rects, self.active_tab);
                 // Empty strip remainder. Only a window handle
                 // while the title bar is hidden; otherwise inert
@@ -1163,36 +1329,26 @@ impl SutraApp {
             egui::ScrollArea::horizontal()
                 .id_salt("tab_strip")
                 .max_height(36.0)
+                // Tab drags reorder; they must not scroll the
+                // strip instead. Wheel scrolling still works.
+                .drag_to_scroll(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 18.0;
-                        ui.add_space(16.0);
-                        let mut rects = Vec::new();
-                        for (i, (icon, label, closable, tab_w)) in
-                            tabs.iter().enumerate()
-                        {
-                            let (click, rect) = render_tab(
-                                ui,
-                                &pal,
-                                *icon,
-                                label,
-                                i == self.active_tab,
-                                *closable,
-                                *tab_w,
-                            );
-                            rects.push(rect);
-                            match click {
-                                TabClick::Close => close = Some(i),
-                                TabClick::Activate => activate = Some(i),
-                                TabClick::None => {}
-                            }
-                        }
+                        let rects = render_row(
+                            ui,
+                            &mut self.tab_drag,
+                            &mut activate,
+                            &mut close,
+                            &mut reorder,
+                        );
                         paint_tab_underline(ui, &pal, &rects, self.active_tab);
                     });
                 });
         }
         ui.add_space(8.0);
-        if let Some(i) = close {
+        if let Some((from, to)) = reorder {
+            self.reorder_tab(from, to);
+        } else if let Some(i) = close {
             self.close_tab(i);
         } else if let Some(i) = activate {
             self.activate_tab(i);

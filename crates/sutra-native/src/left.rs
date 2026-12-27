@@ -125,6 +125,21 @@ fn render_vault_entries(
         // before the name; file text aligns with folder-name
         // text at the same depth.
         let text_x = rect.left() + 32.0 + depth as f32 * 16.0;
+        // Empty folders (no notes below) get a dimmed,
+        // non-clickable chevron (Round 3 §2.7): clicking the
+        // chevron does nothing. The folder name itself still
+        // toggles, so subfolders stay reachable, and the
+        // context menu still offers "New note inside".
+        let folder_empty =
+            is_folder && children.is_some_and(|c| !has_note_descendant(c));
+        let chev_hit = Rect::from_min_size(
+            egui::pos2(
+                text_x - icons::ICON_SM - crate::tokens::S2
+                    - (crate::tokens::HIT_MIN - icons::ICON_SM) / 2.0,
+                rect.top(),
+            ),
+            egui::vec2(crate::tokens::HIT_MIN, crate::tokens::ROW_H),
+        );
         if is_folder {
             let chev_rect = Rect::from_min_size(
                 egui::pos2(
@@ -133,10 +148,7 @@ fn render_vault_entries(
                 ),
                 egui::vec2(icons::ICON_SM, icons::ICON_SM),
             );
-            // Empty folders (no notes below) get a dimmed
-            // chevron: still expandable, visibly nothing inside.
-            let empty = children.is_some_and(|c| !has_note_descendant(c));
-            let chev_color = if empty {
+            let chev_color = if folder_empty {
                 pal.muted.gamma_multiply(0.4)
             } else if resp.hovered() {
                 pal.secondary
@@ -177,7 +189,13 @@ fn render_vault_entries(
             );
             if resp.clicked() {
                 if is_folder {
-                    it.vault_toggle = Some(rel.clone());
+                    let on_dead_chevron = folder_empty
+                        && resp
+                            .interact_pointer_pos()
+                            .is_some_and(|pos| chev_hit.contains(pos));
+                    if !on_dead_chevron {
+                        it.vault_toggle = Some(rel.clone());
+                    }
                 } else {
                     it.go = Some(TabView::Note(rel.clone()));
                 }
@@ -847,5 +865,35 @@ impl SutraApp {
         if let Some(view) = go {
             self.open_view(view);
         }
+    }
+}
+
+#[cfg(test)]
+mod empty_folder_tests {
+    use super::has_note_descendant;
+    use crate::vault::VaultEntry;
+
+    fn folder(children: Vec<VaultEntry>) -> VaultEntry {
+        VaultEntry::Folder {
+            name: "F".into(),
+            rel_path: "F".into(),
+            children,
+        }
+    }
+    fn note() -> VaultEntry {
+        VaultEntry::Note {
+            name: "N".into(),
+            rel_path: "F/N.md".into(),
+        }
+    }
+
+    #[test]
+    fn empty_means_no_note_anywhere_below() {
+        // The dimmed, non-clickable chevron set (Round 3 §2.7).
+        assert!(!has_note_descendant(&[]));
+        assert!(!has_note_descendant(&[folder(vec![])]));
+        assert!(!has_note_descendant(&[folder(vec![folder(vec![])])]));
+        assert!(has_note_descendant(&[note()]));
+        assert!(has_note_descendant(&[folder(vec![folder(vec![note()])])]));
     }
 }

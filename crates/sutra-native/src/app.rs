@@ -276,6 +276,63 @@ pub enum TabView {
     // Search is an overlay palette (Ctrl+K), never a tab.
 }
 
+/// Move a tab to a new index, keeping `active` pointing at
+/// the same tab. Index 0 (Home) is pinned: dragging it, or
+/// dropping anything onto/before it, is refused.
+pub fn move_tab(tabs: &mut Vec<TabView>, active: &mut usize, from: usize, to: usize) -> bool {
+    if from == 0 || to == 0 || from >= tabs.len() || to >= tabs.len() || from == to {
+        return false;
+    }
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    if *active == from {
+        *active = to;
+    } else if from < *active && to >= *active {
+        *active -= 1;
+    } else if from > *active && to <= *active {
+        *active += 1;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tab_move_tests {
+    use super::{move_tab, TabView};
+
+    fn tabs() -> Vec<TabView> {
+        vec![TabView::Home, TabView::Tasks, TabView::Board, TabView::Calendar]
+    }
+
+    #[test]
+    fn home_is_pinned_first() {
+        let (mut t, mut a) = (tabs(), 0);
+        assert!(!move_tab(&mut t, &mut a, 0, 2));
+        assert!(!move_tab(&mut t, &mut a, 2, 0));
+        assert_eq!(t, tabs());
+    }
+
+    #[test]
+    fn move_keeps_active_on_same_tab() {
+        // Drag the active tab right.
+        let (mut t, mut a) = (tabs(), 1);
+        assert!(move_tab(&mut t, &mut a, 1, 3));
+        assert_eq!(t[3], TabView::Tasks);
+        assert_eq!(a, 3);
+        // Drag another tab across the active one, both ways.
+        let (mut t, mut a) = (tabs(), 2);
+        assert!(move_tab(&mut t, &mut a, 1, 3));
+        assert_eq!(t[a], TabView::Board);
+        let (mut t, mut a) = (tabs(), 1);
+        assert!(move_tab(&mut t, &mut a, 3, 1));
+        assert_eq!(t[a], TabView::Tasks);
+        // No-op and out-of-range moves change nothing.
+        let (mut t, mut a) = (tabs(), 1);
+        assert!(!move_tab(&mut t, &mut a, 1, 1));
+        assert!(!move_tab(&mut t, &mut a, 1, 9));
+        assert_eq!(t, tabs());
+    }
+}
+
 pub struct SutraApp {
     pub db: Option<std::sync::Arc<Db>>,
     pub db_error: Option<String>,
@@ -407,6 +464,12 @@ pub struct SutraApp {
     pub panel_stack: Vec<SidePanelKind>,
     /// Detached floating panels with their window positions.
     pub panel_detached: Vec<(SidePanelKind, [f32; 2])>,
+    /// Panels folded to their header via the chevron (Round 3
+    /// §2.1), persisted in ui.layout under panels.folded.
+    pub panel_folded: std::collections::HashSet<SidePanelKind>,
+    /// Tab drag-to-reorder in flight: (tab index, x offset).
+    /// Home (index 0) is pinned and never starts a drag.
+    pub tab_drag: Option<(usize, f32)>,
 
     // Centre views
     pub full_cal: CalState,
@@ -707,6 +770,8 @@ impl SutraApp {
                 SidePanelKind::Timer,
             ],
             panel_detached: Vec::new(),
+            panel_folded: std::collections::HashSet::new(),
+            tab_drag: None,
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
@@ -801,6 +866,15 @@ impl SutraApp {
                 app.panel_stack.retain(|k| *k != kind);
                 app.panel_detached.retain(|(k, _)| *k != kind);
                 app.panel_detached.push((kind, [760.0, 110.0]));
+            }
+        }
+        // QA hook: SUTRA_FOLD=calendar,todo folds those panels
+        // to their headers for screenshot verification.
+        if let Ok(v) = std::env::var("SUTRA_FOLD") {
+            for name in v.split(',') {
+                if let Some(kind) = SidePanelKind::from_id(name.trim()) {
+                    app.panel_folded.insert(kind);
+                }
             }
         }
         app
@@ -1362,9 +1436,16 @@ impl SutraApp {
                 // Clamp to the Phase 3 ranges: a width saved by an
                 // older build (or edited by hand) can never strand
                 // a panel outside what the divider allows.
-                self.left_width = (v["left_width"].as_f64().unwrap_or(232.0) as f32)
+                self.left_width = (v["left_width"]
+                    .as_f64()
+                    .unwrap_or(tokens::LEFT_PANEL_DEFAULT as f64) as f32)
                     .clamp(tokens::LEFT_PANEL_MIN, tokens::LEFT_PANEL_MAX);
-                self.right_width = (v["right_width"].as_f64().unwrap_or(272.0) as f32)
+                // A saved width is respected as-is; only a
+                // fresh layout (no saved value) gets the new
+                // 288px default (Round 3 §2.1).
+                self.right_width = (v["right_width"]
+                    .as_f64()
+                    .unwrap_or(tokens::RIGHT_PANEL_DEFAULT as f64) as f32)
                     .clamp(tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
                 self.hide_title_bar =
                     v["hide_title_bar"].as_bool().unwrap_or(false);
@@ -1507,6 +1588,14 @@ impl SutraApp {
                     }
                     self.panel_detached = detached;
                 }
+                if let Some(arr) = v["panels"]["folded"].as_array() {
+                    self.panel_folded = arr
+                        .iter()
+                        .filter_map(|item| {
+                            item.as_str().and_then(SidePanelKind::from_id)
+                        })
+                        .collect();
+                }
             }
         }
         if let Ok(Some(json)) = db.get_setting(RECENTS_KEY) {
@@ -1605,6 +1694,9 @@ impl SutraApp {
                 "detached": self.panel_detached.iter().map(|(k, pos)| {
                     serde_json::json!({ "kind": k.id(), "x": pos[0], "y": pos[1] })
                 }).collect::<Vec<_>>(),
+                "folded": SidePanelKind::ALL.iter()
+                    .filter(|k| self.panel_folded.contains(k))
+                    .map(|k| k.id()).collect::<Vec<_>>(),
             },
         })
         .to_string();
@@ -1896,6 +1988,15 @@ impl SutraApp {
             self.active_tab -= 1;
         }
         self.sync_editor_to_active();
+    }
+
+    /// Drag-to-reorder tabs (Round 3 §2.7). Home stays pinned
+    /// first: it cannot be dragged and nothing can land before
+    /// it. The new order persists through save_layout (ui.tabs).
+    pub fn reorder_tab(&mut self, from: usize, to: usize) {
+        if move_tab(&mut self.tabs, &mut self.active_tab, from, to) {
+            self.layout_dirty = true;
+        }
     }
 
     fn touch_recent(&mut self, page_id: &str) {
