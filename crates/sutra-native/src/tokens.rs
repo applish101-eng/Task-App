@@ -131,6 +131,13 @@ pub const WIDGET_EDIT_CARD_H: f32 = ROW_H + CONTROL_H + S2;
 /// Note page header (Part C Step 3): centred column, cover
 /// 200 high, 56px icon overlapping the cover's bottom edge.
 pub const NOTE_COLUMN_W: f32 = 680.0;
+/// Block-controls gutter (Part C Step 4): two 28px hit
+/// targets (+ and drag handle) with a 4px gap, reserved at
+/// the note column's left so hover controls never move text.
+pub const BLOCK_GUTTER: f32 = HIT_MIN * 2.0 + S1;
+/// Slash / handle menu width and row cap.
+pub const BLOCK_MENU_W: f32 = 280.0;
+pub const BLOCK_MENU_MAX_H: f32 = 352.0;
 pub const NOTE_COVER_H: f32 = 200.0;
 pub const NOTE_ICON: f32 = 56.0;
 /// Icon / cover picker modal and its grid cells.

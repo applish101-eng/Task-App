@@ -2044,7 +2044,7 @@ impl SutraApp {
         Ok(format!("image:{link}"))
     }
 
-    fn pick_and_copy_image(&mut self) -> Result<String, String> {
+    pub(crate) fn pick_and_copy_image(&mut self) -> Result<String, String> {
         let Some(vault) = self.vault.clone() else {
             return Err("Open a vault first.".to_string());
         };

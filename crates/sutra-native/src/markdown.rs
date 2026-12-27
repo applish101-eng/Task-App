@@ -47,6 +47,16 @@ pub enum Block {
         head: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
     },
+    /// Toggle (Part C Step 4): stored as HTML
+    /// `<details><summary>…</summary> body </details>` so
+    /// plain-Markdown readers render it foldable too.
+    /// `open_default` comes from `<details open>`; folding
+    /// in LifeOS is view-only and never rewrites the file.
+    Toggle {
+        summary: Vec<Inline>,
+        inner: Vec<Block>,
+        open_default: bool,
+    },
 }
 
 fn heading_level(l: HeadingLevel) -> u8 {
@@ -294,6 +304,112 @@ fn parse_blocks(events: &[Event], i: &mut usize, end: EndKind, depth: usize) -> 
                     blocks.push(Block::Para(runs));
                 }
             }
+            Event::Html(t) if t.trim_start().starts_with("<details") => {
+                // Toggle: collect events up to the matching
+                // </details>. The summary line arrives as
+                // HTML (sometimes with the tags split across
+                // chunks); the body parses as normal blocks.
+                let open_default = t
+                    .trim_start()
+                    .strip_prefix("<details")
+                    .and_then(|r| r.split('>').next())
+                    .is_some_and(|attrs| {
+                        attrs.split_whitespace().any(|a| a == "open")
+                    });
+                let mut summary_text = String::new();
+                let mut summary_done = false;
+                if let Some(after) = t.split("<summary>").nth(1) {
+                    summary_text.push_str(
+                        after.split("</summary>").next().unwrap_or(""),
+                    );
+                    summary_done = t.contains("</summary>");
+                }
+                *i += 1;
+                let mut in_summary = false;
+                let mut nest = 1usize;
+                let start = *i;
+                let mut end = events.len();
+                let mut j = *i;
+                while j < events.len() {
+                    if let Event::Html(h) = &events[j] {
+                        let h = h.trim();
+                        if h.starts_with("<details") {
+                            nest += 1;
+                        } else if h.starts_with("</details") {
+                            nest -= 1;
+                            if nest == 0 {
+                                end = j;
+                                break;
+                            }
+                        } else if nest == 1 && h.contains("<summary>") {
+                            in_summary = true;
+                            let after = h.split("<summary>").nth(1).unwrap_or("");
+                            summary_text.push_str(
+                                after.split("</summary>").next().unwrap_or(""),
+                            );
+                            if h.contains("</summary>") {
+                                in_summary = false;
+                            }
+                            // Summary HTML is not body content:
+                            // mark it consumed by starting the
+                            // body after this chunk when the
+                            // summary closes in it.
+                            if !in_summary {
+                                // handled below via body_start
+                            }
+                        } else if nest == 1 && h.contains("</summary>") {
+                            summary_text.push_str(
+                                h.split("</summary>").next().unwrap_or(""),
+                            );
+                            in_summary = false;
+                        } else if in_summary {
+                            summary_text.push_str(h);
+                        }
+                    } else if in_summary {
+                        if let Event::Text(t2) = &events[j] {
+                            summary_text.push_str(t2);
+                        }
+                    }
+                    j += 1;
+                }
+                // Body = events after the summary closes (or
+                // after the opening tag when there is no
+                // summary), before </details>.
+                let mut body_start = start;
+                if !summary_done {
+                    for k in start..end {
+                    if let Event::Html(h) = &events[k] {
+                        if h.contains("</summary>") {
+                            body_start = k + 1;
+                            break;
+                        }
+                    }
+                    }
+                }
+                let mut bi = body_start;
+                let inner = parse_blocks(&events[..end], &mut bi, EndKind::Eof, depth);
+                let summary = if summary_text.trim().is_empty() {
+                    vec![Inline {
+                        text: "Toggle".to_string(),
+                        ..Default::default()
+                    }]
+                } else {
+                    // Summary may carry inline Markdown.
+                    match parse(summary_text.trim()).into_iter().next() {
+                        Some(Block::Para(runs)) => runs,
+                        _ => vec![Inline {
+                            text: summary_text.trim().to_string(),
+                            ..Default::default()
+                        }],
+                    }
+                };
+                blocks.push(Block::Toggle {
+                    summary,
+                    inner,
+                    open_default,
+                });
+                *i = if end < events.len() { end + 1 } else { end };
+            }
             Event::Html(t) => {
                 let text = t.trim().to_string();
                 *i += 1;
@@ -537,7 +653,43 @@ pub fn parse_ranged(text: &str) -> Vec<RangedBlock> {
     if let Some((_, start, _)) = open {
         spans.push(start..text.len());
     }
-    spans
+    // A toggle arrives as several spans (opening tag, body
+    // blocks, closing tag); merge them into one block so the
+    // handle menu / editor treat it as a single block.
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut idx = 0;
+    while idx < spans.len() {
+        let range = spans[idx].clone();
+        if text[range.clone()].trim_start().starts_with("<details") {
+            let mut end = range.end;
+            let mut nest = 1usize;
+            let mut j = idx;
+            while nest > 0 && j < spans.len() {
+                let slice = &text[spans[j].clone()];
+                if j > idx && slice.trim_start().starts_with("<details") {
+                    nest += 1;
+                }
+                if slice.contains("</details>") {
+                    nest -= 1;
+                }
+                end = spans[j].end;
+                j += 1;
+                if nest == 0 {
+                    break;
+                }
+            }
+            if nest > 0 {
+                end = text.len();
+                j = spans.len();
+            }
+            merged.push(range.start..end);
+            idx = j;
+        } else {
+            merged.push(range);
+            idx += 1;
+        }
+    }
+    merged
         .into_iter()
         .filter_map(|mut range| {
             // Trailing newlines are separators, not block content.
@@ -565,6 +717,10 @@ pub fn parse_ranged(text: &str) -> Vec<RangedBlock> {
 pub enum MdAction {
     /// Toggle the nth task checkbox in this block group.
     ToggleTask(usize),
+    /// A toggle header was clicked (fold state already
+    /// flipped in temp data); the caller must not also treat
+    /// the click as click-to-edit.
+    ToggleFold,
 }
 
 /// Mutable rendering context shared across one document pass.
@@ -582,6 +738,11 @@ pub struct RenderCtx {
         String,
         (egui::TextureHandle, [usize; 2]),
     >,
+    /// Fold-state key prefix for toggles: the caller sets it
+    /// per block group (its byte offset) so two toggles with
+    /// the same summary fold independently. View-only.
+    pub fold_key: usize,
+    pub fold_counter: usize,
 }
 
 impl RenderCtx {
@@ -592,6 +753,8 @@ impl RenderCtx {
             actions: Vec::new(),
             task_ordinal: 0,
             images: std::collections::HashMap::new(),
+            fold_key: 0,
+            fold_counter: 0,
         }
     }
 }
@@ -626,6 +789,10 @@ pub fn image_paths(blocks: &[Block]) -> Vec<String> {
                             from_runs(cell, out);
                         }
                     }
+                }
+                Block::Toggle { summary, inner, .. } => {
+                    from_runs(summary, out);
+                    walk(inner, out);
                 }
                 Block::Code(_) | Block::Rule => {}
             }
@@ -1003,6 +1170,7 @@ pub fn render_group(
     ctx: &mut RenderCtx,
 ) {
     ctx.task_ordinal = 0;
+    ctx.fold_counter = 0;
     render_blocks(ui, pal, blocks, ctx, pal.text);
 }
 
@@ -1193,8 +1361,21 @@ fn render_block(
                 .rounding(tokens::RADIUS_CARD)
                 .inner_margin(egui::Margin::same(tokens::S3))
                 .show(ui, |ui| {
+                    // Equal columns filling the note column:
+                    // without an explicit width egui Grid
+                    // shrinks each cell to its longest word.
+                    let cols = head
+                        .len()
+                        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+                        .max(1);
+                    let col_w = ((ui.available_width()
+                        - tokens::S4 * (cols - 1) as f32)
+                        / cols as f32)
+                        .max(tokens::S8 * 2.0);
                     egui::Grid::new(("md_table", id))
                         .spacing([tokens::S4, tokens::S2])
+                        .min_col_width(col_w)
+                        .max_col_width(col_w)
                         .show(ui, |ui| {
                             for cell in head {
                                 render_runs(ui, pal, cell, tokens::TYPE_UI, pal.text, true, false, ctx);
@@ -1217,6 +1398,77 @@ fn render_block(
                             }
                         });
                 });
+        }
+        Block::Toggle {
+            summary,
+            inner,
+            open_default,
+        } => {
+            // Foldable header: chevron + summary, one 32px
+            // row; body indented under it when open. Fold
+            // state is temp view state keyed by the group
+            // offset — the file is never touched (C6).
+            let fold_id = egui::Id::new((
+                "lifeos_toggle_fold",
+                ctx.fold_key,
+                ctx.fold_counter,
+            ));
+            ctx.fold_counter += 1;
+            let open: bool = ui
+                .ctx()
+                .data(|d| d.get_temp(fold_id))
+                .unwrap_or(*open_default);
+            let header = ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(tokens::HIT_MIN, tokens::TYPE_BODY.line_height),
+                    egui::Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter().rect_filled(
+                        rect,
+                        tokens::RADIUS_CONTROL,
+                        pal.hover,
+                    );
+                }
+                let chev = egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+                );
+                crate::icons::chevron(ui.painter(), chev, pal.secondary, open);
+                if resp.clicked() {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(fold_id, !open));
+                    ctx.actions.push(MdAction::ToggleFold);
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    render_runs(
+                        ui,
+                        pal,
+                        summary,
+                        tokens::TYPE_BODY,
+                        pal.text,
+                        true,
+                        false,
+                        ctx,
+                    );
+                });
+            });
+            let _ = header;
+            if open && !inner.is_empty() {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin {
+                        left: tokens::HIT_MIN,
+                        right: 0.0,
+                        top: tokens::S2,
+                        bottom: 0.0,
+                    })
+                    .show(ui, |ui| {
+                        render_blocks(ui, pal, inner, ctx, base_color);
+                    });
+            }
         }
     }
 }
@@ -1597,6 +1849,33 @@ mod tests {
         for w in groups.windows(2) {
             assert!(w[0].range.end <= w[1].range.start);
         }
+    }
+
+    #[test]
+    fn toggle_is_one_ranged_block_and_parses() {
+        let md = "Before.\n\n<details>\n<summary>Plan **bold**</summary>\n\nFirst step\n\n- [ ] nested task\n\n</details>\n\nAfter.\n";
+        let groups = parse_ranged(md);
+        let slices: Vec<&str> = groups.iter().map(|g| &md[g.range.clone()]).collect();
+        assert_eq!(slices.len(), 3);
+        assert!(slices[1].starts_with("<details>"));
+        assert!(slices[1].ends_with("</details>"));
+        match &groups[1].blocks[0] {
+            Block::Toggle { summary, inner, open_default } => {
+                let text: String = summary.iter().map(|r| r.text.as_str()).collect();
+                assert_eq!(text, "Plan bold");
+                assert!(!open_default);
+                assert_eq!(inner.len(), 2);
+            }
+            other => panic!("expected toggle, got {other:?}"),
+        }
+        // <details open> starts expanded; summary on one line.
+        let md2 = "<details open><summary>X</summary>\n\nbody\n\n</details>\n";
+        let groups = parse_ranged(md2);
+        assert_eq!(groups.len(), 1);
+        assert!(matches!(
+            &groups[0].blocks[0],
+            Block::Toggle { open_default: true, .. }
+        ));
     }
 
     #[test]

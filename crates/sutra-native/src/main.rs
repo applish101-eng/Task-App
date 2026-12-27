@@ -10,6 +10,8 @@
 mod app;
 mod background;
 mod autosync;
+mod blockui;
+mod blocks;
 mod board;
 mod calendar;
 mod calws;

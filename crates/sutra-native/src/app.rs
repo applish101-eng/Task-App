@@ -654,6 +654,9 @@ pub struct SutraApp {
     pub block_ids: Vec<String>,
     pub dirty: bool,
     pub last_edit: Option<Instant>,
+    /// Block-action undo/redo (Part C Step 4): structural
+    /// edits only; typing keeps TextEdit's own undo.
+    pub block_undo: crate::blocks::UndoStack,
     pub status: String,
 
     // Layout (persisted in the settings table, scope 'device')
@@ -1005,6 +1008,7 @@ impl SutraApp {
             block_ids: Vec::new(),
             dirty: false,
             last_edit: None,
+            block_undo: crate::blocks::UndoStack::default(),
             status: String::new(),
             left_open: true,
             right_open: true,

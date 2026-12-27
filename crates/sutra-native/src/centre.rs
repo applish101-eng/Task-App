@@ -421,7 +421,81 @@ impl SutraApp {
     /// heading positions for the outline, like
     /// `markdown::render_heading_positions`.
     fn rendered_editable(&mut self, ui: &mut egui::Ui, pal: &Palette, mode: EditorMode) -> Vec<(u8, f32)> {
+        // Reserved block-controls gutter (Step 4): + and the
+        // drag handle live in it on hover, so text never
+        // moves. The header/title carries the same indent
+        // (editor_body / page_view) — one left edge.
+        egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: tokens::BLOCK_GUTTER,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .show(ui, |ui| self.rendered_editable_inner(ui, pal, mode))
+            .inner
+    }
+
+    fn rendered_editable_inner(&mut self, ui: &mut egui::Ui, pal: &Palette, mode: EditorMode) -> Vec<(u8, f32)> {
         let origin = ui.cursor().top();
+        let content_left = ui.max_rect().left();
+        // Block-controls state (menus, slash, undo arming).
+        let bui_id = egui::Id::new("lifeos_block_ui");
+        let mut bui: crate::blockui::BlockUiState =
+            ui.ctx().data(|d| d.get_temp(bui_id)).unwrap_or_default();
+        // Menu keyboard + block undo are consumed before the
+        // editor widgets see them. Ctrl+Z is block undo only
+        // when not typing, or right after a block action
+        // (undo_armed); otherwise TextEdit owns it.
+        if bui.menu.is_some() {
+            use crate::blockui::MenuKey;
+            let key = ui.ctx().input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    Some(MenuKey::Down)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    Some(MenuKey::Up)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                    Some(MenuKey::Enter)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                    Some(MenuKey::Escape)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                    && bui.menu.as_ref().is_some_and(|m| m.filter.is_empty())
+                {
+                    Some(MenuKey::Back)
+                } else {
+                    None
+                }
+            });
+            if key.is_some() {
+                bui.menu_key = key;
+            }
+        }
+        // Peek first: consume Ctrl+Z/Y only when they mean
+        // block undo (armed, or nothing focused), never eat
+        // a text field's typing undo.
+        let mut undo_request: Option<bool> = None; // Some(redo)
+        {
+            let focused = ui.ctx().memory(|m| m.focused());
+            let claim = bui.menu.is_none()
+                && (bui.undo_armed
+                    || focused.is_none()
+                    || focused == Some(egui::Id::new(LIVE_EDIT_WIDGET)) && bui.undo_armed);
+            if claim {
+                let (undo, redo) = ui.ctx().input_mut(|i| {
+                    let redo = i.consume_key(
+                        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                        egui::Key::Z,
+                    ) || i.consume_key(egui::Modifiers::CTRL, egui::Key::Y);
+                    let undo = i.consume_key(egui::Modifiers::CTRL, egui::Key::Z);
+                    (undo, redo)
+                });
+                if redo && self.block_undo.can_redo() {
+                    undo_request = Some(true);
+                } else if undo && self.block_undo.can_undo() {
+                    undo_request = Some(false);
+                }
+            }
+        }
         let clip = ui.clip_rect();
         let id = egui::Id::new(LIVE_EDIT_ID);
         let mut st: LiveEditState = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
@@ -435,8 +509,17 @@ impl SutraApp {
             }
             st.last_mode = Some(mode);
         }
+        if let Some(redo) = undo_request {
+            if self.block_undo_redo(redo) {
+                st.active = false;
+                bui.undo_armed = true;
+                bui.menu = None;
+            }
+        }
         let key = self.live_key();
         if st.key != key {
+            bui.menu = None;
+            bui.slash_forced = false;
             st = LiveEditState {
                 key: key.clone(),
                 qa_done: st.qa_done,
@@ -485,6 +568,33 @@ impl SutraApp {
         let skip = usize::from(groups.first().is_some_and(|g| g.is_leading_h1()));
         let visible = &groups[skip..];
 
+        // QA hooks (dev only): SUTRA_HOVER_BLOCK=<n> paints
+        // block n's hover controls; SUTRA_BLOCK_MENU=<n>
+        // opens its handle menu. For screenshots.
+        let qa_hover: Option<usize> = std::env::var("SUTRA_HOVER_BLOCK")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        if !bui.qa_done {
+            bui.qa_done = true;
+            if let Ok(n) = std::env::var("SUTRA_BLOCK_MENU") {
+                if let Ok(n) = n.parse::<usize>() {
+                    if let Some(g) = visible.get(n) {
+                        bui.menu = Some(crate::blockui::BlockMenu {
+                            range: g.range.clone(),
+                            anchor: egui::pos2(content_left - tokens::BLOCK_GUTTER, origin),
+                            view: match std::env::var("SUTRA_BLOCK_MENU_VIEW").as_deref() {
+                                Ok("turn") => crate::blockui::MenuView::TurnInto,
+                                Ok("move") => crate::blockui::MenuView::MoveTo,
+                                _ => crate::blockui::MenuView::Root,
+                            },
+                            sel: 0,
+                            filter: String::new(),
+                            filter_focus: false,
+                        });
+                    }
+                }
+            }
+        }
         // QA hook: SUTRA_EDIT_BLOCK=<n> forces visible block n
         // into edit mode (cursor at end) for screenshots.
         if !st.qa_done {
@@ -563,6 +673,7 @@ impl SutraApp {
         }
         let mut group_rects: Vec<(usize, Rect)> = Vec::new(); // visible idx, rect
         let mut pending_toggle: Option<(std::ops::Range<usize>, usize)> = None;
+        let mut fold_clicked = false;
         let mut outcome = LiveOutcome::None;
         let mut editor_rendered = false;
         let edit_end = st.start + st.text.len();
@@ -611,7 +722,7 @@ impl SutraApp {
             if st.active && !editor_rendered && group.range.start > edit_end {
                 ui.add_space(gap);
                 let top = ui.cursor().top();
-                outcome = self.live_block_editor(ui, pal, &mut st, None);
+                outcome = self.live_block_editor(ui, pal, &mut st, &mut bui, None);
                 editor_rendered = true;
                 group_rects.push((vi, Rect::from_min_max(
                     egui::pos2(ui.max_rect().left(), top),
@@ -628,17 +739,24 @@ impl SutraApp {
                         Some(crate::markdown::Block::Heading(level, _)) => Some(*level),
                         _ => None,
                     };
-                    outcome = self.live_block_editor(ui, pal, &mut st, role);
+                    outcome = self.live_block_editor(ui, pal, &mut st, &mut bui, role);
                     editor_rendered = true;
                 }
                 // Further groups overlapped by the edit range
                 // (user typed a blank line splitting the block)
                 // are covered by the editor; skip rendering.
             } else {
+                ctx.fold_key = group.range.start;
                 crate::markdown::render_group(ui, pal, &group.blocks, &mut ctx);
                 for action in ctx.actions.drain(..) {
-                    let crate::markdown::MdAction::ToggleTask(ordinal) = action;
-                    pending_toggle = Some((group.range.clone(), ordinal));
+                    match action {
+                        crate::markdown::MdAction::ToggleTask(ordinal) => {
+                            pending_toggle = Some((group.range.clone(), ordinal));
+                        }
+                        crate::markdown::MdAction::ToggleFold => {
+                            fold_clicked = true;
+                        }
+                    }
                 }
             }
             let rect = Rect::from_min_max(
@@ -652,7 +770,7 @@ impl SutraApp {
             if prev_last.is_some() {
                 ui.add_space(tokens::S3);
             }
-            outcome = self.live_block_editor(ui, pal, &mut st, None);
+            outcome = self.live_block_editor(ui, pal, &mut st, &mut bui, None);
         }
 
         // Checkbox toggle: rewrite [ ]/[x] in the buffer.
@@ -709,8 +827,192 @@ impl SutraApp {
             LiveOutcome::None => {}
         }
 
-        // Click handling (Ctrl+click is for links).
-        if let Some(pos) = clicked_pos.filter(|_| !ctrl) {
+        // Hover block controls (Step 4): + and drag handle
+        // in the reserved gutter; text never moves. Shown
+        // for the hovered block, the block being edited, or
+        // the QA-forced block. Chunk 2 adds drag reorder on
+        // the handle; chunk 1 opens the handle menu.
+        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+        let mut gutter_clicked = false;
+        {
+            let hovered_vi = pointer_pos.and_then(|pos| {
+                if pos.x < content_left - tokens::BLOCK_GUTTER
+                    || pos.x > ui.max_rect().right()
+                {
+                    return None;
+                }
+                group_rects
+                    .iter()
+                    .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
+                    .map(|(vi, _)| *vi)
+            });
+            let active_vi = if st.active {
+                group_rects
+                    .iter()
+                    .find(|(vi, _)| {
+                        visible
+                            .get(*vi)
+                            .is_some_and(|g| g.range.start == st.start)
+                    })
+                    .map(|(vi, _)| *vi)
+            } else {
+                None
+            };
+            let show_vi = qa_hover.or(hovered_vi).or(active_vi);
+            if let Some(vi) = show_vi {
+                if let (Some(group), Some((_, rect))) = (
+                    visible.get(vi),
+                    group_rects.iter().find(|(i, _)| *i == vi),
+                ) {
+                    let y = rect.top()
+                        + ((rect.height().min(tokens::ROW_H) - tokens::HIT_MIN) / 2.0)
+                            .max(0.0);
+                    let plus_rect = Rect::from_min_size(
+                        egui::pos2(content_left - tokens::BLOCK_GUTTER, y),
+                        egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+                    );
+                    let grip_rect = Rect::from_min_size(
+                        egui::pos2(
+                            content_left - tokens::HIT_MIN,
+                            y,
+                        ),
+                        egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+                    );
+                    for (rect, icon, tip) in [
+                        (plus_rect, Icon::Plus, "Add block below"),
+                        (grip_rect, Icon::Grip, "Block options"),
+                    ] {
+                        let resp = ui.interact(
+                            rect,
+                            egui::Id::new(("lifeos_block_ctl", vi, tip)),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                tokens::RADIUS_CONTROL,
+                                pal.hover,
+                            );
+                            ui.ctx()
+                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let icon_rect = Rect::from_center_size(
+                            rect.center(),
+                            egui::vec2(
+                                crate::icons::ICON_SM,
+                                crate::icons::ICON_SM,
+                            ),
+                        );
+                        crate::icons::paint(
+                            ui.painter(),
+                            icon,
+                            icon_rect,
+                            pal.secondary,
+                        );
+                        resp.clone().on_hover_text(tip);
+                        if resp.clicked() {
+                            gutter_clicked = true;
+                            if icon == Icon::Plus {
+                                let start =
+                                    self.block_insert_below(group.range.clone());
+                                st.active = true;
+                                st.start = start;
+                                st.text = String::new();
+                                st.cursor_pending = Some((0, 0));
+                                st.focus_pending = true;
+                                bui.slash_forced = true;
+                                bui.slash_stage =
+                                    crate::blockui::SlashStage::Kinds;
+                                bui.slash_sel = 0;
+                                bui.undo_armed = true;
+                                bui.menu = None;
+                            } else if bui
+                                .menu
+                                .as_ref()
+                                .is_some_and(|m| m.range == group.range)
+                            {
+                                bui.menu = None;
+                            } else {
+                                let screen = ui.ctx().screen_rect();
+                                let mut anchor = egui::pos2(
+                                    grip_rect.left(),
+                                    grip_rect.bottom() + tokens::S1,
+                                );
+                                // Root menu: 5 rows. Flip
+                                // above only when it would
+                                // actually run off-screen.
+                                let est_h = 5.0 * tokens::ROW_H + tokens::S2;
+                                if anchor.y + est_h
+                                    > screen.bottom() - tokens::S2
+                                {
+                                    anchor.y = (grip_rect.top()
+                                        - est_h
+                                        - tokens::S1)
+                                        .max(screen.top() + tokens::S2);
+                                }
+                                bui.menu = Some(crate::blockui::BlockMenu {
+                                    range: group.range.clone(),
+                                    anchor,
+                                    view: crate::blockui::MenuView::Root,
+                                    sel: 0,
+                                    filter: String::new(),
+                                    filter_focus: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Handle menu (foreground popover). Outside click
+        // closes it; the grip click that opened it is exempt.
+        if bui.menu.is_some() {
+            if let Some(pos) = clicked_pos {
+                let inside = bui
+                    .menu_rect
+                    .is_some_and(|r| r.expand(tokens::S1).contains(pos));
+                if !inside && !gutter_clicked {
+                    bui.menu = None;
+                    bui.menu_rect = None;
+                }
+            }
+        }
+        let menu_was_open = bui.menu.is_some();
+        if bui.menu.is_some() {
+            let ctx = ui.ctx().clone();
+            match self.block_menu(&ctx, pal, &mut bui) {
+                crate::blockui::MenuOutcome::None => {}
+                crate::blockui::MenuOutcome::CloseEditor => {
+                    st.active = false;
+                }
+                crate::blockui::MenuOutcome::FocusBlock {
+                    start,
+                    text,
+                    cursor,
+                } => {
+                    st.active = true;
+                    st.start = start;
+                    st.text = text;
+                    st.cursor_pending = Some((cursor, cursor));
+                    st.focus_pending = true;
+                }
+            }
+        }
+
+        // Click handling (Ctrl+click is for links). Gutter
+        // controls, the open menu and toggle folds own
+        // their clicks.
+        let click_suppressed = gutter_clicked
+            || fold_clicked
+            || menu_was_open
+            || clicked_pos.is_some_and(|pos| {
+                pos.x < content_left
+                    || bui
+                        .menu_rect
+                        .is_some_and(|r| r.expand(tokens::S1).contains(pos))
+            });
+        if let Some(pos) = clicked_pos.filter(|_| !ctrl && !click_suppressed) {
             let in_editor = st
                 .editor_rect
                 .is_some_and(|r| r.expand(tokens::S1).contains(pos));
@@ -739,16 +1041,23 @@ impl SutraApp {
                                 } else {
                                     0.0
                                 };
-                                let raw = &self.body_buf[g.range.clone()];
-                                let cur = crate::liveedit::cursor_from_fraction(
-                                    raw,
-                                    (row + col) / rows,
-                                );
-                                st.active = true;
-                                st.start = g.range.start;
-                                st.text = raw.to_string();
-                                st.cursor_pending = Some((cur, cur));
-                                st.focus_pending = true;
+                                // Guard: a menu action this
+                                // frame may have shrunk the
+                                // buffer under stale ranges.
+                                if let Some(raw) =
+                                    self.body_buf.get(g.range.clone())
+                                {
+                                    let cur =
+                                        crate::liveedit::cursor_from_fraction(
+                                            raw,
+                                            (row + col) / rows,
+                                        );
+                                    st.active = true;
+                                    st.start = g.range.start;
+                                    st.text = raw.to_string();
+                                    st.cursor_pending = Some((cur, cur));
+                                    st.focus_pending = true;
+                                }
                             }
                         }
                     }
@@ -782,7 +1091,10 @@ impl SutraApp {
             }
         }
 
-        ui.ctx().data_mut(|d| d.insert_temp(id, st));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(id, st);
+            d.insert_temp(bui_id, bui);
+        });
         ctx.heading_pos
             .into_iter()
             .map(|(l, y)| (l, (y - origin).max(0.0)))
@@ -799,6 +1111,7 @@ impl SutraApp {
         ui: &mut egui::Ui,
         pal: &Palette,
         st: &mut LiveEditState,
+        bui: &mut crate::blockui::BlockUiState,
         heading_level: Option<u8>,
     ) -> LiveOutcome {
         let widget_id = egui::Id::new(LIVE_EDIT_WIDGET);
@@ -820,8 +1133,108 @@ impl SutraApp {
                 (end, end)
             });
 
+        // Slash menu trigger (Step 4): `/query` alone on its
+        // line, or the forced menu from the hover + button.
+        let slash_trigger = if sel_lo == sel_hi {
+            crate::blocks::slash_trigger(&st.text, sel_hi).or_else(|| {
+                if bui.slash_forced && st.text.is_empty() {
+                    Some(crate::blocks::SlashTrigger {
+                        range: 0..0,
+                        query: String::new(),
+                    })
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        if slash_trigger.is_none() {
+            bui.slash_stage = crate::blockui::SlashStage::Kinds;
+            bui.slash_dismissed = None;
+            if !st.text.is_empty() {
+                bui.slash_forced = false;
+            }
+        }
+        let slash_open = slash_trigger.as_ref().is_some_and(|t| {
+            bui.slash_dismissed.as_deref() != Some(t.query.as_str())
+        });
+        if let Some(t) = &slash_trigger {
+            if bui.slash_query_seen != t.query {
+                bui.slash_query_seen = t.query.clone();
+                bui.slash_sel = 0;
+                if bui.slash_dismissed.as_deref() != Some(t.query.as_str()) {
+                    bui.slash_dismissed = None;
+                }
+            }
+        }
+        let slash_count = match bui.slash_stage {
+            crate::blockui::SlashStage::Kinds => slash_trigger
+                .as_ref()
+                .map(|t| crate::blocks::filtered_kinds(&t.query).len())
+                .unwrap_or(0),
+            crate::blockui::SlashStage::Notes => slash_trigger
+                .as_ref()
+                .map(|t| {
+                    let q = t.query.to_lowercase();
+                    self.vault_note_targets()
+                        .iter()
+                        .filter(|(rel, title)| {
+                            q.split_whitespace().all(|w| {
+                                title.to_lowercase().contains(w)
+                                    || rel.to_lowercase().contains(w)
+                            })
+                        })
+                        .count()
+                })
+                .unwrap_or(0),
+        };
+        let mut slash_apply: Option<crate::blockui::SlashChoice> = None;
+        let mut consume_text_space = false;
+
         // Intercept keys before the TextEdit sees them.
         let events = ui.input(|i| i.events.clone());
+        // Shortcut-then-space (#, -, [], ```, --- …) and
+        // undo-arming: plain typing hands Ctrl+Z back to
+        // the TextEdit.
+        for ev in &events {
+            if let egui::Event::Text(t) = ev {
+                if t == " " && !slash_open && sel_lo == sel_hi {
+                    if let Some((text, cur)) =
+                        crate::blocks::shortcut_convert(&st.text, sel_hi)
+                    {
+                        let before = self.body_buf.clone();
+                        let after = crate::liveedit::splice(
+                            &before,
+                            st.start..st.start + prev_len,
+                            &text,
+                        );
+                        self.block_undo.push(crate::blocks::UndoEntry {
+                            label: "Convert block".to_string(),
+                            docs: vec![crate::blocks::DocSnap {
+                                rel: self.open_note.clone(),
+                                before,
+                                after,
+                            }],
+                        });
+                        st.text = text;
+                        st.cursor_pending = Some((cur, cur));
+                        transformed = true;
+                        consume_text_space = true;
+                        bui.undo_armed = true;
+                    }
+                }
+                if !consume_text_space {
+                    bui.undo_armed = false;
+                }
+            }
+        }
+        if consume_text_space {
+            ui.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
+            });
+        }
         let mut consume: Vec<egui::Key> = Vec::new();
         for ev in &events {
             let egui::Event::Key {
@@ -834,8 +1247,56 @@ impl SutraApp {
                 continue;
             };
             match key {
+                egui::Key::Escape if slash_open => {
+                    if let Some(t) = &slash_trigger {
+                        bui.slash_dismissed = Some(t.query.clone());
+                    }
+                    bui.slash_forced = false;
+                    consume.push(*key);
+                }
                 egui::Key::Escape => {
                     outcome = LiveOutcome::Close;
+                    consume.push(*key);
+                }
+                egui::Key::ArrowDown if slash_open => {
+                    if slash_count > 0 {
+                        bui.slash_sel = (bui.slash_sel + 1).min(slash_count - 1);
+                    }
+                    consume.push(*key);
+                }
+                egui::Key::ArrowUp if slash_open => {
+                    bui.slash_sel = bui.slash_sel.saturating_sub(1);
+                    consume.push(*key);
+                }
+                egui::Key::Enter | egui::Key::Tab
+                    if slash_open && !modifiers.shift =>
+                {
+                    if let Some(t) = &slash_trigger {
+                        slash_apply = match bui.slash_stage {
+                            crate::blockui::SlashStage::Kinds => {
+                                crate::blocks::filtered_kinds(&t.query)
+                                    .get(bui.slash_sel)
+                                    .map(|k| {
+                                        crate::blockui::SlashChoice::Kind(*k)
+                                    })
+                            }
+                            crate::blockui::SlashStage::Notes => {
+                                let q = t.query.to_lowercase();
+                                self.vault_note_targets()
+                                    .into_iter()
+                                    .filter(|(rel, title)| {
+                                        q.split_whitespace().all(|w| {
+                                            title.to_lowercase().contains(w)
+                                                || rel.to_lowercase().contains(w)
+                                        })
+                                    })
+                                    .nth(bui.slash_sel)
+                                    .map(|(rel, _)| {
+                                        crate::blockui::SlashChoice::Note(rel)
+                                    })
+                            }
+                        };
+                    }
                     consume.push(*key);
                 }
                 egui::Key::B if modifiers.ctrl && !modifiers.shift => {
@@ -970,11 +1431,138 @@ impl SutraApp {
             .layouter(&mut layouter)
             .margin(egui::Margin::ZERO)
             .frame(false)
-            .hint_text("Write…")
+            .hint_text("Write, or type / for blocks")
             .desired_width(f32::INFINITY)
             .desired_rows(rows)
             .show(ui);
         st.editor_rect = Some(output.response.rect);
+        // Slash menu popup + applying a choice (keyboard
+        // choice was captured above; mouse choice comes
+        // from the popup). Anchor under the slash line.
+        if slash_apply.is_none() && slash_open {
+            if let (Some(trigger), Some(rect)) = (&slash_trigger, st.editor_rect) {
+                let line_idx = st.text[..trigger.range.start]
+                    .matches('\n')
+                    .count();
+                let mut anchor = egui::pos2(
+                    rect.left(),
+                    rect.top()
+                        + (line_idx as f32 + 1.0) * role.line_height
+                        + tokens::S1,
+                );
+                let screen = ui.ctx().screen_rect();
+                let est_h = (slash_count.min(11) as f32) * tokens::ROW_H
+                    + tokens::S2
+                    + if bui.slash_stage == crate::blockui::SlashStage::Notes {
+                        tokens::TYPE_CAPTION.line_height
+                    } else {
+                        0.0
+                    };
+                if anchor.y + est_h > screen.bottom() - tokens::S2 {
+                    anchor.y = (rect.top() - est_h - tokens::S1)
+                        .max(screen.top() + tokens::S2);
+                }
+                let ctx = ui.ctx().clone();
+                let query = trigger.query.clone();
+                slash_apply = self.slash_menu(&ctx, pal, bui, anchor, &query);
+            }
+        }
+        if let (Some(choice), Some(trigger)) = (slash_apply, &slash_trigger) {
+            use crate::blockui::SlashChoice;
+            let apply_kind = |app: &mut SutraApp,
+                              st: &mut LiveEditState,
+                              kind: crate::blocks::BlockKind,
+                              extra: Option<&str>|
+             -> bool {
+                let (new_text, cur) =
+                    crate::blocks::apply_slash(&st.text, trigger, kind, extra);
+                // Undo restores the block without the slash
+                // query; trailing words stay.
+                let before = crate::liveedit::splice(
+                    &app.body_buf,
+                    st.start + trigger.range.start
+                        ..st.start + trigger.range.end,
+                    "",
+                );
+                let after = crate::liveedit::splice(
+                    &app.body_buf,
+                    st.start..st.start + prev_len,
+                    &new_text,
+                );
+                app.block_undo.push(crate::blocks::UndoEntry {
+                    label: format!(
+                        "Insert {} block",
+                        kind.label().to_lowercase()
+                    ),
+                    docs: vec![crate::blocks::DocSnap {
+                        rel: app.open_note.clone(),
+                        before,
+                        after,
+                    }],
+                });
+                st.text = new_text;
+                st.cursor_pending = Some((cur, cur));
+                true
+            };
+            let applied = match choice {
+                SlashChoice::Kind(crate::blocks::BlockKind::LinkNote)
+                    if bui.slash_stage == crate::blockui::SlashStage::Kinds =>
+                {
+                    // Second stage: keep `/`, filter notes
+                    // with what the user types next.
+                    st.text = crate::liveedit::splice(
+                        &st.text,
+                        trigger.range.clone(),
+                        "/",
+                    );
+                    let cur = st.text[..trigger.range.start + 1]
+                        .chars()
+                        .count();
+                    st.cursor_pending = Some((cur, cur));
+                    bui.slash_stage = crate::blockui::SlashStage::Notes;
+                    bui.slash_sel = 0;
+                    bui.slash_query_seen = String::new();
+                    true
+                }
+                SlashChoice::Kind(crate::blocks::BlockKind::Image) => {
+                    match self.block_pick_image_link() {
+                        Some(link) => apply_kind(
+                            self,
+                            st,
+                            crate::blocks::BlockKind::Image,
+                            Some(&link),
+                        ),
+                        None => {
+                            bui.slash_dismissed = Some(trigger.query.clone());
+                            false
+                        }
+                    }
+                }
+                SlashChoice::Kind(kind) => apply_kind(self, st, kind, None),
+                SlashChoice::Note(rel) => {
+                    let link = self.block_note_link(&rel);
+                    apply_kind(
+                        self,
+                        st,
+                        crate::blocks::BlockKind::LinkNote,
+                        Some(&link),
+                    )
+                }
+            };
+            if applied {
+                transformed = true;
+                // Staying in the Notes stage (just switched
+                // to it) is the one non-final apply.
+                let switched_to_notes = bui.slash_stage
+                    == crate::blockui::SlashStage::Notes
+                    && st.text.trim_start().starts_with('/');
+                if !switched_to_notes {
+                    bui.slash_forced = false;
+                    bui.slash_stage = crate::blockui::SlashStage::Kinds;
+                    bui.undo_armed = true;
+                }
+            }
+        }
         if st.focus_pending {
             output.response.request_focus();
             st.focus_pending = false;
@@ -1752,7 +2340,16 @@ impl SutraApp {
                     // Header scrolls with the note (Step 3):
                     // a 200px cover must not pin forever.
                     if let Some(rel) = header_rel {
-                        self.note_header(ui, &pal, rel);
+                        // Same gutter indent as the body: one
+                        // left edge for title and blocks.
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin {
+                                left: tokens::BLOCK_GUTTER,
+                                right: 0.0,
+                                top: 0.0,
+                                bottom: 0.0,
+                            })
+                            .show(ui, |ui| self.note_header(ui, &pal, rel));
                     }
                     cap_pos = self.rendered_editable(ui, &pal, mode);
                 });
@@ -2478,7 +3075,11 @@ impl SutraApp {
         let col = self.editor_width.min(NOTE_COL_MAX) + tokens::S4;
         match mode {
             EditorMode::Split => col * 2.0 + tokens::S6,
-            _ => col,
+            // Rendered reserves the block-controls gutter
+            // beside the text column (Step 4), so the text
+            // width itself does not shrink.
+            EditorMode::Rendered => col + tokens::BLOCK_GUTTER,
+            EditorMode::Source => col,
         }
     }
     fn home_view(&mut self, ui: &mut egui::Ui) {
@@ -2994,8 +3595,21 @@ impl SutraApp {
             // (Default editor view); Ctrl+E cycles per page.
             ui.add_space(tokens::S4);
             // Title at TYPE_TITLE (28/36), zero margin: same left
-            // edge as the body below.
-            let title_resp = ui
+            // edge as the body below (gutter indent in Rendered).
+            let title_indent = if mode == EditorMode::Rendered {
+                tokens::BLOCK_GUTTER
+            } else {
+                0.0
+            };
+            let title_resp = egui::Frame::none()
+                .inner_margin(egui::Margin {
+                    left: title_indent,
+                    right: 0.0,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .show(ui, |ui| {
+                    ui
                 .allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), tokens::TYPE_TITLE.line_height),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -3013,7 +3627,9 @@ impl SutraApp {
                                 .desired_width(f32::INFINITY),
                         )
                     },
-                )
+                    )
+                    .inner
+                })
                 .inner;
             if title_resp.changed() {
                 self.dirty = true;

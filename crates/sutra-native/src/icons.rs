@@ -77,6 +77,16 @@ pub enum Icon {
     Book,
     Layers,
     Palette,
+    // Step 4 block-menu icons.
+    Type,
+    List,
+    ListOrdered,
+    Quote,
+    Minus,
+    Table,
+    Link,
+    Copy,
+    CopyPlus,
 }
 
 /// Original Lucide SVG inner markup per icon (24×24 viewBox,
@@ -142,6 +152,15 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::Book, r#"<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />"#), // book
     (Icon::Layers, r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" /> <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" /> <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />"#), // layers
     (Icon::Palette, r#"<circle cx="12" cy="12" r="10" /> <circle cx="8.5" cy="8.5" r="1" /> <circle cx="12" cy="7" r="1" /> <circle cx="15.5" cy="8.5" r="1" /> <circle cx="8" cy="13" r="1" />"#), // palette
+    (Icon::Type, r#"<polyline points="4 7 4 4 20 4 20 7" /> <line x1="9" x2="15" y1="20" y2="20" /> <line x1="12" x2="12" y1="4" y2="20" />"#), // type
+    (Icon::List, r#"<line x1="8" x2="21" y1="6" y2="6" /> <line x1="8" x2="21" y1="12" y2="12" /> <line x1="8" x2="21" y1="18" y2="18" /> <line x1="3" x2="3.01" y1="6" y2="6" /> <line x1="3" x2="3.01" y1="12" y2="12" /> <line x1="3" x2="3.01" y1="18" y2="18" />"#), // list
+    (Icon::ListOrdered, r#"<line x1="10" x2="21" y1="6" y2="6" /> <line x1="10" x2="21" y1="12" y2="12" /> <line x1="10" x2="21" y1="18" y2="18" /> <path d="M4 6h1v4" /> <path d="M4 10h2" /> <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />"#), // list-ordered
+    (Icon::Quote, r#"<path d="M4 6h6v7H6v5H4z" /> <path d="M14 6h6v7h-4v5h-2z" />"#), // quote
+    (Icon::Minus, r#"<path d="M5 12h14" />"#), // minus
+    (Icon::Table, r#"<path d="M12 3v18" /> <rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M3 9h18" /> <path d="M3 15h18" />"#), // table
+    (Icon::Link, r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /> <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />"#), // link
+    (Icon::Copy, r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2" /> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />"#), // copy
+    (Icon::CopyPlus, r#"<line x1="15" x2="15" y1="12" y2="18" /> <line x1="12" x2="18" y1="15" y2="15" /> <rect width="14" height="14" x="8" y="8" rx="2" /> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />"#), // copy-plus
 ];
 
 type Polyline = Vec<(f32, f32)>;
@@ -730,6 +749,15 @@ impl Icon {
             Icon::Book => "book",
             Icon::Layers => "layers",
             Icon::Palette => "palette",
+            Icon::Type => "type",
+            Icon::List => "list",
+            Icon::ListOrdered => "list-ordered",
+            Icon::Quote => "quote",
+            Icon::Minus => "minus",
+            Icon::Table => "table",
+            Icon::Link => "link",
+            Icon::Copy => "copy",
+            Icon::CopyPlus => "copy-plus",
         }
     }
 
