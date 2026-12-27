@@ -1,0 +1,92 @@
+# LifeOS release: tag vX.Y.Z -> build the Windows exe, checksum
+# it, sign it with the minisign release key, and publish a
+# GitHub Release with exactly the three assets the in-app
+# updater (Part B) expects:
+#   LifeOS-Windows.exe
+#   LifeOS-Windows.exe.sha256
+#   LifeOS-Windows.exe.minisig
+#
+# Nothing runs until a version tag is pushed, and nothing is
+# pushed until waa says "release" (LifeOS-Update-Setup.md).
+# The signing private key lives ONLY in the RELEASE_SIGNING_KEY
+# Actions secret; it is never in this repository.
+
+name: Release LifeOS (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload its assets
+
+jobs:
+  windows:
+    name: Build, sign and publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match the Cargo workspace version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne "v$version") {
+            throw "Tag $tag does not match Cargo workspace version $version. Bump the version first; the app compares versions to decide updates."
+          }
+          Write-Host "Releasing LifeOS $version"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows exe
+        run: cargo build --release -p sutra-native
+
+      - name: Stage release assets + checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/sutra-native.exe dist/LifeOS-Windows.exe
+          $hash = (Get-FileHash dist/LifeOS-Windows.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  LifeOS-Windows.exe" | Set-Content -Encoding ascii dist/LifeOS-Windows.exe.sha256
+          Get-Content dist/LifeOS-Windows.exe.sha256
+
+      - name: Sign with the release key (minisign)
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if (-not $env:RELEASE_SIGNING_KEY) {
+            throw "RELEASE_SIGNING_KEY secret is missing. See LifeOS-Update-Setup.md."
+          }
+          # minisign single-file Windows build, pinned version.
+          $url = "https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-win64.zip"
+          Invoke-WebRequest $url -OutFile minisign.zip
+          Expand-Archive minisign.zip -DestinationPath minisign-tool
+          $minisign = (Get-ChildItem minisign-tool -Recurse -Filter minisign.exe |
+            Select-Object -First 1).FullName
+          # The secret holds the whole minisign secret-key file
+          # (created with -W, no password; the Actions secret
+          # store is its protection). Written to a temp file,
+          # never printed.
+          $keyFile = Join-Path $env:RUNNER_TEMP "lifeos-release.key"
+          Set-Content -Encoding ascii -Path $keyFile -Value $env:RELEASE_SIGNING_KEY
+          # Default minisign signing is prehashed, which is
+          # what the app's verifier expects. Do not add -l.
+          & $minisign -S -s $keyFile -m dist/LifeOS-Windows.exe `
+            -x dist/LifeOS-Windows.exe.minisig `
+            -t "LifeOS ${{ github.ref_name }}"
+          if ($LASTEXITCODE -ne 0) { throw "minisign signing failed" }
+          Remove-Item $keyFile -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LifeOS ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/LifeOS-Windows.exe
+            dist/LifeOS-Windows.exe.sha256
+            dist/LifeOS-Windows.exe.minisig

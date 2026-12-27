@@ -252,6 +252,17 @@ fn render_vault_entries(
     }
 }
 
+
+/// Part B: small clay dot on the Settings gear when a newer
+/// version is known. Colour plus position (skill §6: never
+/// colour alone — the tooltip names it too).
+fn paint_update_dot(ui: &egui::Ui, pal: &crate::theme::Palette, gear_rect: egui::Rect) {
+    let centre = egui::pos2(gear_rect.right() - 6.0, gear_rect.top() + 6.0);
+    ui.painter().circle_filled(centre, 4.0, pal.accent);
+    ui.painter()
+        .circle_stroke(centre, 4.0, egui::Stroke::new(1.5_f32, pal.sidebar));
+}
+
 impl SutraApp {
     pub fn show_left(&mut self, ctx: &egui::Context, shown_width: f32) {
         // Whether the sidebar shows at all is decided in main.rs
@@ -568,9 +579,20 @@ impl SutraApp {
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                if components::icon_button(ui, &pal, Icon::Gear, "Settings")
-                                    .clicked()
-                                {
+                                let gear = components::icon_button(
+                                    ui,
+                                    &pal,
+                                    Icon::Gear,
+                                    if self.update.dot() {
+                                        "Settings — update available"
+                                    } else {
+                                        "Settings"
+                                    },
+                                );
+                                if self.update.dot() {
+                                    paint_update_dot(ui, &pal, gear.rect);
+                                }
+                                if gear.clicked() {
                                     open_settings = true;
                                 }
                             },
@@ -854,7 +876,20 @@ impl SutraApp {
                     }
                     // Today / Calendar / Tasks / Board: right panel
                     // icons. Sync + help live in Settings.
-                    if components::icon_button(ui, &pal, Icon::Gear, "Settings").clicked() {
+                    let gear = components::icon_button(
+                        ui,
+                        &pal,
+                        Icon::Gear,
+                        if self.update.dot() {
+                            "Settings — update available"
+                        } else {
+                            "Settings"
+                        },
+                    );
+                    if self.update.dot() {
+                        paint_update_dot(ui, &pal, gear.rect);
+                    }
+                    if gear.clicked() {
                         self.settings_open = true;
                     }
                 });

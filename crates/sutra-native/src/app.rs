@@ -343,16 +343,18 @@ pub enum SettingsSection {
     Appearance,
     Fonts,
     Sync,
+    Updates,
     Shortcuts,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Editor,
         SettingsSection::Calendar,
         SettingsSection::Appearance,
         SettingsSection::Fonts,
         SettingsSection::Sync,
+        SettingsSection::Updates,
         SettingsSection::Shortcuts,
     ];
     pub fn label(self) -> &'static str {
@@ -362,6 +364,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Fonts => "Fonts",
             SettingsSection::Sync => "Sync",
+            SettingsSection::Updates => "Updates",
             SettingsSection::Shortcuts => "Shortcuts",
         }
     }
@@ -375,6 +378,7 @@ impl SettingsSection {
             "appearance" | "background" => Some(SettingsSection::Appearance),
             "fonts" => Some(SettingsSection::Fonts),
             "sync" => Some(SettingsSection::Sync),
+            "updates" => Some(SettingsSection::Updates),
             "shortcuts" | "help" => Some(SettingsSection::Shortcuts),
             _ => None,
         }
@@ -480,9 +484,15 @@ pub struct SutraApp {
     pub settings_open: bool,
     /// Section on show in Settings (§2.6). QA:
     /// SUTRA_OPEN_SETTINGS=editor|calendar|appearance|fonts|
-    /// sync|shortcuts (background/help still accepted) opens
+    /// sync|updates|shortcuts (background/help still accepted) opens
     /// Settings on that section.
     pub settings_section: SettingsSection,
+    /// Part B: "Check automatically" for updates, off by
+    /// default, persisted in ui.layout as `updates_auto`.
+    /// When on, one quiet check runs at startup.
+    pub update_auto: bool,
+    /// Part B update state (Settings > Updates, gear dot).
+    pub update: crate::update::UpdateUi,
     /// Home quick-add to-do input (§2.4; creates due today).
     pub home_quick_task: String,
     /// Home Overdue "Show all" expanded past the 5 cap (§2.4).
@@ -794,6 +804,8 @@ impl SutraApp {
                 .ok()
                 .and_then(|v| SettingsSection::from_qa(&v))
                 .unwrap_or(SettingsSection::Editor),
+            update_auto: false,
+            update: crate::update::UpdateUi::default(),
             home_quick_task: String::new(),
             home_show_all_overdue: false,
             // QA hook: SUTRA_OPEN_VAULT_MENU=1 pins it open.
@@ -1049,6 +1061,7 @@ impl SutraApp {
             Ok("auto") => app.cal_month_choice = None,
             _ => {}
         }
+        app.update_startup();
         app
     }
 
@@ -1332,6 +1345,14 @@ impl SutraApp {
                             }
                         }
                         self.load_layout();
+                        // Part B first-start health proof: this
+                        // version opened its database, so an
+                        // update supervisor waiting on the
+                        // marker can keep this version.
+                        crate::update::mark_healthy_if_matches(
+                            &Self::update_health_marker_path(),
+                            crate::update::CURRENT_VERSION,
+                        );
                         if fresh {
                             self.seed_welcome();
                         }
@@ -1655,6 +1676,9 @@ impl SutraApp {
                 }
                 self.schedule_show_completed =
                     v["schedule_show_completed"].as_bool().unwrap_or(false);
+                // Part B: automatic update checks, off unless
+                // the user turned them on.
+                self.update_auto = v["updates_auto"].as_bool().unwrap_or(false);
                 if let Some(w) = v["editor_width"].as_f64() {
                     self.editor_width = (w as f32).clamp(560.0, 1000.0);
                 }
@@ -1864,6 +1888,7 @@ impl SutraApp {
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
             "schedule_show_completed": self.schedule_show_completed,
+            "updates_auto": self.update_auto,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
             "editor_default_view": self.editor_default_mode.name(),
@@ -3370,6 +3395,9 @@ impl SutraApp {
                                         SettingsSection::Sync => {
                                             self.settings_sync(ui, &pal)
                                         }
+                                        SettingsSection::Updates => {
+                                            self.settings_updates(ui, &pal)
+                                        }
                                         SettingsSection::Shortcuts => {
                                             self.settings_shortcuts(ui, &pal)
                                         }
@@ -3390,6 +3418,481 @@ impl SutraApp {
         });
         if close || (pressed_outside && !ctx.memory(|m| m.any_popup_open())) {
             self.settings_open = false;
+        }
+    }
+
+
+    // ---------- Part B: in-app updates ----------
+
+    fn update_health_marker_path() -> PathBuf {
+        Self::db_path()
+            .parent()
+            .map(|d| d.join("update-health.json"))
+            .unwrap_or_else(|| PathBuf::from("update-health.json"))
+    }
+
+    fn update_ready_marker_path() -> PathBuf {
+        Self::db_path()
+            .parent()
+            .map(|d| d.join("update-ready.json"))
+            .unwrap_or_else(|| PathBuf::from("update-ready.json"))
+    }
+
+    fn exe_dir() -> Option<PathBuf> {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(|d| d.to_path_buf())
+    }
+
+    /// Startup: offer a leftover verified download again
+    /// ("Later" from last time, re-verified before offering),
+    /// then one quiet automatic check if the user enabled it.
+    /// QA hook SUTRA_QA_UPDATE=available|ready|downloading
+    /// seeds a state for screenshots without the network.
+    fn update_startup(&mut self) {
+        use crate::update::*;
+        if let Ok(state) = std::env::var("SUTRA_QA_UPDATE") {
+            let fake = ReleaseInfo {
+                version: Version::parse("0.2.0").unwrap(),
+                tag: "v0.2.0".into(),
+                notes: "Full month calendar by default.\nFaster note opening.".into(),
+                exe_url: String::new(),
+                exe_size: 11_000_000,
+                checksum_url: String::new(),
+                signature_url: String::new(),
+            };
+            match state.as_str() {
+                "available" => {
+                    self.update.phase = UpdatePhase::Available;
+                    self.update.available = Some(fake);
+                }
+                "downloading" => {
+                    self.update.phase = UpdatePhase::Downloading;
+                    self.update.available = Some(fake);
+                    self.update.progress = Some((4_200_000, Some(11_000_000)));
+                }
+                "ready" => {
+                    self.update.phase = UpdatePhase::Ready;
+                    self.update.ready_version = Some(fake.version);
+                    self.update.available = Some(fake);
+                }
+                _ => {}
+            }
+            return;
+        }
+        // Leftover "Later" download: re-verify before offering
+        // Restart; anything stale or unverifiable is deleted.
+        if let (Some(dir), Ok(text)) = (
+            Self::exe_dir(),
+            std::fs::read_to_string(Self::update_ready_marker_path()),
+        ) {
+            if let Ok(marker) = serde_json::from_str::<ReadyMarker>(&text) {
+                let ready_path = dir.join(READY_FILE_NAME);
+                let version = Version::parse(&marker.version);
+                let verified = version.is_some_and(|v| is_newer(v, Version::current()))
+                    && ready_path.exists()
+                    && verify_download(
+                        &ready_path,
+                        &marker.checksum_text,
+                        &marker.signature_text,
+                        UPDATE_PUBKEY_B64,
+                    )
+                    .is_ok();
+                if verified {
+                    self.update.phase = UpdatePhase::Ready;
+                    self.update.ready_version = version;
+                    self.update.ready = Some(VerifiedDownload {
+                        path: ready_path,
+                        checksum_text: marker.checksum_text,
+                        signature_text: marker.signature_text,
+                    });
+                } else {
+                    let _ = std::fs::remove_file(&ready_path);
+                    let _ = std::fs::remove_file(Self::update_ready_marker_path());
+                }
+            }
+        }
+        if self.update_auto && self.update.phase == UpdatePhase::Idle {
+            self.start_update_check(false);
+        }
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        use crate::update::*;
+        if self.update.busy() {
+            return;
+        }
+        self.update.phase = UpdatePhase::Checking;
+        self.update.message = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update.rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = check_for_update(&UreqFetcher, Version::current());
+            let _ = tx.send(UpdateMsg::Checked(result, manual));
+        });
+    }
+
+    fn start_update_download(&mut self) {
+        use crate::update::*;
+        if self.update.busy() {
+            return;
+        }
+        if SIGNING_KEY_IS_PLACEHOLDER {
+            self.update.phase = UpdatePhase::Failed;
+            self.update.message = Some(
+                "Updates are not set up yet: this build has no release signing key,                  so it will not download one. See LifeOS-Update-Setup.md."
+                    .into(),
+            );
+            return;
+        }
+        let (Some(release), Some(dir)) = (self.update.available.clone(), Self::exe_dir())
+        else {
+            self.update.phase = UpdatePhase::Failed;
+            self.update.message =
+                Some("Could not find the LifeOS folder to download into.".into());
+            return;
+        };
+        self.update.phase = UpdatePhase::Downloading;
+        self.update.message = None;
+        self.update.progress = Some((0, Some(release.exe_size)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update.rx = Some(rx);
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let result = download_and_verify(
+                &UreqFetcher,
+                &release,
+                &dir,
+                UPDATE_PUBKEY_B64,
+                &mut move |done, total| {
+                    let _ = progress_tx.send(UpdateMsg::Progress(done, total));
+                },
+            );
+            let _ = tx.send(UpdateMsg::Downloaded(result));
+        });
+    }
+
+    /// Drain update worker messages once a frame. Automatic
+    /// check failures stay quiet and never block the app.
+    pub fn poll_update(&mut self, ctx: &egui::Context) {
+        use crate::update::*;
+        let Some(rx) = &self.update.rx else { return };
+        let mut finished = false;
+        loop {
+            match rx.try_recv() {
+                Ok(UpdateMsg::Checked(result, manual)) => {
+                    finished = true;
+                    match result {
+                        Ok(Some(release)) => {
+                            self.update.phase = UpdatePhase::Available;
+                            self.update.message = None;
+                            self.update.available = Some(release);
+                        }
+                        Ok(None) => {
+                            self.update.phase = if manual {
+                                UpdatePhase::UpToDate
+                            } else {
+                                UpdatePhase::Idle
+                            };
+                            self.update.message = manual.then(|| {
+                                format!(
+                                    "You are on the latest version ({}).",
+                                    CURRENT_VERSION
+                                )
+                            });
+                        }
+                        Err(e) => {
+                            // Offline stays quiet unless the user
+                            // asked for this check themselves.
+                            self.update.phase = if manual {
+                                UpdatePhase::Failed
+                            } else {
+                                UpdatePhase::Idle
+                            };
+                            self.update.message = manual.then_some(e);
+                        }
+                    }
+                }
+                Ok(UpdateMsg::Progress(done, total)) => {
+                    self.update.progress = Some((done, total));
+                }
+                Ok(UpdateMsg::Downloaded(result)) => {
+                    finished = true;
+                    self.update.progress = None;
+                    match result {
+                        Ok(verified) => {
+                            let version =
+                                self.update.available.as_ref().map(|r| r.version);
+                            if let Some(v) = version {
+                                let marker = ReadyMarker {
+                                    version: v.to_string(),
+                                    checksum_text: verified.checksum_text.clone(),
+                                    signature_text: verified.signature_text.clone(),
+                                };
+                                if let Ok(json) = serde_json::to_string(&marker) {
+                                    let _ = std::fs::write(
+                                        Self::update_ready_marker_path(),
+                                        json,
+                                    );
+                                }
+                            }
+                            self.update.ready_version = version;
+                            self.update.ready = Some(verified);
+                            self.update.phase = UpdatePhase::Ready;
+                            self.update.ready_dismissed = false;
+                            self.update.message = None;
+                        }
+                        Err(e) => {
+                            self.update.phase = UpdatePhase::Failed;
+                            self.update.message = Some(e);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        if finished {
+            self.update.rx = None;
+        } else if self.update.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// "Restart now": flush pending edits, verified database
+    /// backup, swap the exe keeping the previous version,
+    /// launch the new one and supervise its first start —
+    /// roll back and relaunch the old version if it does not
+    /// report healthy. Never touches the vault or data
+    /// folder; never resets the database.
+    fn install_update(&mut self, ctx: &egui::Context) {
+        use crate::update::*;
+        let (Some(ready), Some(version)) =
+            (self.update.ready.clone(), self.update.ready_version)
+        else {
+            return;
+        };
+        // Flush pending edits first.
+        if self.dirty {
+            self.save_current();
+        }
+        let _ = self.flush_card_drawer();
+        if self.layout_dirty {
+            self.save_layout();
+        }
+        // Verified backup before anything moves.
+        if let Some(db) = &self.db {
+            if let Err(e) =
+                backup_db_before_update(db, &Self::db_path(), version, now_ms())
+            {
+                self.update.phase = UpdatePhase::Failed;
+                self.update.message = Some(e);
+                return;
+            }
+        }
+        let Ok(current_exe) = std::env::current_exe() else {
+            self.update.phase = UpdatePhase::Failed;
+            self.update.message = Some("Could not find the running LifeOS file.".into());
+            return;
+        };
+        let previous = match swap_in_new_exe(&current_exe, &ready.path) {
+            Ok(previous) => previous,
+            Err(e) => {
+                self.update.phase = UpdatePhase::Failed;
+                self.update.message = Some(e);
+                return;
+            }
+        };
+        let marker_path = Self::update_health_marker_path();
+        if let Err(e) = write_health_marker(
+            &marker_path,
+            &HealthMarker {
+                version: version.to_string(),
+                previous: previous.to_string_lossy().into_owned(),
+            },
+        ) {
+            let _ = rollback_swap(&current_exe, &previous);
+            self.update.phase = UpdatePhase::Failed;
+            self.update.message = Some(e);
+            return;
+        }
+        let _ = std::fs::remove_file(Self::update_ready_marker_path());
+        // Release the database and hide this window while the
+        // new version starts; this process supervises, then
+        // exits either way.
+        self.db = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        let outcome = supervise_new_version(
+            std::process::Command::new(&current_exe),
+            &marker_path,
+            std::time::Duration::from_secs(20),
+        );
+        match outcome {
+            SuperviseOutcome::Healthy => {
+                std::process::exit(0);
+            }
+            SuperviseOutcome::Failed(_why) => {
+                let _ = std::fs::remove_file(&marker_path);
+                let _ = rollback_swap(&current_exe, &previous);
+                let _ = std::process::Command::new(&current_exe).spawn();
+                std::process::exit(0);
+            }
+        }
+    }
+
+    fn settings_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        use crate::update::*;
+        ui.label(
+            RichText::new(format!("LifeOS {}", CURRENT_VERSION))
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        settings_helper(
+            ui,
+            pal,
+            "Updates come from GitHub Releases. A check sends no vault data, and nothing downloads or installs until you click Update.",
+        );
+        ui.add_space(tokens::S4);
+        let busy = self.update.busy();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S2;
+            if busy {
+                // Disabled: 40% opacity, no action; the status
+                // text beside it says what is happening.
+                ui.scope(|ui| {
+                    ui.set_opacity(0.4);
+                    let _ = components::secondary_button(ui, pal, "Check for updates");
+                });
+            } else if components::secondary_button(ui, pal, "Check for updates").clicked() {
+                self.start_update_check(true);
+            }
+            let status = match self.update.phase {
+                UpdatePhase::Checking => "Checking…",
+                UpdatePhase::Downloading => "Downloading…",
+                _ => "",
+            };
+            if !status.is_empty() {
+                ui.label(
+                    RichText::new(status)
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.secondary),
+                );
+            }
+        });
+        ui.add_space(tokens::S2);
+        if components::checkbox(ui, pal, self.update_auto, "Check automatically") {
+            self.update_auto = !self.update_auto;
+            self.layout_dirty = true;
+        }
+        settings_helper(
+            ui,
+            pal,
+            "Off by default. When on, LifeOS checks once at startup and shows a dot on the settings gear if a newer version exists. It still never downloads on its own.",
+        );
+
+        if let Some(message) = self.update.message.clone() {
+            ui.add_space(tokens::S4);
+            ui.label(
+                RichText::new(message)
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(if self.update.phase == UpdatePhase::Failed {
+                        pal.error
+                    } else {
+                        pal.secondary
+                    }),
+            );
+        }
+
+        match self.update.phase {
+            UpdatePhase::Available | UpdatePhase::Downloading => {
+                if let Some(release) = self.update.available.clone() {
+                    ui.add_space(tokens::S4);
+                    ui.label(
+                        RichText::new(format!("Version {} is available", release.version))
+                            .size(tokens::TYPE_UI.size)
+                            .strong()
+                            .color(pal.text),
+                    );
+                    if !release.notes.is_empty() {
+                        ui.add_space(tokens::S2);
+                        ui.label(
+                            RichText::new(release.notes.clone())
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
+                        );
+                    }
+                    ui.add_space(tokens::S4);
+                    if self.update.phase == UpdatePhase::Downloading {
+                        let (done, total) =
+                            self.update.progress.unwrap_or((0, Some(release.exe_size)));
+                        let frac = total
+                            .filter(|t| *t > 0)
+                            .map(|t| done as f32 / t as f32)
+                            .unwrap_or(0.0);
+                        components::progress_bar(ui, pal, frac);
+                        ui.add_space(tokens::S2);
+                        ui.label(
+                            RichText::new(format!(
+                                "Downloading {:.1} of {:.1} MB — checksum and signature are checked before anything installs.",
+                                done as f64 / 1_000_000.0,
+                                total.unwrap_or(release.exe_size) as f64 / 1_000_000.0,
+                            ))
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
+                        );
+                    } else if SIGNING_KEY_IS_PLACEHOLDER {
+                        ui.scope(|ui| {
+                            ui.set_opacity(0.4);
+                            let _ = components::secondary_button(ui, pal, "Update");
+                        });
+                        settings_helper(
+                            ui,
+                            pal,
+                            "Updates are not set up yet: this build has no release signing key, so it will not download one. The one-time setup is in LifeOS-Update-Setup.md.",
+                        );
+                    } else if components::primary_button(ui, pal, "Update").clicked() {
+                        self.start_update_download();
+                    }
+                }
+            }
+            UpdatePhase::Ready => {
+                let version = self
+                    .update
+                    .ready_version
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                ui.add_space(tokens::S4);
+                ui.label(
+                    RichText::new(format!(
+                        "Version {version} is downloaded and verified."
+                    ))
+                    .size(tokens::TYPE_UI.size)
+                    .strong()
+                    .color(pal.text),
+                );
+                settings_helper(
+                    ui,
+                    pal,
+                    "Restarting saves pending edits and backs up the database first. The previous version is kept beside the new one and restored if the new one fails to start. Your vault and data are not touched.",
+                );
+                ui.add_space(tokens::S4);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::primary_button(ui, pal, "Restart now").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.install_update(&ctx);
+                    }
+                    if components::secondary_button(ui, pal, "Later").clicked() {
+                        self.update.ready_dismissed = true;
+                        self.settings_open = false;
+                    }
+                });
+            }
+            _ => {}
         }
     }
 

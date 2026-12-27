@@ -31,6 +31,7 @@ mod theme;
 // Token roles not yet consumed by a screen (later chunks) are not dead.
 #[allow(dead_code)]
 mod tokens;
+mod update;
 mod vault;
 
 use app::SutraApp;
@@ -197,6 +198,9 @@ impl eframe::App for SutraApp {
                 (ms as u64) + 20,
             ));
         }
+
+        // Part B: collect update check/download progress.
+        self.poll_update(ctx);
 
         // Sync: collect finished sessions and notice incoming changes.
         self.poll_sync(ctx);

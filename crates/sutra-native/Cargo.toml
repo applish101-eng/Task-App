@@ -18,6 +18,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "x509-parser"] }
 sha2 = "0.10"
 
+# Part B in-app updates: smallest HTTP client (ureq) over the
+# rustls/ring stack already shipped for sync — no second crypto
+# stack, no aws-lc. minisign-verify is dependency-free ed25519
+# verification for signed releases.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+minisign-verify = "0.2"
+
 # Vault: native folder picker (Windows-first, no WebView).
 rfd = "0.15"
 
