@@ -612,6 +612,7 @@ pub fn compact(
         0..weeks
     };
     let grid_ui = |ui: &mut egui::Ui, clicked: &mut Option<BsDate>| {
+    ui.spacing_mut().item_spacing.y = 2.0;
     for week in week_range.clone() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);

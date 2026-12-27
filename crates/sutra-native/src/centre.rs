@@ -1158,7 +1158,7 @@ impl SutraApp {
                         pal.accent.r(),
                         pal.accent.g(),
                         pal.accent.b(),
-                        24,
+                        16,
                     ),
                 );
                 ui.painter().vline(
@@ -2512,7 +2512,9 @@ impl SutraApp {
                         rect.left(),
                         rect.top() - tokens::BLOCK_TOOLBAR_H - tokens::S2,
                     );
-                    if anchor.y < screen.top() + tokens::S2 {
+                    // Flip below the block when above would
+                    // cover the note title/header (Round 5 E).
+                    if anchor.y < screen.top() + 190.0 {
                         anchor.y = rect.bottom() + tokens::S2;
                     }
                     let ctx = ui.ctx().clone();

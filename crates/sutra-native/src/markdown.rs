@@ -1368,10 +1368,16 @@ fn render_block(
                         .len()
                         .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
                         .max(1);
+                    // Sensible minimum column width; wider
+                    // tables scroll sideways instead of
+                    // breaking words mid-way (Round 5 E).
                     let col_w = ((ui.available_width()
                         - tokens::S4 * (cols - 1) as f32)
                         / cols as f32)
-                        .max(tokens::S8 * 2.0);
+                        .max(120.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("md_table_scroll", id))
+                        .show(ui, |ui| {
                     egui::Grid::new(("md_table", id))
                         .spacing([tokens::S4, tokens::S2])
                         .min_col_width(col_w)
@@ -1396,6 +1402,7 @@ fn render_block(
                                 }
                                 ui.end_row();
                             }
+                        });
                         });
                 });
         }

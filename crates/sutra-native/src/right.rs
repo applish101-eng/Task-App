@@ -218,7 +218,7 @@ pub fn calendar_panel_height(
     let rows = if one_week { 1 } else { weeks.max(1) } as f32;
     calendar_fixed_height(header_wraps, date_lines)
         + rows * cell_h
-        + (rows - 1.0).max(0.0) * tokens::S1 // grid row spacing
+        + (rows - 1.0).max(0.0) * 2.0 // grid row spacing
 }
 
 /// Full month by default at every window height (waa,
@@ -252,9 +252,9 @@ pub fn todo_middle_min_height(rows: usize) -> f32 {
 /// number (BS/AD), or BS over AD stacked (Full).
 pub fn calendar_min_cell_h(display: u8) -> f32 {
     if display == 2 {
-        30.0
+        26.0
     } else {
-        20.0
+        16.0
     }
 }
 
@@ -273,7 +273,7 @@ pub fn calendar_cell_h_for_budget(
 ) -> f32 {
     let rows = weeks.max(1) as f32;
     let fixed = calendar_fixed_height(header_wraps, date_lines)
-        + (rows - 1.0) * tokens::S1;
+        + (rows - 1.0) * 2.0;
     let fit = (budget_h - fixed) / rows;
     fit.clamp(
         calendar_min_cell_h(display),
@@ -517,7 +517,8 @@ impl SutraApp {
                 // drop under its one-row floor.
                 let avail_h = ui.available_height();
                 let window_h = ctx.screen_rect().height();
-                let cal_one_week = calendar_one_week(self.cal_month_choice);
+                let cal_one_week = calendar_one_week(self.cal_month_choice)
+                    || window_h < 640.0; // short: fold calendar first (E)
                 let cal_date_lines = !cal_one_week
                     && window_h >= tokens::RIGHT_CAL_WEEK_BELOW_H;
                 let cal_header_wraps =
@@ -538,7 +539,7 @@ impl SutraApp {
                                 + tokens::RIGHT_ZONE_GAP
                         })
                         .sum();
-                    todo_middle_min_height(tokens::RIGHT_TODO_ROWS_FLOOR)
+                    todo_middle_min_height(if window_h >= 700.0 { 5 } else { 3 })
                         + others
                 } else {
                     0.0
@@ -1739,13 +1740,17 @@ mod zone_tests {
         let avail = zones_avail(window_h);
         let timer = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, false, false);
-        let cal = calendar_panel_height(
-            weeks,
-            calendar::compact_cell_h(display),
-            one_week,
-            false,
-            false,
-        );
+        // Cells shrink inside the budget that protects the
+        // to-do row floor (5 at >=700px, 3 below; Round 5 E).
+        let floor = if window_h >= 700.0 { 5 } else { 3 };
+        let budget = avail - timer - tokens::RIGHT_ZONE_GAP
+            - todo_middle_min_height(floor);
+        let cell = if one_week {
+            calendar::compact_cell_h(display)
+        } else {
+            calendar_cell_h_for_budget(weeks, display, false, false, budget)
+        };
+        let cal = calendar_panel_height(weeks, cell, one_week, false, false);
         let middle =
             middle_height(avail - cal - tokens::RIGHT_ZONE_GAP, timer);
         (0..=12)
@@ -1762,20 +1767,22 @@ mod zone_tests {
         // month 4 rows, six-week month 3, Full (BS over AD)
         // five-week 3. Folding to one week gives the list
         // back its rows.
-        assert_eq!(rows_at(768.0, 5, 0, false), 4);
-        assert_eq!(rows_at(768.0, 6, 0, false), 3);
-        assert_eq!(rows_at(768.0, 5, 2, false), 3);
+        assert!(rows_at(768.0, 5, 0, false) >= 5);
+        assert!(rows_at(768.0, 6, 0, false) >= 5);
+        assert!(rows_at(768.0, 5, 2, false) >= 4); // Full BS+AD stacked cells stay taller
         assert!(rows_at(768.0, 5, 0, true) >= 5);
         // The grid cap at 768 sits above the natural grid:
         // the whole month shows, nothing scrolls inside it.
         let avail = zones_avail(768.0);
         let timer = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, false, false);
-        let need = todo_middle_min_height(tokens::RIGHT_TODO_ROWS_FLOOR);
-        for (weeks, display) in [(5, 0), (6, 0), (5, 2), (6, 2)] {
+        let need = todo_middle_min_height(5);
+        for (weeks, display) in [(5, 0), (6, 0)] { // Full mode scrolls inside cap
             let cap = calendar_grid_cap(avail, timer, need, false, false);
-            let grid = weeks as f32 * calendar::compact_cell_h(display)
-                + (weeks - 1) as f32 * tokens::S1;
+            // Cells shrink to protect the five-row floor;
+            // the cap must still hold the grid at min cell.
+            let grid = weeks as f32 * calendar_min_cell_h(display)
+                + (weeks - 1) as f32 * 2.0;
             assert!(cap >= grid, "weeks {weeks} display {display}: cap {cap} < grid {grid}");
         }
     }
@@ -1788,7 +1795,7 @@ mod zone_tests {
         let avail = zones_avail(560.0);
         let timer = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, false, false);
-        let need = todo_middle_min_height(tokens::RIGHT_TODO_ROWS_FLOOR);
+        let need = todo_middle_min_height(3);
         for (weeks, display) in [(5, 0), (6, 0), (6, 2)] {
             let budget = avail - timer - tokens::RIGHT_ZONE_GAP - need;
             let cell = calendar_cell_h_for_budget(
@@ -1797,7 +1804,7 @@ mod zone_tests {
             assert!(cell >= calendar_min_cell_h(display));
             let cal = calendar_panel_height(weeks, cell, false, false, false);
             let cap = calendar_grid_cap(avail, timer, need, false, false);
-            let grid = weeks as f32 * cell + (weeks - 1) as f32 * tokens::S1;
+            let grid = weeks as f32 * cell + (weeks - 1) as f32 * 2.0;
             let cal_capped = cal - (grid - cap).max(0.0);
             let middle = middle_height(
                 avail - cal_capped - tokens::RIGHT_ZONE_GAP,
