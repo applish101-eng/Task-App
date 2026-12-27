@@ -33,6 +33,10 @@ struct Intents {
     pin_toggle: Option<String>,
     restore_trash: Option<(String, String)>, // (trash name, dest folder)
     reveal_folder: Option<String>,
+    // Edit widgets (Part C Step 2)
+    reorder_widget: Option<(String, usize, Vec<String>)>,
+    add_widget_folder: Option<String>,
+    reset_widgets: bool,
 }
 
 /// True when a folder contains a note anywhere below it.
@@ -76,6 +80,23 @@ struct WidgetSpec {
     total: usize,
     contains_active: bool,
     empty_text: &'static str,
+    layout: crate::widgets::WidgetLayout,
+    /// User-added subfolder widget (removable in edit mode).
+    extra: bool,
+}
+
+impl WidgetSpec {
+    fn row_h(&self) -> f32 {
+        match self.layout {
+            crate::widgets::WidgetLayout::Compact => {
+                crate::tokens::WIDGET_COMPACT_ROW_H
+            }
+            crate::widgets::WidgetLayout::Detailed => {
+                crate::tokens::WIDGET_DETAILED_ROW_H
+            }
+            _ => crate::tokens::ROW_H,
+        }
+    }
 }
 
 fn stem_of(rel: &str) -> String {
@@ -175,10 +196,18 @@ fn render_row(
     pinned: &[String],
     rename_buf: &mut Option<(String, String)>,
     reveal_top_folders: bool,
+    layout: crate::widgets::WidgetLayout,
+    details: &std::collections::HashMap<String, crate::widgets::NoteDetail>,
+    detail_wanted: &mut std::collections::HashSet<String>,
     it: &mut Intents,
 ) {
+    let row_h = match layout {
+        crate::widgets::WidgetLayout::Compact => crate::tokens::WIDGET_COMPACT_ROW_H,
+        crate::widgets::WidgetLayout::Detailed => crate::tokens::WIDGET_DETAILED_ROW_H,
+        _ => crate::tokens::ROW_H,
+    };
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+        egui::vec2(ui.available_width(), row_h),
         egui::Sense::click_and_drag(),
     );
     let (name, depth, is_folder, rel_opt) = match row {
@@ -257,7 +286,10 @@ fn render_row(
     let is_collapsed = rel_opt
         .as_ref()
         .is_some_and(|rel| collapsed.contains(rel));
-    if is_folder && !matches!(row, RowKind::Trash { .. }) {
+    if is_folder
+        && layout == crate::widgets::WidgetLayout::Tree
+        && !matches!(row, RowKind::Trash { .. })
+    {
         let chev_rect = Rect::from_min_size(
             egui::pos2(chev_x, rect.center().y - icons::ICON_SM / 2.0),
             egui::vec2(icons::ICON_SM, icons::ICON_SM),
@@ -272,11 +304,17 @@ fn render_row(
         icons::chevron(ui.painter(), chev_rect, color, !is_collapsed);
     }
     let icon = if is_folder { Icon::Folder } else { Icon::Page };
+    let detailed = layout == crate::widgets::WidgetLayout::Detailed;
+    let line1_y = if detailed {
+        rect.top() + crate::tokens::S2 + crate::tokens::TYPE_UI.line_height / 2.0
+    } else {
+        rect.center().y
+    };
     icons::paint(
         ui.painter(),
         icon,
         Rect::from_min_size(
-            egui::pos2(icon_x, rect.center().y - icons::ICON_MD / 2.0),
+            egui::pos2(icon_x, line1_y - icons::ICON_MD / 2.0),
             egui::vec2(icons::ICON_MD, icons::ICON_MD),
         ),
         if is_active { pal.text } else { pal.secondary },
@@ -287,7 +325,7 @@ fn render_row(
         if let Some((_, buf)) = rename_buf.as_mut() {
             let edit_rect = Rect::from_min_size(
                 egui::pos2(text_x, rect.top()),
-                egui::vec2((rect.right() - text_x - 2.0).max(40.0), crate::tokens::ROW_H),
+                egui::vec2((rect.right() - text_x - 2.0).max(40.0), row_h),
             );
             let resp2 = ui.put(
                 edit_rect,
@@ -299,8 +337,46 @@ fn render_row(
         }
         return;
     }
+    // Detailed preview/edited are resolved before the name
+    // so the name truncates around the edited label instead
+    // of painting under it.
+    let (preview, edited) = if detailed {
+        match row {
+            RowKind::Note { rel, .. } => {
+                detail_wanted.insert(rel.clone());
+                match details.get(rel) {
+                    Some(d) => (d.first_line.clone(), d.edited.clone()),
+                    None => (String::new(), String::new()),
+                }
+            }
+            RowKind::Folder { rel, .. } => {
+                let parent = rel
+                    .rsplit_once('/')
+                    .map(|(d, _)| d.to_string())
+                    .unwrap_or_else(|| "Vault root".to_string());
+                (parent, "Folder".to_string())
+            }
+            RowKind::Page { .. } => ("Pinned page".to_string(), String::new()),
+            RowKind::Trash { .. } => ("In Trash".to_string(), String::new()),
+        }
+    } else {
+        (String::new(), String::new())
+    };
+    let edited_w = if edited.is_empty() {
+        0.0
+    } else {
+        ui.fonts(|f| {
+            f.layout_no_wrap(
+                edited.clone(),
+                crate::tokens::TYPE_CAPTION.font_id(),
+                pal.muted,
+            )
+            .size()
+            .x
+        }) + crate::tokens::S2
+    };
     // Name truncates with ellipsis; tooltip when cut.
-    let avail = (rect.right() - text_x - crate::tokens::S2).max(20.0);
+    let avail = (rect.right() - text_x - crate::tokens::S2 - edited_w).max(20.0);
     let font = crate::tokens::TYPE_UI.font_id();
     let color = if is_active || resp.hovered() { pal.text } else { pal.secondary };
     let mut job = egui::text::LayoutJob::default();
@@ -316,12 +392,46 @@ fn render_row(
     let galley = ui.fonts(|f| f.layout_job(job));
     let natural_w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font, color).size().x);
     ui.painter().galley(
-        egui::pos2(text_x, rect.center().y - crate::tokens::TYPE_UI.line_height / 2.0),
+        egui::pos2(text_x, line1_y - crate::tokens::TYPE_UI.line_height / 2.0),
         galley,
         color,
     );
     if natural_w > avail {
         resp.clone().on_hover_text(&name);
+    }
+    if detailed {
+        let preview_avail = (rect.right() - text_x - crate::tokens::S2).max(20.0);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&preview, 0.0, egui::TextFormat {
+            font_id: crate::tokens::TYPE_CAPTION.font_id(),
+            line_height: Some(crate::tokens::TYPE_CAPTION.line_height),
+            color: pal.muted,
+            ..Default::default()
+        });
+        job.wrap.max_width = preview_avail;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = false;
+        let galley = ui.fonts(|f| f.layout_job(job));
+        ui.painter().galley(
+            egui::pos2(
+                text_x,
+                rect.bottom() - crate::tokens::S2
+                    - crate::tokens::TYPE_CAPTION.line_height,
+            ),
+            galley,
+            pal.muted,
+        );
+        if !edited.is_empty() {
+            // Edited date rides the name line (right-aligned)
+            // so the first line gets the full second line.
+            ui.painter().text(
+                egui::pos2(rect.right() - crate::tokens::S2, line1_y),
+                Align2::RIGHT_CENTER,
+                edited,
+                crate::tokens::TYPE_CAPTION.font_id(),
+                pal.muted,
+            );
+        }
     }
     if resp.clicked() {
         match row {
@@ -410,12 +520,97 @@ fn render_row(
     });
 }
 
+fn find_folder<'a>(
+    entries: &'a [crate::vault::VaultEntry],
+    rel: &str,
+) -> Option<&'a crate::vault::VaultEntry> {
+    entries.iter().find_map(|e| match e {
+        crate::vault::VaultEntry::Folder { rel_path, children, .. } => {
+            if rel_path == rel {
+                Some(e)
+            } else {
+                find_folder(children, rel)
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Every folder in the tree (edit-mode "add a widget" list).
+fn collect_folders(
+    entries: &[crate::vault::VaultEntry],
+    depth: usize,
+    out: &mut Vec<(String, String, usize)>,
+) {
+    for e in entries {
+        if let crate::vault::VaultEntry::Folder { name, rel_path, children } = e {
+            out.push((rel_path.clone(), name.clone(), depth));
+            collect_folders(children, depth + 1, out);
+        }
+    }
+}
+
+/// One folder widget (top-level automatic, or a subfolder
+/// the user added). Layout decides the rows: Tree nests,
+/// Compact/Detailed flatten to notes, Link is header only.
+fn folder_spec(
+    name: &str,
+    rel: &str,
+    children: &[crate::vault::VaultEntry],
+    widgets: &crate::widgets::WidgetState,
+    collapsed: &std::collections::HashSet<String>,
+    active_rel: Option<&str>,
+    extra: bool,
+) -> WidgetSpec {
+    let id = crate::widgets::folder_widget_id(rel);
+    let layout = widgets.layout(&id);
+    let cap = widgets.visible_cap(&id);
+    let (rows, total) = match layout {
+        crate::widgets::WidgetLayout::Tree => (
+            crate::widgets::flatten_rows(children, collapsed, cap)
+                .into_iter()
+                .map(|(e, depth)| entry_row(e, depth))
+                .collect::<Vec<_>>(),
+            crate::widgets::count_visible_rows(children, collapsed),
+        ),
+        crate::widgets::WidgetLayout::Compact
+        | crate::widgets::WidgetLayout::Detailed => {
+            let (notes, total) = crate::widgets::flatten_notes(children, cap);
+            (
+                notes.into_iter().map(|e| entry_row(e, 0)).collect(),
+                total,
+            )
+        }
+        crate::widgets::WidgetLayout::Link => {
+            let (_, total) = crate::widgets::flatten_notes(children, 0);
+            (Vec::new(), total)
+        }
+    };
+    WidgetSpec {
+        contains_active: active_rel
+            .is_some_and(|r| crate::widgets::tree_contains(children, r)),
+        id,
+        title: name.to_string(),
+        icon: Icon::Folder,
+        drop: DropKind::Folder(rel.to_string()),
+        new_note_folder: Some(rel.to_string()),
+        folder_rel: Some(rel.to_string()),
+        rows,
+        total,
+        empty_text: "No notes yet",
+        layout,
+        extra,
+    }
+}
+
 /// Exact-enough block height for outer-stack viewport
 /// culling (C8: draw only visible blocks). Mirrors
 /// render_widget's layout: padding, header, gap, body.
 fn widget_height(spec: &WidgetSpec, widgets: &crate::widgets::WidgetState) -> f32 {
     let chrome = crate::tokens::WIDGET_PAD * 2.0 + crate::tokens::ROW_H;
-    if widgets.is_folded(&spec.id) {
+    if widgets.is_folded(&spec.id)
+        || spec.layout == crate::widgets::WidgetLayout::Link
+    {
         return chrome;
     }
     if spec.rows.is_empty() {
@@ -433,9 +628,106 @@ fn widget_height(spec: &WidgetSpec, widgets: &crate::widgets::WidgetState) -> f3
     } else {
         0
     };
-    let body = ((spec.rows.len() + extra) as f32 * crate::tokens::ROW_H)
+    let body = ((spec.rows.len() + extra) as f32 * spec.row_h())
         .min(crate::tokens::WIDGET_MAX_BODY_H);
     chrome + crate::tokens::S1 + body
+}
+
+/// Layout + item-limit submenus, shared by the widget
+/// header "..." / right-click menu and the edit-mode card.
+fn layout_limit_menus(
+    ui: &mut egui::Ui,
+    id: &str,
+    widgets: &mut crate::widgets::WidgetState,
+    widgets_changed: &mut bool,
+) {
+    let current = widgets.layout(id);
+    ui.menu_button(format!("Layout: {}", current.label()), |ui| {
+        for layout in crate::widgets::WidgetLayout::ALL {
+            if ui
+                .selectable_label(layout == current, layout.label())
+                .clicked()
+            {
+                widgets.set_layout(id, layout);
+                *widgets_changed = true;
+                ui.close_menu();
+            }
+        }
+    });
+    if id == crate::widgets::RECENT_ID {
+        // Recent is "last 8 notes" by spec; the limit menu
+        // does not apply.
+        ui.add_enabled(false, egui::Button::new("Limit: last 8"));
+    } else {
+        let limit = widgets.limit(id);
+        let limit_label = if limit == 0 {
+            "All".to_string()
+        } else {
+            limit.to_string()
+        };
+        ui.menu_button(format!("Limit: {limit_label}"), |ui| {
+            for choice in crate::widgets::LIMIT_CHOICES {
+                let label = if choice == 0 {
+                    "All".to_string()
+                } else {
+                    choice.to_string()
+                };
+                if ui.selectable_label(choice == limit, label).clicked() {
+                    widgets.set_limit(id, choice);
+                    *widgets_changed = true;
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+}
+
+/// Header "..." / right-click menu for one widget.
+fn widget_menu(
+    ui: &mut egui::Ui,
+    spec: &WidgetSpec,
+    widgets: &mut crate::widgets::WidgetState,
+    widgets_changed: &mut bool,
+    it: &mut Intents,
+) {
+    if let Some(folder) = &spec.new_note_folder {
+        if ui.button("New note").clicked() {
+            it.vault_new_note = Some(folder.clone());
+            ui.close_menu();
+        }
+        if ui.button("New folder").clicked() {
+            it.vault_new_folder = Some(folder.clone());
+            ui.close_menu();
+        }
+    }
+    if let Some(rel) = &spec.folder_rel {
+        if ui.button("Rename folder").clicked() {
+            it.vault_start_rename = Some(rel.clone());
+            ui.close_menu();
+        }
+        if ui.button("Delete folder (move to Trash)").clicked() {
+            it.vault_delete = Some(rel.clone());
+            ui.close_menu();
+        }
+    }
+    ui.separator();
+    layout_limit_menus(ui, &spec.id, widgets, widgets_changed);
+    let hidden = widgets.hidden.contains(&spec.id);
+    if ui
+        .button(if hidden { "Show widget" } else { "Hide widget" })
+        .clicked()
+    {
+        widgets.toggle_hidden(&spec.id);
+        *widgets_changed = true;
+        ui.close_menu();
+    }
+    if spec.extra && ui.button("Remove widget").clicked() {
+        if let Some(rel) = &spec.folder_rel {
+            widgets.remove_extra_folder(rel);
+            *widgets_changed = true;
+        }
+        ui.close_menu();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -450,9 +742,12 @@ fn render_widget(
     active_page: Option<&str>,
     collapsed: &std::collections::HashSet<String>,
     rename_buf: &mut Option<(String, String)>,
+    details: &std::collections::HashMap<String, crate::widgets::NoteDetail>,
+    detail_wanted: &mut std::collections::HashSet<String>,
     it: &mut Intents,
 ) {
-    let folded = widgets.is_folded(&spec.id);
+    let folded = widgets.is_folded(&spec.id)
+        || spec.layout == crate::widgets::WidgetLayout::Link;
     let (zone, hover, released) = components::drop_zone::<String, _>(ui, |ui| {
         egui::Frame::none()
             .fill(pal.surface)
@@ -530,32 +825,6 @@ fn render_widget(
                         header_action = true;
                     }
                 }
-                // "..." menu (also the header right-click menu).
-                let menu = |ui: &mut egui::Ui, it: &mut Intents| {
-                    if let Some(folder) = &spec.new_note_folder {
-                        if ui.button("New note").clicked() {
-                            it.vault_new_note = Some(folder.clone());
-                            ui.close_menu();
-                        }
-                        if ui.button("New folder").clicked() {
-                            it.vault_new_folder = Some(folder.clone());
-                            ui.close_menu();
-                        }
-                    }
-                    if let Some(rel) = &spec.folder_rel {
-                        if ui.button("Rename folder").clicked() {
-                            it.vault_start_rename = Some(rel.clone());
-                            ui.close_menu();
-                        }
-                        if ui.button("Delete folder (move to Trash)").clicked() {
-                            it.vault_delete = Some(rel.clone());
-                            ui.close_menu();
-                        }
-                    }
-                    // Layout + item limit arrive in Step 2.
-                    ui.add_enabled(false, egui::Button::new("Layout (next step)"));
-                    ui.add_enabled(false, egui::Button::new("Item limit (next step)"));
-                };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(more_rect), |ui| {
                     if !header_hovered {
                         ui.set_opacity(0.0);
@@ -569,7 +838,7 @@ fn render_widget(
                         )
                         .min_size(egui::vec2(btn, btn))
                         .frame(false),
-                        |ui| menu(ui, it),
+                        |ui| widget_menu(ui, spec, widgets, widgets_changed, it),
                     );
                     if inner.response.clicked() {
                         header_action = true;
@@ -588,7 +857,9 @@ fn render_widget(
                     widgets.folded.insert(spec.id.clone(), !folded);
                     *widgets_changed = true;
                 }
-                name_resp.context_menu(|ui| menu(ui, it));
+                name_resp.context_menu(|ui| {
+                    widget_menu(ui, spec, widgets, widgets_changed, it)
+                });
                 // The "..." allocate_new_ui already advanced
                 // the cursor by its 28px; top up to ROW_H.
                 ui.allocate_exact_size(
@@ -620,7 +891,7 @@ fn render_widget(
                 } else {
                     0
                 };
-                let body_h = ((spec.rows.len() + extra) as f32 * crate::tokens::ROW_H)
+                let body_h = ((spec.rows.len() + extra) as f32 * spec.row_h())
                     .min(crate::tokens::WIDGET_MAX_BODY_H);
                 // min_scrolled_height pins the viewport to
                 // body_h: inside the outer stack ScrollArea,
@@ -641,7 +912,7 @@ fn render_widget(
                 let pinned = widgets.pinned.clone();
                 let out = area.show_rows(
                     ui,
-                    crate::tokens::ROW_H,
+                    spec.row_h(),
                     spec.rows.len() + extra,
                     |ui, range| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -657,6 +928,9 @@ fn render_widget(
                                     &pinned,
                                     rename_buf,
                                     spec.id == crate::widgets::PINNED_ID,
+                                    spec.layout,
+                                    details,
+                                    detail_wanted,
                                     it,
                                 );
                             } else {
@@ -667,7 +941,7 @@ fn render_widget(
                                     "Show fewer".to_string()
                                 };
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+                                    egui::vec2(ui.available_width(), spec.row_h()),
                                     egui::Sense::click(),
                                 );
                                 if resp.hovered() {
@@ -757,6 +1031,168 @@ fn render_widget(
 }
 
 
+/// One edit-mode card: grip to drag-reorder, eye to
+/// show/hide, layout + limit menus, remove for added
+/// subfolder widgets. The card is the drop target; the
+/// insertion line shows where the dragged widget lands.
+#[allow(clippy::too_many_arguments)]
+fn render_edit_card(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    spec: &WidgetSpec,
+    index: usize,
+    defaults: &[String],
+    widgets: &mut crate::widgets::WidgetState,
+    widgets_changed: &mut bool,
+    it: &mut Intents,
+) {
+    let hidden = widgets.hidden.contains(&spec.id);
+    let (zone, hover, released) = components::drop_zone::<String, _>(ui, |ui| {
+        egui::Frame::none()
+            .fill(pal.surface)
+            .rounding(crate::tokens::RADIUS_CARD)
+            .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = crate::tokens::S2;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = crate::tokens::S1;
+                    // Grip: the drag handle (whole card is the
+                    // drop target, grip starts the drag).
+                    let (grip_rect, grip) = ui.allocate_exact_size(
+                        egui::vec2(crate::tokens::HIT_MIN, crate::tokens::ROW_H),
+                        egui::Sense::drag(),
+                    );
+                    icons::paint(
+                        ui.painter(),
+                        Icon::Grip,
+                        Rect::from_center_size(
+                            grip_rect.center(),
+                            egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                        ),
+                        if grip.hovered() { pal.text } else { pal.muted },
+                    );
+                    grip.clone().on_hover_text("Drag to reorder");
+                    if grip.drag_started() {
+                        grip.dnd_set_drag_payload(format!("widget:{}", spec.id));
+                    }
+                    let (icon_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
+                        egui::Sense::hover(),
+                    );
+                    icons::paint(
+                        ui.painter(),
+                        spec.icon,
+                        Rect::from_center_size(
+                            icon_rect.center(),
+                            egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                        ),
+                        if hidden { pal.muted } else { pal.secondary },
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if !hidden {
+                            ui.add_space(
+                                (crate::tokens::ROW_H
+                                    - crate::tokens::TYPE_UI.line_height)
+                                    / 2.0,
+                            );
+                        }
+                        ui.label(
+                            RichText::new(&spec.title)
+                                .size(crate::tokens::TYPE_UI.size)
+                                .color(if hidden { pal.muted } else { pal.text }),
+                        );
+                        if hidden {
+                            ui.label(
+                                RichText::new("Hidden")
+                                    .size(crate::tokens::TYPE_CAPTION.size)
+                                    .color(pal.muted),
+                            );
+                        }
+                    });
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = crate::tokens::S1;
+                            if spec.extra {
+                                let (r, resp) = ui.allocate_exact_size(
+                                    egui::vec2(
+                                        crate::tokens::HIT_MIN,
+                                        crate::tokens::HIT_MIN,
+                                    ),
+                                    egui::Sense::click(),
+                                );
+                                let x = header_icon_button(
+                                    ui, pal, r, Icon::X, true,
+                                    "Remove widget (folder stays)",
+                                );
+                                let _ = resp;
+                                if x.clicked() {
+                                    if let Some(rel) = &spec.folder_rel {
+                                        widgets.remove_extra_folder(rel);
+                                        *widgets_changed = true;
+                                    }
+                                }
+                            }
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(crate::tokens::HIT_MIN, crate::tokens::HIT_MIN),
+                                egui::Sense::hover(),
+                            );
+                            let eye = header_icon_button(
+                                ui,
+                                pal,
+                                r,
+                                if hidden { Icon::EyeOff } else { Icon::Eye },
+                                true,
+                                if hidden { "Show widget" } else { "Hide widget" },
+                            );
+                            if eye.clicked() {
+                                widgets.toggle_hidden(&spec.id);
+                                *widgets_changed = true;
+                            }
+                        },
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = crate::tokens::S2;
+                    layout_limit_menus(ui, &spec.id, widgets, widgets_changed);
+                });
+            });
+    });
+    // Insertion line + drop commit for widget drags.
+    let is_widget_drag = hover
+        .as_ref()
+        .is_some_and(|p| p.starts_with("widget:"));
+    if is_widget_drag {
+        if let Some(pos) = ui.ctx().pointer_latest_pos() {
+            let rect = zone.response.rect;
+            let y = if pos.y < rect.center().y {
+                rect.top() - crate::tokens::S1
+            } else {
+                rect.bottom() + crate::tokens::S1
+            };
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left(), y),
+                    egui::pos2(rect.right(), y),
+                ],
+                egui::Stroke::new(2.0_f32, pal.accent),
+            );
+        }
+    }
+    if let Some(payload) = released {
+        if let Some(src) = payload.strip_prefix("widget:") {
+            if src != spec.id {
+                let pos = ui.ctx().pointer_latest_pos();
+                let after = pos.is_some_and(|p| p.y >= zone.response.rect.center().y);
+                let insertion = if after { index + 1 } else { index };
+                it.reorder_widget =
+                    Some((src.to_string(), insertion, defaults.to_vec()));
+            }
+        }
+    }
+}
+
 /// Part B: small clay dot on the Settings gear when a newer
 /// version is known. Colour plus position (skill §6: never
 /// colour alone — the tooltip names it too).
@@ -797,8 +1233,15 @@ impl SutraApp {
         let mut scroll_applied = self.widgets_scroll_applied.clone();
         let trash_entries = self.trash_entries.clone();
         let recents = self.recents.clone();
+        let detail_cache = self.widget_detail_cache.clone();
+        let mut detail_wanted: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         let mut it = Intents::default();
+        let mut toggle_editing = false;
+        let mut add_filter = self.widgets_add_filter.clone();
+        let mut reset_confirm = self.widgets_reset_confirm;
+        let stack_generation = self.widgets_stack_generation;
         let mut toggle_left = false;
         let mut cycle_theme = false;
         let mut open_settings = false;
@@ -1042,6 +1485,8 @@ impl SutraApp {
                         rows,
                         total,
                         empty_text: "No pinned notes yet. Right-click a note and choose Pin.",
+                        layout: widgets.layout(crate::widgets::PINNED_ID),
+                        extra: false,
                     });
                     // Recent: last 8 opened vault notes.
                     let mut rows: Vec<RowKind> = Vec::new();
@@ -1073,34 +1518,46 @@ impl SutraApp {
                         rows,
                         total,
                         empty_text: "Notes you open will show here.",
+                        layout: widgets.layout(crate::widgets::RECENT_ID),
+                        extra: false,
                     });
-                    // One widget per top-level folder.
+                    // One widget per top-level folder (a new
+                    // folder gets one automatically), plus any
+                    // subfolder widgets the user added.
                     for entry in &vault_tree {
                         if let crate::vault::VaultEntry::Folder { name, rel_path, children } = entry {
-                            let id = crate::widgets::folder_widget_id(rel_path);
-                            let cap = widgets.visible_cap(&id);
-                            let rows: Vec<RowKind> =
-                                crate::widgets::flatten_rows(children, &vault_collapsed, cap)
-                                    .into_iter()
-                                    .map(|(e, depth)| entry_row(e, depth))
-                                    .collect();
-                            specs.push(WidgetSpec {
-                                total: crate::widgets::count_visible_rows(
-                                    children,
-                                    &vault_collapsed,
-                                ),
-                                contains_active: active_rel
-                                    .as_ref()
-                                    .is_some_and(|r| crate::widgets::tree_contains(children, r)),
-                                id,
-                                title: name.clone(),
-                                icon: Icon::Folder,
-                                drop: DropKind::Folder(rel_path.clone()),
-                                new_note_folder: Some(rel_path.clone()),
-                                folder_rel: Some(rel_path.clone()),
-                                rows,
-                                empty_text: "No notes yet",
-                            });
+                            specs.push(folder_spec(
+                                name,
+                                rel_path,
+                                children,
+                                &widgets,
+                                &vault_collapsed,
+                                active_rel.as_deref(),
+                                false,
+                            ));
+                        }
+                    }
+                    for rel in &widgets.extra_folders {
+                        // Skip stale (folder deleted outside the
+                        // app) and duplicates of top-level widgets.
+                        if !rel.contains('/') {
+                            continue;
+                        }
+                        if let Some(crate::vault::VaultEntry::Folder {
+                            name,
+                            children,
+                            ..
+                        }) = find_folder(&vault_tree, rel)
+                        {
+                            specs.push(folder_spec(
+                                name,
+                                rel,
+                                children,
+                                &widgets,
+                                &vault_collapsed,
+                                active_rel.as_deref(),
+                                true,
+                            ));
                         }
                     }
                     // Notes: files in the vault root.
@@ -1125,6 +1582,8 @@ impl SutraApp {
                         rows,
                         total,
                         empty_text: "No notes yet",
+                        layout: widgets.layout(crate::widgets::NOTES_ID),
+                        extra: false,
                     });
                     // Trash: .trash top level; drop = delete,
                     // drag out / right-click = restore.
@@ -1148,10 +1607,24 @@ impl SutraApp {
                         rows,
                         total,
                         empty_text: "Trash is empty.",
+                        layout: widgets.layout(crate::widgets::TRASH_ID),
+                        extra: false,
                     });
                 }
+                // Saved order wins; hidden widgets leave the
+                // stack (edit mode still lists them).
+                let default_ids: Vec<String> =
+                    specs.iter().map(|sp| sp.id.clone()).collect();
+                let ordered = widgets.ordered_ids(&default_ids);
+                specs.sort_by_key(|sp| {
+                    ordered.iter().position(|id| id == &sp.id).unwrap_or(usize::MAX)
+                });
+                let editing = self.widgets_editing;
+                if !editing {
+                    specs.retain(|sp| !widgets.hidden.contains(&sp.id));
+                }
                 let mut stack_area = egui::ScrollArea::vertical()
-                    .id_salt("widget_stack")
+                    .id_salt(("widget_stack", stack_generation))
                     .max_height(stack_height)
                     .auto_shrink([false, false]);
                 if !scroll_applied.contains("stack") {
@@ -1179,6 +1652,207 @@ impl SutraApp {
                             );
                         }
                     }
+                    if editing && vault_name.is_some() {
+                        ui.label(
+                            RichText::new("Edit widgets")
+                                .size(crate::tokens::TYPE_UI.size)
+                                .strong()
+                                .color(pal.text),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Drag the grip to reorder. Eye hides a widget.",
+                            )
+                            .size(crate::tokens::TYPE_CAPTION.size)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(crate::tokens::S2);
+                        for (i, spec) in specs.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(crate::tokens::WIDGET_GAP);
+                            }
+                            render_edit_card(
+                                ui,
+                                &pal,
+                                spec,
+                                i,
+                                &default_ids,
+                                &mut widgets,
+                                &mut widgets_changed,
+                                &mut it,
+                            );
+                        }
+                        // Add a widget for any subfolder.
+                        ui.add_space(crate::tokens::S4);
+                        ui.label(
+                            RichText::new("Add a widget")
+                                .size(crate::tokens::TYPE_UI.size)
+                                .strong()
+                                .color(pal.text),
+                        );
+                        ui.label(
+                            RichText::new("Any subfolder can be a widget.")
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.muted),
+                        );
+                        ui.add_space(crate::tokens::S2);
+                        components::text_input(
+                            ui,
+                            &pal,
+                            &mut add_filter,
+                            "Filter folders",
+                            f32::INFINITY,
+                        );
+                        ui.add_space(crate::tokens::S2);
+                        let mut all_folders = Vec::new();
+                        collect_folders(&vault_tree, 0, &mut all_folders);
+                        let needle = add_filter.to_lowercase();
+                        let candidates: Vec<(String, String, usize)> = all_folders
+                            .into_iter()
+                            .filter(|(rel, _, depth)| {
+                                *depth > 0
+                                    && !widgets.extra_folders.contains(rel)
+                                    && (needle.is_empty()
+                                        || rel.to_lowercase().contains(&needle))
+                            })
+                            .collect();
+                        if candidates.is_empty() {
+                            ui.label(
+                                RichText::new("No subfolders to add.")
+                                    .size(crate::tokens::TYPE_CAPTION.size)
+                                    .color(pal.muted),
+                            );
+                        } else {
+                            let list_h = (candidates.len().min(8) as f32)
+                                * crate::tokens::ROW_H;
+                            egui::ScrollArea::vertical()
+                                .id_salt("widget_add_list")
+                                .max_height(list_h)
+                                .min_scrolled_height(list_h)
+                                .auto_shrink([false, true])
+                                .show_rows(
+                                    ui,
+                                    crate::tokens::ROW_H,
+                                    candidates.len(),
+                                    |ui, range| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        for i in range {
+                                            let (rel, name, depth) =
+                                                &candidates[i];
+                                            let (rect, resp) = ui
+                                                .allocate_exact_size(
+                                                    egui::vec2(
+                                                        ui.available_width(),
+                                                        crate::tokens::ROW_H,
+                                                    ),
+                                                    egui::Sense::click(),
+                                                );
+                                            if resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    crate::tokens::RADIUS_CONTROL,
+                                                    pal.hover,
+                                                );
+                                            }
+                                            let indent = ((*depth - 1) as f32
+                                                * crate::tokens::WIDGET_INDENT)
+                                                .min(crate::tokens::S8);
+                                            icons::paint(
+                                                ui.painter(),
+                                                Icon::Folder,
+                                                Rect::from_min_size(
+                                                    egui::pos2(
+                                                        rect.left()
+                                                            + crate::tokens::S2
+                                                            + indent,
+                                                        rect.center().y
+                                                            - icons::ICON_MD / 2.0,
+                                                    ),
+                                                    egui::vec2(
+                                                        icons::ICON_MD,
+                                                        icons::ICON_MD,
+                                                    ),
+                                                ),
+                                                pal.secondary,
+                                            );
+                                            let text_x = rect.left()
+                                                + crate::tokens::S2
+                                                + indent
+                                                + icons::ICON_MD
+                                                + crate::tokens::S2;
+                                            ui.painter().text(
+                                                egui::pos2(text_x, rect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                name,
+                                                crate::tokens::TYPE_UI.font_id(),
+                                                pal.secondary,
+                                            );
+                                            icons::paint(
+                                                ui.painter(),
+                                                Icon::Plus,
+                                                Rect::from_min_size(
+                                                    egui::pos2(
+                                                        rect.right()
+                                                            - crate::tokens::S2
+                                                            - icons::ICON_MD,
+                                                        rect.center().y
+                                                            - icons::ICON_MD / 2.0,
+                                                    ),
+                                                    egui::vec2(
+                                                        icons::ICON_MD,
+                                                        icons::ICON_MD,
+                                                    ),
+                                                ),
+                                                pal.secondary,
+                                            );
+                                            resp.clone().on_hover_text(format!(
+                                                "Add widget for {rel}"
+                                            ));
+                                            if resp.clicked() {
+                                                it.add_widget_folder =
+                                                    Some(rel.clone());
+                                            }
+                                        }
+                                    },
+                                );
+                        }
+                        // Reset to default arrangement.
+                        ui.add_space(crate::tokens::S4);
+                        if reset_confirm {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Reset order, hidden, layouts and limits?",
+                                    )
+                                    .size(crate::tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(crate::tokens::S2);
+                            ui.horizontal(|ui| {
+                                if components::ghost_button(ui, &pal, "Reset")
+                                    .clicked()
+                                {
+                                    it.reset_widgets = true;
+                                    reset_confirm = false;
+                                }
+                                if components::ghost_button(ui, &pal, "Cancel")
+                                    .clicked()
+                                {
+                                    reset_confirm = false;
+                                }
+                            });
+                        } else if components::ghost_button(
+                            ui,
+                            &pal,
+                            "Reset to default",
+                        )
+                        .clicked()
+                        {
+                            reset_confirm = true;
+                        }
+                    } else {
                     // C8: only blocks near the stack viewport
                     // are drawn; the rest reserve their height.
                     let mut block_y = ui.cursor().min.y - ui.max_rect().min.y;
@@ -1209,10 +1883,13 @@ impl SutraApp {
                             active_page.as_deref(),
                             &vault_collapsed,
                             &mut vault_rename_buf,
+                            &detail_cache,
+                            &mut detail_wanted,
                             &mut it,
                         );
                     }
-                    if !archived_pages.is_empty() {
+                    }
+                    if !editing && !archived_pages.is_empty() {
                         ui.add_space(crate::tokens::S3);
                         egui::CollapsingHeader::new(
                             RichText::new("Archived")
@@ -1249,20 +1926,21 @@ impl SutraApp {
                     paint_bottom_fade(ui, stack_out.inner_rect, pal.sidebar);
                 }
                 ui.add_space(crate::tokens::WIDGET_GAP);
-                // Edit widgets: Step 2 wires this up. Honestly
-                // disabled until then (skill §8: tooltip says why).
                 let edit_btn = ui.add_enabled(
-                    false,
+                    vault_name.is_some(),
                     egui::Button::new(
-                        RichText::new("Edit widgets")
+                        RichText::new(if editing { "Done" } else { "Edit widgets" })
                             .size(crate::tokens::TYPE_UI.size)
                             .color(pal.secondary),
                     )
                     .min_size(egui::vec2(ui.available_width(), crate::tokens::CONTROL_H)),
                 );
-                edit_btn.on_disabled_hover_text(
-                    "Reorder, hide and layouts arrive in the next step",
-                );
+                if edit_btn.clicked() {
+                    toggle_editing = true;
+                }
+                if vault_name.is_none() {
+                    edit_btn.on_disabled_hover_text("Open a vault first");
+                }
             });
 
         // Vault switcher popup: directly BELOW the vault card
@@ -1441,9 +2119,99 @@ impl SutraApp {
 
         // ---- apply intents ----
         self.widgets_scroll_applied = scroll_applied;
+        self.widgets_add_filter = add_filter;
+        self.widgets_reset_confirm = reset_confirm;
+        if toggle_editing {
+            self.widgets_editing = !self.widgets_editing;
+            self.widgets_reset_confirm = false;
+        }
+        // Detailed previews: collect finished reads, then ask
+        // a background thread for visible rows that are
+        // missing or stale (checked at most every 2s; the
+        // sidebar never reads note bodies itself).
+        if let Some(rx) = &self.widget_detail_rx {
+            while let Ok(batch) = rx.try_recv() {
+                for (rel, detail) in batch {
+                    self.widget_detail_pending.remove(&rel);
+                    self.widget_detail_cache.insert(rel, detail);
+                }
+            }
+        }
+        let detail_due = self
+            .widget_detail_checked
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+        if detail_due && !detail_wanted.is_empty() {
+            if let Some(vault) = &self.vault {
+                let mut want: Vec<String> = Vec::new();
+                for rel in &detail_wanted {
+                    if self.widget_detail_pending.contains(rel) {
+                        continue;
+                    }
+                    let mut path = vault.root.clone();
+                    for part in rel.split('/').filter(|p| !p.is_empty()) {
+                        path.push(part);
+                    }
+                    let fresh = self
+                        .widget_detail_cache
+                        .get(rel)
+                        .is_some_and(|d| {
+                            crate::widgets::detail_stamp(&path) == Some(d.stamp)
+                        });
+                    if !fresh {
+                        want.push(rel.clone());
+                    }
+                }
+                if !want.is_empty() {
+                    for rel in &want {
+                        self.widget_detail_pending.insert(rel.clone());
+                    }
+                    let root = vault.root.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.widget_detail_rx = Some(rx);
+                    std::thread::spawn(move || {
+                        let batch: Vec<_> = want
+                            .iter()
+                            .filter_map(|rel| {
+                                crate::widgets::read_note_detail(&root, rel)
+                                    .map(|d| (rel.clone(), d))
+                            })
+                            .collect();
+                        let _ = tx.send(batch);
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                }
+            }
+            self.widget_detail_checked = Some(std::time::Instant::now());
+        }
         if widgets_changed {
             self.widgets = widgets;
             self.widgets_dirty = true;
+        }
+        if let Some((id, insertion, defaults)) = it.reorder_widget {
+            // Insertion index is in the pre-drag order; moving
+            // down past itself shifts the landing slot by one.
+            let ordered = self.widgets.ordered_ids(&defaults);
+            let from = ordered.iter().position(|x| x == &id).unwrap_or(0);
+            let to = if from < insertion {
+                insertion.saturating_sub(1)
+            } else {
+                insertion
+            };
+            self.widgets.move_in_order(&defaults, &id, to);
+            self.widgets_dirty = true;
+        }
+        if let Some(rel) = it.add_widget_folder {
+            if self.widgets.add_extra_folder(&rel) {
+                self.widgets_dirty = true;
+                self.status = format!("Widget added for {rel}");
+            }
+        }
+        if it.reset_widgets {
+            self.widgets.reset_to_default();
+            self.widgets_dirty = true;
+            self.widgets_stack_generation += 1;
+            self.widgets_scroll_applied.remove("stack");
+            self.status = "Widgets reset to default".to_string();
         }
         self.save_widgets(false);
         if open_settings {

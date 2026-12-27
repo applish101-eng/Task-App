@@ -120,6 +120,14 @@ pub const WIDGET_GAP: f32 = S2;
 pub const WIDGET_MAX_BODY_H: f32 = 280.0;
 pub const WIDGET_INDENT: f32 = S4;
 pub const WIDGET_FADE_H: f32 = S5;
+/// Widget layouts (Part C Step 2): Compact rows are one
+/// caption-height line tighter than the shared row; Detailed
+/// rows carry name + first line + edited date (two text
+/// lines plus padding). Link is header-only.
+pub const WIDGET_COMPACT_ROW_H: f32 = S6;
+pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
+/// Edit-widgets card: grip + name/layout line + limit/eye row.
+pub const WIDGET_EDIT_CARD_H: f32 = ROW_H + CONTROL_H + S2;
 pub const RIGHT_PANEL_MIN: f32 = 220.0;
 pub const RIGHT_PANEL_MAX: f32 = 420.0;
 pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;

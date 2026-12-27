@@ -473,6 +473,22 @@ pub struct SutraApp {
     /// Widgets whose saved inner scroll was already applied
     /// this session (applying every frame would fight the wheel).
     pub widgets_scroll_applied: std::collections::HashSet<String>,
+    /// Edit-widgets mode (Part C Step 2): reorder/hide/add.
+    pub widgets_editing: bool,
+    /// Detailed-layout previews, filled off-thread for
+    /// visible rows only (widgets::NoteDetail).
+    pub widget_detail_cache:
+        std::collections::HashMap<String, crate::widgets::NoteDetail>,
+    pub widget_detail_pending: std::collections::HashSet<String>,
+    pub widget_detail_rx: Option<
+        std::sync::mpsc::Receiver<Vec<(String, crate::widgets::NoteDetail)>>,
+    >,
+    pub widget_detail_checked: Option<Instant>,
+    /// Edit-mode "add a widget" filter + reset confirm +
+    /// stack scroll-area generation (reset restarts scroll).
+    pub widgets_add_filter: String,
+    pub widgets_reset_confirm: bool,
+    pub widgets_stack_generation: u64,
     /// Cached `.trash/` top level for the Trash widget.
     pub trash_entries: Vec<(String, bool)>,
     pub vault_renaming: Option<(String, String)>, // (rel_path, edit buffer)
@@ -798,6 +814,15 @@ impl SutraApp {
             widgets_dirty: false,
             widgets_last_save: None,
             widgets_scroll_applied: std::collections::HashSet::new(),
+            // QA hook: SUTRA_WIDGETS_EDIT=1 opens edit mode.
+            widgets_editing: std::env::var("SUTRA_WIDGETS_EDIT").as_deref() == Ok("1"),
+            widget_detail_cache: std::collections::HashMap::new(),
+            widget_detail_pending: std::collections::HashSet::new(),
+            widget_detail_rx: None,
+            widget_detail_checked: None,
+            widgets_add_filter: String::new(),
+            widgets_reset_confirm: false,
+            widgets_stack_generation: 0,
             trash_entries: Vec::new(),
             vault_renaming: None,
             open_note: None,
@@ -2740,6 +2765,8 @@ impl SutraApp {
         self.vault_collapsed = self.widgets.collapsed_folders.clone();
         self.widgets_dirty = false;
         self.widgets_scroll_applied.clear();
+        self.widget_detail_cache.clear();
+        self.widget_detail_pending.clear();
     }
 
     /// Rewrite every stored reference after a rename/move.
@@ -3231,6 +3258,8 @@ impl SutraApp {
         }
         match vault.write_note_atomic(&rel, &self.body_buf) {
             Ok(()) => {
+                // Detailed preview of this note is now stale.
+                self.widget_detail_cache.remove(&rel);
                 self.note_mtime = vault.note_mtime(&rel);
                 self.note_conflict = false;
                 self.dirty = false;
