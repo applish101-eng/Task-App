@@ -128,6 +128,18 @@ pub const WIDGET_COMPACT_ROW_H: f32 = S6;
 pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
 /// Edit-widgets card: grip + name/layout line + limit/eye row.
 pub const WIDGET_EDIT_CARD_H: f32 = ROW_H + CONTROL_H + S2;
+/// Note page header (Part C Step 3): centred column, cover
+/// 200 high, 56px icon overlapping the cover's bottom edge.
+pub const NOTE_COLUMN_W: f32 = 680.0;
+pub const NOTE_COVER_H: f32 = 200.0;
+pub const NOTE_ICON: f32 = 56.0;
+/// Icon / cover picker modal and its grid cells.
+pub const ICON_PICKER_W: f32 = 420.0;
+pub const ICON_PICKER_H: f32 = 480.0;
+pub const ICON_PICKER_CELL: f32 = 40.0;
+/// Cover colour/gradient swatch.
+pub const COVER_SWATCH_W: f32 = 72.0;
+pub const COVER_SWATCH_H: f32 = 40.0;
 pub const RIGHT_PANEL_MIN: f32 = 220.0;
 pub const RIGHT_PANEL_MAX: f32 = 420.0;
 pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
@@ -304,6 +316,33 @@ pub mod color {
     pub fn today_word(dark: bool) -> Color32 {
         if dark { CLAY } else { CLAY_DEEP }
     }
+
+    // Warm palette for note icons and covers (Step 3).
+    // Deliberately no blue: waa said blue bugs their eyes.
+    pub const WARM_CLAY: Color32 = rgb(0xD9_77_57);
+    pub const WARM_TERRACOTTA: Color32 = rgb(0xA8_4E_30);
+    pub const WARM_SAND: Color32 = rgb(0xC9_A8_76);
+    pub const WARM_GOLD: Color32 = rgb(0xD4_A0_17);
+    pub const WARM_OLIVE: Color32 = rgb(0x7A_7D_3F);
+    pub const WARM_SAGE: Color32 = rgb(0x8A_9A_7B);
+    pub const WARM_ROSE: Color32 = rgb(0xC2_6B_7A);
+    pub const WARM_PLUM: Color32 = rgb(0x7D_4A_5E);
+    pub const WARM_COCOA: Color32 = rgb(0x6F_4E_37);
+    pub const WARM_SLATE: Color32 = rgb(0x6B_6F_66);
+
+    // Warm cover gradients (from -> to, left to right).
+    pub const GRAD_EMBER_FROM: Color32 = rgb(0x8A_3B_1E);
+    pub const GRAD_EMBER_TO: Color32 = rgb(0xD9_77_57);
+    pub const GRAD_DUSK_FROM: Color32 = rgb(0x4A_2E_3F);
+    pub const GRAD_DUSK_TO: Color32 = rgb(0xB0_5E_4A);
+    pub const GRAD_MOSS_FROM: Color32 = rgb(0x3F_4A_2A);
+    pub const GRAD_MOSS_TO: Color32 = rgb(0x7A_7D_3F);
+    pub const GRAD_SAND_FROM: Color32 = rgb(0x9A_7B_4F);
+    pub const GRAD_SAND_TO: Color32 = rgb(0xD9_C0_8A);
+    pub const GRAD_ROSE_FROM: Color32 = rgb(0x6E_2F_3D);
+    pub const GRAD_ROSE_TO: Color32 = rgb(0xC2_6B_7A);
+    pub const GRAD_HIMA_FROM: Color32 = rgb(0x5E_3A_4A);
+    pub const GRAD_HIMA_TO: Color32 = rgb(0xE0_A3_70);
 }
 
 // ---------------------------------------------------------------------------

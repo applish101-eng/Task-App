@@ -99,6 +99,60 @@ impl Vault {
         p
     }
 
+    /// Absolute path for a vault-relative path (image assets,
+    /// metadata heads). Callers resolve links through
+    /// note_meta::resolve_vault_link first, so this never
+    /// escapes the vault.
+    pub fn abs_path(&self, rel_path: &str) -> PathBuf {
+        self.abs(rel_path)
+    }
+
+    pub fn entry_exists(&self, rel_path: &str) -> bool {
+        self.abs(rel_path).exists()
+    }
+
+    /// Copy an uploaded image into `assets/` (Step 3: note
+    /// icons, covers). Never overwrites: a name clash takes
+    /// a numeric suffix. Returns the vault-relative path
+    /// (`assets/<name>`). Only PNG/JPEG — the formats the
+    /// image decoder is built with.
+    pub fn copy_asset(&self, src: &Path) -> Result<String, String> {
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+            return Err("Only PNG or JPEG images can be used here.".to_string());
+        }
+        let stem = src
+            .file_stem()
+            .map(|s| sanitize_filename(&s.to_string_lossy()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "image".to_string());
+        std::fs::create_dir_all(self.root.join("assets"))
+            .map_err(|e| format!("Could not create assets folder: {e}"))?;
+        let rel = self.unique_rel("assets", &stem, &format!(".{ext}"));
+        let dest = self.abs(&rel);
+        // Copy via a temp file in assets/ so a crash never
+        // leaves a half-written image under its final name.
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = self
+            .root
+            .join("assets")
+            .join(format!(".lifeos-tmp-{}-{stamp}", std::process::id()));
+        let result = std::fs::copy(src, &tmp)
+            .and_then(|_| std::fs::rename(&tmp, &dest));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result.map_err(|e| format!("Could not copy image into the vault: {e}"))?;
+        Ok(rel)
+    }
+
     pub fn note_exists(&self, rel_path: &str) -> bool {
         self.abs(rel_path).is_file()
     }
@@ -369,12 +423,21 @@ impl Vault {
                 let text = std::fs::read(&path)
                     .map(|b| String::from_utf8_lossy(&b).into_owned())
                     .unwrap_or_default();
-                let line_hit = text
+                // Frontmatter is metadata, not content: search
+                // the body, plus the description (which is the
+                // note's own summary line).
+                let meta = crate::note_meta::parse_meta(&text);
+                let desc_hit = meta
+                    .description
+                    .as_ref()
+                    .filter(|d| d.to_lowercase().contains(q))
+                    .cloned();
+                let line_hit = crate::note_meta::body_text(&text)
                     .lines()
                     .find(|l| l.to_lowercase().contains(q))
                     .map(|l| l.trim().chars().take(120).collect::<String>());
-                if name_hit || line_hit.is_some() {
-                    out.push((rel, line_hit.unwrap_or_default()));
+                if name_hit || line_hit.is_some() || desc_hit.is_some() {
+                    out.push((rel, line_hit.or(desc_hit).unwrap_or_default()));
                 }
             }
         }
@@ -681,5 +744,44 @@ mod tests {
         let disk_mtime = vault.note_mtime("a.md");
         assert!(disk_mtime.is_some());
         assert_ne!(disk_mtime, loaded_mtime);
+    }
+    #[test]
+    fn copy_asset_never_overwrites_and_rejects_other_formats() {
+        let v = temp_vault();
+        let src_dir = v.root.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join("My Pic.png");
+        std::fs::write(&src, b"png-bytes").unwrap();
+        let first = v.copy_asset(&src).unwrap();
+        assert_eq!(first, "assets/My Pic.png");
+        std::fs::write(&src, b"other-bytes").unwrap();
+        let second = v.copy_asset(&src).unwrap();
+        assert_eq!(second, "assets/My Pic 2.png");
+        assert_eq!(
+            std::fs::read(v.abs_path(&first)).unwrap(),
+            b"png-bytes",
+            "first copy untouched"
+        );
+        let gif = src_dir.join("anim.gif");
+        std::fs::write(&gif, b"gif").unwrap();
+        assert!(v.copy_asset(&gif).is_err());
+    }
+
+    #[test]
+    fn rename_keeps_frontmatter_and_search_uses_description() {
+        let v = temp_vault();
+        v.write_note_atomic(
+            "02-Projects/Billing UI.md",
+            "---\nicon: \"emoji:🚀\"\ndescription: \"Checkout redesign\"\n---\n# Billing UI\n\nBody.\n",
+        )
+        .unwrap();
+        // Description is searchable; frontmatter keys are not.
+        assert_eq!(v.search("checkout").len(), 1);
+        assert_eq!(v.search("emoji:").len(), 0);
+        let new_rel = v.rename("02-Projects/Billing UI.md", "Billing redesign").unwrap();
+        assert_eq!(new_rel, "02-Projects/Billing redesign.md");
+        let (text, _) = v.read_note(&new_rel).unwrap();
+        assert!(text.contains("icon: \"emoji:🚀\""));
+        assert!(text.contains("# Billing UI"));
     }
 }

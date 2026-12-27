@@ -1,8 +1,9 @@
 //! Markdown rendered view: parse with pulldown-cmark into a small block
 //! model, then paint it with egui widgets. Source mode stays the plain
 //! text editor; this is the reading face of the same buffer — symbols
-//! hidden, structure styled. Images render as a quiet chip for now
-//! (inline image rendering is Phase 2).
+//! hidden, structure styled. Inline images render when the caller
+//! supplies a decoded texture (Step 3, vault-relative `assets/`
+//! paths); missing/external/corrupt images stay a quiet chip.
 
 use eframe::egui::{self, RichText};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -18,7 +19,8 @@ pub struct Inline {
     pub code: bool,
     pub strike: bool,
     pub link: Option<String>,
-    /// (alt text, path) — rendered as a chip, not the image itself.
+    /// (alt text, path) — rendered as the image when a
+    /// texture is supplied, else a quiet chip.
     pub image: Option<(String, String)>,
 }
 
@@ -573,6 +575,13 @@ pub struct RenderCtx {
     /// Task ordinal within the current block group; the caller
     /// resets it per group so ToggleTask maps to the raw slice.
     pub task_ordinal: usize,
+    /// Inline image textures by path as written in the note
+    /// (Step 3). The caller resolves vault-relative paths
+    /// and decodes off-thread; absent = quiet chip.
+    pub images: std::collections::HashMap<
+        String,
+        (egui::TextureHandle, [usize; 2]),
+    >,
 }
 
 impl RenderCtx {
@@ -582,8 +591,49 @@ impl RenderCtx {
             heading_pos: Vec::new(),
             actions: Vec::new(),
             task_ordinal: 0,
+            images: std::collections::HashMap::new(),
         }
     }
+}
+
+/// Every inline image path in a block tree, in order
+/// (deduplicated) — the caller resolves/decodes these
+/// before rendering.
+pub fn image_paths(blocks: &[Block]) -> Vec<String> {
+    fn from_runs(runs: &[Inline], out: &mut Vec<String>) {
+        for run in runs {
+            if let Some((_, path)) = &run.image {
+                if !out.contains(path) {
+                    out.push(path.clone());
+                }
+            }
+        }
+    }
+    fn walk(blocks: &[Block], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                Block::Heading(_, runs) | Block::Para(runs) => {
+                    from_runs(runs, out)
+                }
+                Block::Item { runs, .. } => from_runs(runs, out),
+                Block::Quote(inner) => walk(inner, out),
+                Block::Table { head, rows } => {
+                    for cell in head {
+                        from_runs(cell, out);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            from_runs(cell, out);
+                        }
+                    }
+                }
+                Block::Code(_) | Block::Rule => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out
 }
 
 // ---------- rendering ----------
@@ -662,9 +712,11 @@ fn run_format(
     }
 }
 
-/// Render inline runs as one galley. Images break the galley and
-/// render as a chip row between text segments (Phase 2 renders
-/// the image itself).
+/// Render inline runs as one galley. Images break the galley:
+/// with a supplied texture they render as the image itself
+/// (aspect preserved, alt as caption); without one they stay
+/// a quiet chip row between text segments.
+#[allow(clippy::too_many_arguments)]
 fn render_runs(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -673,6 +725,7 @@ fn render_runs(
     base_color: egui::Color32,
     strong_base: bool,
     heading: bool,
+    ctx: &RenderCtx,
 ) {
     let mut segment: Vec<&Inline> = Vec::new();
     let flush = |ui: &mut egui::Ui, segment: &mut Vec<&Inline>| {
@@ -686,6 +739,33 @@ fn render_runs(
     for run in runs {
         if let Some((alt, path)) = &run.image {
             flush(ui, &mut segment);
+            if let Some((tex, size)) = ctx.images.get(path) {
+                let (iw, ih) =
+                    (size[0].max(1) as f32, size[1].max(1) as f32);
+                let max_w = ui.available_width();
+                let max_h = 360.0;
+                let scale = (max_w / iw).min(max_h / ih).min(1.0);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(iw * scale, ih * scale),
+                    egui::Sense::hover(),
+                );
+                crate::noteui::paint_texture_cover(
+                    ui.painter(),
+                    rect,
+                    tex,
+                    *size,
+                    0.5,
+                    tokens::RADIUS_CARD,
+                );
+                if !alt.trim().is_empty() {
+                    ui.label(
+                        RichText::new(alt.trim())
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.meta),
+                    );
+                }
+                continue;
+            }
             let label = if alt.trim().is_empty() {
                 format!("Image · {path}")
             } else {
@@ -941,13 +1021,13 @@ fn render_block(
 ) {
     match block {
         Block::Heading(level, runs) => {
-            render_runs(ui, pal, runs, heading_role(*level), pal.text, true, true);
+            render_runs(ui, pal, runs, heading_role(*level), pal.text, true, true, ctx);
         }
         Block::Para(runs) => {
             if runs.iter().all(|r| r.text.trim().is_empty() && r.image.is_none()) {
                 ui.add_space(tokens::S2);
             } else {
-                render_runs(ui, pal, runs, tokens::TYPE_BODY, base_color, false, false);
+                render_runs(ui, pal, runs, tokens::TYPE_BODY, base_color, false, false, ctx);
             }
         }
         Block::Item {
@@ -1038,7 +1118,7 @@ fn render_block(
                     } else {
                         base_color
                     };
-                    render_runs(ui, pal, runs, tokens::TYPE_BODY, color, false, false);
+                    render_runs(ui, pal, runs, tokens::TYPE_BODY, color, false, false, ctx);
                 });
             });
         }
@@ -1117,7 +1197,7 @@ fn render_block(
                         .spacing([tokens::S4, tokens::S2])
                         .show(ui, |ui| {
                             for cell in head {
-                                render_runs(ui, pal, cell, tokens::TYPE_UI, pal.text, true, false);
+                                render_runs(ui, pal, cell, tokens::TYPE_UI, pal.text, true, false, ctx);
                             }
                             ui.end_row();
                             for row in rows {
@@ -1130,6 +1210,7 @@ fn render_block(
                                         pal.secondary,
                                         false,
                                         false,
+                                        ctx,
                                     );
                                 }
                                 ui.end_row();

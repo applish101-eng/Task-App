@@ -35,6 +35,16 @@ pub struct WidgetState {
     pub layouts: HashMap<String, String>,
     #[serde(default)]
     pub extra_folders: Vec<String>,
+    /// Folder rel path -> icon value (`emoji:🚀`,
+    /// `lucide:star:#d97757`, `image:assets/x.png`).
+    /// Step 3: folders have no frontmatter of their own, so
+    /// their icons live here in `.lifeos/`; losing this file
+    /// resets the look, never the notes.
+    #[serde(default)]
+    pub folder_icons: HashMap<String, String>,
+    /// Recently picked icon values, newest first (max 12).
+    #[serde(default)]
+    pub recent_icons: Vec<String>,
 }
 
 impl Default for WidgetState {
@@ -51,6 +61,8 @@ impl Default for WidgetState {
             hidden: HashSet::new(),
             layouts: HashMap::new(),
             extra_folders: Vec::new(),
+            folder_icons: HashMap::new(),
+            recent_icons: Vec::new(),
         }
     }
 }
@@ -199,9 +211,18 @@ impl WidgetState {
         self.inner_scroll.remove(&id);
     }
 
-    /// Reset to the default widget arrangement. Pins and
-    /// collapsed subfolders are the user's organisation, not
-    /// arrangement, so they stay.
+    /// Remember a picked icon value for the picker's
+    /// Recent row (newest first, deduplicated, capped).
+    pub fn note_recent_icon(&mut self, value: &str) {
+        self.recent_icons.retain(|v| v != value);
+        self.recent_icons.insert(0, value.to_string());
+        self.recent_icons.truncate(12);
+    }
+
+    /// Reset to the default widget arrangement. Pins,
+    /// collapsed subfolders, folder icons and recent icons
+    /// are the user's organisation, not arrangement, so
+    /// they stay.
     pub fn reset_to_default(&mut self) {
         self.order.clear();
         self.hidden.clear();
@@ -289,6 +310,14 @@ impl WidgetState {
                 *f = n;
             }
         }
+        let icon_keys: Vec<String> = self.folder_icons.keys().cloned().collect();
+        for k in icon_keys {
+            if let Some(n) = map(&k) {
+                if let Some(v) = self.folder_icons.remove(&k) {
+                    self.folder_icons.insert(n, v);
+                }
+            }
+        }
     }
 
     /// After a delete: drop pins/collapsed state under `rel`.
@@ -307,6 +336,7 @@ impl WidgetState {
         self.folded.retain(|id, _| !dead(id));
         self.show_all.retain(|id| !dead(id));
         self.inner_scroll.retain(|id, _| !dead(id));
+        self.folder_icons.retain(|rel_path, _| !under(rel_path));
     }
 }
 
@@ -491,8 +521,14 @@ pub fn read_note_detail(vault_root: &Path, rel: &str) -> Option<NoteDetail> {
         .read_to_end(&mut buf)
         .ok()?;
     let text = String::from_utf8_lossy(&buf);
+    // A description is the note's own summary: it wins over
+    // the first body line in Detailed rows (Step 3).
+    let first_line = crate::note_meta::parse_meta(&text)
+        .description
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| first_meaningful_line(&text));
     Some(NoteDetail {
-        first_line: first_meaningful_line(&text),
+        first_line,
         edited: edited_label(stamp.0),
         stamp,
     })

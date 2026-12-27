@@ -37,6 +37,8 @@ struct Intents {
     reorder_widget: Option<(String, usize, Vec<String>)>,
     add_widget_folder: Option<String>,
     reset_widgets: bool,
+    // Note/folder icons (Part C Step 3)
+    change_icon: Option<crate::app::IconTarget>,
 }
 
 /// True when a folder contains a note anywhere below it.
@@ -199,6 +201,9 @@ fn render_row(
     layout: crate::widgets::WidgetLayout,
     details: &std::collections::HashMap<String, crate::widgets::NoteDetail>,
     detail_wanted: &mut std::collections::HashSet<String>,
+    snap: &crate::noteui::IconSnapshot,
+    meta_wanted: &mut std::collections::HashSet<String>,
+    image_wanted: &mut std::collections::HashSet<(String, u32, u32)>,
     it: &mut Intents,
 ) {
     let row_h = match layout {
@@ -310,15 +315,42 @@ fn render_row(
     } else {
         rect.center().y
     };
-    icons::paint(
-        ui.painter(),
-        icon,
-        Rect::from_min_size(
-            egui::pos2(icon_x, line1_y - icons::ICON_MD / 2.0),
-            egui::vec2(icons::ICON_MD, icons::ICON_MD),
-        ),
-        if is_active { pal.text } else { pal.secondary },
+    // The note/folder's own icon when set (Step 3), else
+    // the plain Page/Folder glyph. Visible rows only:
+    // show_rows already culls the rest (C8).
+    let icon_rect = Rect::from_min_size(
+        egui::pos2(icon_x, line1_y - icons::ICON_MD / 2.0),
+        egui::vec2(icons::ICON_MD, icons::ICON_MD),
     );
+    let icon_color = if is_active { pal.text } else { pal.secondary };
+    match row {
+        RowKind::Note { rel, .. } => {
+            meta_wanted.insert(rel.clone());
+            crate::noteui::paint_icon_snapshot(
+                ui,
+                icon_rect,
+                snap.note_icons.get(rel).map(|v| v.as_str()),
+                Some(rel),
+                snap,
+                icon,
+                icon_color,
+                image_wanted,
+            );
+        }
+        RowKind::Folder { rel, .. } => {
+            crate::noteui::paint_icon_snapshot(
+                ui,
+                icon_rect,
+                snap.folder_icons.get(rel).map(|v| v.as_str()),
+                None,
+                snap,
+                icon,
+                icon_color,
+                image_wanted,
+            );
+        }
+        _ => icons::paint(ui.painter(), icon, icon_rect, icon_color),
+    }
     let is_renaming = matches!((rename_buf.as_ref(), &rel_opt),
         (Some((rid, _)), Some(rel)) if rid == rel);
     if is_renaming {
@@ -476,6 +508,11 @@ fn render_row(
                 it.vault_start_rename = Some(rel.clone());
                 ui.close_menu();
             }
+            if ui.button("Change icon").clicked() {
+                it.change_icon =
+                    Some(crate::app::IconTarget::Note(rel.clone()));
+                ui.close_menu();
+            }
             ui.separator();
             if ui.button("Delete (move to Trash)").clicked() {
                 it.vault_delete = Some(rel.clone());
@@ -497,6 +534,11 @@ fn render_row(
             }
             if ui.button("Rename").clicked() {
                 it.vault_start_rename = Some(rel.clone());
+                ui.close_menu();
+            }
+            if ui.button("Change icon").clicked() {
+                it.change_icon =
+                    Some(crate::app::IconTarget::Folder(rel.clone()));
                 ui.close_menu();
             }
             ui.separator();
@@ -701,6 +743,11 @@ fn widget_menu(
         }
     }
     if let Some(rel) = &spec.folder_rel {
+        if ui.button("Change folder icon").clicked() {
+            it.change_icon =
+                Some(crate::app::IconTarget::Folder(rel.clone()));
+            ui.close_menu();
+        }
         if ui.button("Rename folder").clicked() {
             it.vault_start_rename = Some(rel.clone());
             ui.close_menu();
@@ -744,6 +791,9 @@ fn render_widget(
     rename_buf: &mut Option<(String, String)>,
     details: &std::collections::HashMap<String, crate::widgets::NoteDetail>,
     detail_wanted: &mut std::collections::HashSet<String>,
+    snap: &crate::noteui::IconSnapshot,
+    meta_wanted: &mut std::collections::HashSet<String>,
+    image_wanted: &mut std::collections::HashSet<(String, u32, u32)>,
     it: &mut Intents,
 ) {
     let folded = widgets.is_folded(&spec.id)
@@ -783,15 +833,32 @@ fn render_widget(
                     ui.id().with(("widget_header", &spec.id)),
                     egui::Sense::click(),
                 );
-                icons::paint(
-                    ui.painter(),
-                    spec.icon,
-                    Rect::from_min_size(
-                        egui::pos2(header_rect.left(), header_rect.center().y - icons::ICON_MD / 2.0),
-                        egui::vec2(icons::ICON_MD, icons::ICON_MD),
-                    ),
-                    pal.secondary,
+                // Folder widgets show the folder's own icon
+                // when set (Step 3).
+                let header_icon_rect = Rect::from_min_size(
+                    egui::pos2(header_rect.left(), header_rect.center().y - icons::ICON_MD / 2.0),
+                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
                 );
+                match &spec.folder_rel {
+                    Some(rel) => {
+                        crate::noteui::paint_icon_snapshot(
+                            ui,
+                            header_icon_rect,
+                            snap.folder_icons.get(rel).map(|v| v.as_str()),
+                            None,
+                            snap,
+                            spec.icon,
+                            pal.secondary,
+                            image_wanted,
+                        );
+                    }
+                    None => icons::paint(
+                        ui.painter(),
+                        spec.icon,
+                        header_icon_rect,
+                        pal.secondary,
+                    ),
+                }
                 let title_x = header_rect.left() + icons::ICON_MD + crate::tokens::S2;
                 ui.painter().text(
                     egui::pos2(title_x, header_rect.center().y),
@@ -931,6 +998,9 @@ fn render_widget(
                                     spec.layout,
                                     details,
                                     detail_wanted,
+                                    snap,
+                                    meta_wanted,
+                                    image_wanted,
                                     it,
                                 );
                             } else {
@@ -1036,6 +1106,7 @@ fn render_widget(
 /// subfolder widgets. The card is the drop target; the
 /// insertion line shows where the dragged widget lands.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn render_edit_card(
     ui: &mut egui::Ui,
     pal: &crate::theme::Palette,
@@ -1044,6 +1115,8 @@ fn render_edit_card(
     defaults: &[String],
     widgets: &mut crate::widgets::WidgetState,
     widgets_changed: &mut bool,
+    snap: &crate::noteui::IconSnapshot,
+    image_wanted: &mut std::collections::HashSet<(String, u32, u32)>,
     it: &mut Intents,
 ) {
     let hidden = widgets.hidden.contains(&spec.id);
@@ -1079,15 +1152,34 @@ fn render_edit_card(
                         egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
                         egui::Sense::hover(),
                     );
-                    icons::paint(
-                        ui.painter(),
-                        spec.icon,
-                        Rect::from_center_size(
-                            icon_rect.center(),
-                            egui::vec2(icons::ICON_MD, icons::ICON_MD),
-                        ),
-                        if hidden { pal.muted } else { pal.secondary },
+                    let edit_icon_rect = Rect::from_center_size(
+                        icon_rect.center(),
+                        egui::vec2(icons::ICON_MD, icons::ICON_MD),
                     );
+                    let edit_icon_color =
+                        if hidden { pal.muted } else { pal.secondary };
+                    match &spec.folder_rel {
+                        Some(rel) => {
+                            crate::noteui::paint_icon_snapshot(
+                                ui,
+                                edit_icon_rect,
+                                snap.folder_icons
+                                    .get(rel)
+                                    .map(|v| v.as_str()),
+                                None,
+                                snap,
+                                spec.icon,
+                                edit_icon_color,
+                                image_wanted,
+                            );
+                        }
+                        None => icons::paint(
+                            ui.painter(),
+                            spec.icon,
+                            edit_icon_rect,
+                            edit_icon_color,
+                        ),
+                    }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         if !hidden {
@@ -1235,6 +1327,13 @@ impl SutraApp {
         let recents = self.recents.clone();
         let detail_cache = self.widget_detail_cache.clone();
         let mut detail_wanted: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        // Note/folder icons (Step 3): snapshot for the free
+        // render functions; rows register what they need.
+        let snap = self.icon_snapshot(ctx);
+        let mut meta_wanted: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut image_wanted: std::collections::HashSet<(String, u32, u32)> =
             std::collections::HashSet::new();
 
         let mut it = Intents::default();
@@ -1679,6 +1778,8 @@ impl SutraApp {
                                 &default_ids,
                                 &mut widgets,
                                 &mut widgets_changed,
+                                &snap,
+                                &mut image_wanted,
                                 &mut it,
                             );
                         }
@@ -1757,9 +1858,8 @@ impl SutraApp {
                                             let indent = ((*depth - 1) as f32
                                                 * crate::tokens::WIDGET_INDENT)
                                                 .min(crate::tokens::S8);
-                                            icons::paint(
-                                                ui.painter(),
-                                                Icon::Folder,
+                                            crate::noteui::paint_icon_snapshot(
+                                                ui,
                                                 Rect::from_min_size(
                                                     egui::pos2(
                                                         rect.left()
@@ -1773,7 +1873,14 @@ impl SutraApp {
                                                         icons::ICON_MD,
                                                     ),
                                                 ),
+                                                snap.folder_icons
+                                                    .get(rel)
+                                                    .map(|v| v.as_str()),
+                                                None,
+                                                &snap,
+                                                Icon::Folder,
                                                 pal.secondary,
+                                                &mut image_wanted,
                                             );
                                             let text_x = rect.left()
                                                 + crate::tokens::S2
@@ -1885,6 +1992,9 @@ impl SutraApp {
                             &mut vault_rename_buf,
                             &detail_cache,
                             &mut detail_wanted,
+                            &snap,
+                            &mut meta_wanted,
+                            &mut image_wanted,
                             &mut it,
                         );
                     }
@@ -2299,6 +2409,11 @@ impl SutraApp {
             let id = crate::widgets::folder_widget_id(&rel);
             self.widgets.folded.insert(id, false);
             self.widgets_dirty = true;
+        }
+        self.note_meta_wanted.extend(meta_wanted);
+        self.image_wanted.extend(image_wanted);
+        if let Some(target) = it.change_icon {
+            self.open_icon_picker(target);
         }
         if let Some(view) = it.go {
             self.open_view(view);

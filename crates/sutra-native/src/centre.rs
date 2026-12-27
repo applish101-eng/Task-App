@@ -448,6 +448,10 @@ impl SutraApp {
         // Ranged groups cached by buffer hash: idle frames do
         // not re-parse a long note; typing re-parses (pulldown
         // is fast, and only the edited block's bytes change).
+        // Frontmatter is metadata, not content (Step 3): parse
+        // the body only and shift ranges back to buffer
+        // offsets, so live edits splice the right bytes and
+        // Source remains the only view that shows the block.
         let groups = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -459,7 +463,17 @@ impl SutraApp {
             match cached {
                 Some((h2, g)) if h2 == hash => g,
                 _ => {
-                    let g = std::sync::Arc::new(crate::markdown::parse_ranged(&self.body_buf));
+                    let offset = crate::note_meta::body_start(&self.body_buf);
+                    let mut parsed = crate::markdown::parse_ranged(
+                        &self.body_buf[offset..],
+                    );
+                    if offset > 0 {
+                        for g in &mut parsed {
+                            g.range.start += offset;
+                            g.range.end += offset;
+                        }
+                    }
+                    let g = std::sync::Arc::new(parsed);
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(cache_id, (hash, g.clone())));
                     g
@@ -523,6 +537,30 @@ impl SutraApp {
         });
 
         let mut ctx = crate::markdown::RenderCtx::new();
+        // Inline body images (Step 3): resolve vault-relative
+        // paths and hand decoded textures to the renderer;
+        // missing/external/corrupt stay a quiet chip.
+        if let Some(rel) = self.open_note.clone() {
+            let mut paths: Vec<String> = Vec::new();
+            for group in visible.iter() {
+                for path in crate::markdown::image_paths(&group.blocks) {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+            for path in paths {
+                if let Some(asset) =
+                    crate::note_meta::resolve_vault_link(Some(&rel), &path)
+                {
+                    if let Some(tex) =
+                        self.image_texture(&asset, crate::noteui::INLINE_TEX)
+                    {
+                        ctx.images.insert(path, tex);
+                    }
+                }
+            }
+        }
         let mut group_rects: Vec<(usize, Rect)> = Vec::new(); // visible idx, rect
         let mut pending_toggle: Option<(std::ops::Range<usize>, usize)> = None;
         let mut outcome = LiveOutcome::None;
@@ -635,7 +673,15 @@ impl SutraApp {
                 ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::new(LIVE_EDIT_WIDGET)));
             }
             LiveOutcome::Prev | LiveOutcome::Next => {
-                let groups = crate::markdown::parse_ranged(&self.body_buf);
+                let offset = crate::note_meta::body_start(&self.body_buf);
+                let mut groups =
+                    crate::markdown::parse_ranged(&self.body_buf[offset..]);
+                if offset > 0 {
+                    for g in &mut groups {
+                        g.range.start += offset;
+                        g.range.end += offset;
+                    }
+                }
                 let skip = usize::from(groups.first().is_some_and(|g| g.is_leading_h1()));
                 let visible = &groups[skip..];
                 let target = match outcome {
@@ -977,6 +1023,7 @@ struct TabOutcome {
 /// so hover/active never shifts this tab or its neighbours
 /// (Round 3 §2.7). Non-Home tabs drag to reorder; while
 /// dragging, the tab paints at `drag_offset_x` from its slot.
+#[allow(clippy::too_many_arguments)]
 fn render_tab(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -986,6 +1033,9 @@ fn render_tab(
     closable: bool,
     tab_w: f32,
     drag_offset_x: f32,
+    note_icon: Option<(&str, &str)>, // (rel, icon value)
+    snap: &crate::noteui::IconSnapshot,
+    wanted_images: &mut std::collections::HashSet<(String, u32, u32)>,
 ) -> TabOutcome {
     let font = FontId::proportional(12.5);
     let text_w = tab_w
@@ -1015,7 +1065,23 @@ fn render_tab(
         paint_rect.min + egui::vec2(0.0, 9.0),
         egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
     );
-    crate::icons::paint(ui.painter(), icon, icon_rect, color);
+    // Note tabs show the note's own icon (Step 3); every
+    // other tab keeps its view glyph.
+    match note_icon {
+        Some((rel, value)) => {
+            crate::noteui::paint_icon_snapshot(
+                ui,
+                icon_rect,
+                Some(value),
+                Some(rel),
+                snap,
+                icon,
+                color,
+                wanted_images,
+            );
+        }
+        None => crate::icons::paint(ui.painter(), icon, icon_rect, color),
+    }
     let mut job = egui::text::LayoutJob::default();
     job.append(
         label,
@@ -1247,12 +1313,27 @@ impl SutraApp {
         // title bar hidden it drags the window and double-click
         // maximises (Final Phase 3). When tabs overflow there is
         // no empty part, so the scrolling strip stays as before.
-        let tabs: Vec<(Icon, String, bool, f32)> = self
+        // Note icons for tabs (Step 3), from the background
+        // metadata cache; first sighting registers interest
+        // and the icon appears a frame or two later.
+        let snap = self.icon_snapshot(ui.ctx());
+        let mut wanted_images: std::collections::HashSet<(String, u32, u32)> =
+            std::collections::HashSet::new();
+        let tabs: Vec<(Icon, String, bool, f32, Option<(String, String)>)> = self
             .tabs
             .clone()
             .iter()
             .map(|tab| {
                 let (icon, label) = self.tab_label_icon(tab);
+                let note_icon = match tab {
+                    TabView::Note(rel) => {
+                        self.note_meta_wanted.insert(rel.clone());
+                        snap.note_icons
+                            .get(rel)
+                            .map(|v| (rel.clone(), v.clone()))
+                    }
+                    _ => None,
+                };
                 let closable = *tab != TabView::Home;
                 let font = FontId::proportional(12.5);
                 let text_w = ui
@@ -1269,7 +1350,7 @@ impl SutraApp {
                     } else {
                         0.0
                     };
-                (icon, label, closable, tab_w)
+                (icon, label, closable, tab_w, note_icon)
             })
             .collect();
         // Inset + tabs + equal gaps (+ slack for the remainder
@@ -1285,7 +1366,7 @@ impl SutraApp {
         // Drag state lives on the app so the offset survives
         // across frames; the drop index comes from the pointer
         // against the slot centres.
-        let render_row = |ui: &mut egui::Ui,
+        let mut render_row = |ui: &mut egui::Ui,
                               app_drag: &mut Option<(usize, f32)>,
                               activate: &mut Option<usize>,
                               close: &mut Option<usize>,
@@ -1295,7 +1376,9 @@ impl SutraApp {
             ui.add_space(16.0);
             let mut rects = Vec::new();
             let mut outcomes = Vec::new();
-            for (i, (icon, label, closable, tab_w)) in tabs.iter().enumerate() {
+            for (i, (icon, label, closable, tab_w, note_icon)) in
+                tabs.iter().enumerate()
+            {
                 let offset = match *app_drag {
                     Some((from, off)) if from == i => off,
                     _ => 0.0,
@@ -1309,6 +1392,11 @@ impl SutraApp {
                     *closable,
                     *tab_w,
                     offset,
+                    note_icon
+                        .as_ref()
+                        .map(|(rel, value)| (rel.as_str(), value.as_str())),
+                    &snap,
+                    &mut wanted_images,
                 );
                 rects.push(out.rect);
                 outcomes.push(out);
@@ -1428,6 +1516,7 @@ impl SutraApp {
                 });
         }
         ui.add_space(8.0);
+        self.image_wanted.extend(wanted_images);
         if let Some((from, to)) = reorder {
             self.reorder_tab(from, to);
         } else if let Some(i) = close {
@@ -1476,7 +1565,12 @@ impl SutraApp {
     /// same buffer; Split shows rendered live on the right. The
     /// reading column is capped at 680px (skill §3) whatever the
     /// Settings slider says above that.
-    fn editor_body(&mut self, ui: &mut egui::Ui, mode: EditorMode) {
+    fn editor_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        mode: EditorMode,
+        header_rel: Option<&str>,
+    ) {
         let pal = self.pal();
         let avail_h = ui.available_height();
         let sync_id = egui::Id::new("lifeos_split_sync");
@@ -1523,7 +1617,17 @@ impl SutraApp {
             let hash = h.finish();
             if hash != outline.hash {
                 outline.hash = hash;
-                outline.entries = crate::outline::parse_outline(&self.body_buf);
+                // Frontmatter is not outline content; source
+                // line numbers still count it (Step 3).
+                let offset = crate::note_meta::body_start(&self.body_buf);
+                let line_offset =
+                    self.body_buf[..offset].matches('\n').count();
+                outline.entries =
+                    crate::outline::parse_outline(&self.body_buf[offset..]);
+                for entry in &mut outline.entries {
+                    entry.line += line_offset;
+                    entry.offset += offset;
+                }
                 outline.selected = outline
                     .selected
                     .min(outline.entries.len().saturating_sub(1));
@@ -1591,7 +1695,12 @@ impl SutraApp {
         if let Some(idx) = outline.pending.take() {
             if let Some(entry) = outline.entries.get(idx) {
                 let to_rnd = rnd_targets.get(idx).copied();
-                let to_src = entry.line as f32 * tokens::TYPE_SOURCE.line_height;
+                let to_src = entry.line as f32 * tokens::TYPE_SOURCE.line_height
+                    + if mode == EditorMode::Split {
+                        0.0
+                    } else {
+                        self.note_header_h
+                    };
                 if crate::motion::movement(ui.ctx()) {
                     if let Some(to) = to_rnd {
                         outline.jump_rnd = Some((outline.last_off, to, now));
@@ -1640,12 +1749,20 @@ impl SutraApp {
         match mode {
             EditorMode::Rendered => {
                 let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
+                    // Header scrolls with the note (Step 3):
+                    // a 200px cover must not pin forever.
+                    if let Some(rel) = header_rel {
+                        self.note_header(ui, &pal, rel);
+                    }
                     cap_pos = self.rendered_editable(ui, &pal, mode);
                 });
                 cap_off = off;
             }
             EditorMode::Source => {
                 let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_src, |ui| {
+                    if let Some(rel) = header_rel {
+                        self.note_header(ui, &pal, rel);
+                    }
                     self.source_edit(ui, avail_h);
                 });
                 cap_off = off;
@@ -2749,9 +2866,60 @@ impl SutraApp {
                                 });
                             }
                             for (id, title) in &recents {
-                                if components::nav_row(ui, &pal, Icon::Page, title, false)
-                                    .clicked()
-                                {
+                                // Recent notes show their own
+                                // icon (Step 3), same row
+                                // metrics as nav_row.
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(
+                                        ui.available_width(),
+                                        tokens::ROW_H,
+                                    ),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        tokens::RADIUS_CONTROL,
+                                        pal.hover,
+                                    );
+                                    ui.ctx().set_cursor_icon(
+                                        egui::CursorIcon::PointingHand,
+                                    );
+                                }
+                                let icon_rect = Rect::from_min_size(
+                                    rect.min
+                                        + egui::vec2(
+                                            tokens::S2,
+                                            (tokens::ROW_H
+                                                - crate::icons::ICON_MD)
+                                                / 2.0,
+                                        ),
+                                    egui::vec2(
+                                        crate::icons::ICON_MD,
+                                        crate::icons::ICON_MD,
+                                    ),
+                                );
+                                self.paint_note_icon(
+                                    ui,
+                                    icon_rect,
+                                    id,
+                                    pal.secondary,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(
+                                        rect.left() + tokens::S8,
+                                        rect.center().y,
+                                    ),
+                                    egui::Align2::LEFT_CENTER,
+                                    title,
+                                    tokens::TYPE_UI.font_id(),
+                                    if resp.hovered() {
+                                        pal.text
+                                    } else {
+                                        pal.secondary
+                                    },
+                                );
+                                if resp.clicked() {
                                     act = Act::OpenNote(id.clone());
                                 }
                             }
@@ -2852,7 +3020,7 @@ impl SutraApp {
                 self.last_edit = Some(Instant::now());
             }
             ui.add_space(tokens::S4);
-            self.editor_body(ui, mode);
+            self.editor_body(ui, mode, None);
         });
     }
 
@@ -2890,13 +3058,23 @@ impl SutraApp {
                 });
                 ui.add_space(tokens::S2);
             }
-            // One title in every mode: the file name at
-            // TYPE_TITLE. A leading H1 in the body is hidden in
-            // Rendered/Split (markdown::render) instead of
-            // showing two titles in a row.
-            page_title(ui, &pal, &stem, ui.available_width());
-            ui.add_space(tokens::S4);
-            self.editor_body(ui, mode);
+            // Note header (Step 3): cover, overlapping icon,
+            // hover add-actions, editable title (renames the
+            // file), description. One title in every mode; a
+            // leading H1 in the body stays hidden in
+            // Rendered/Split instead of showing two titles.
+            let _ = &stem;
+            if mode == EditorMode::Split {
+                // Header keeps the reading column width above
+                // the two panes instead of spanning both.
+                components::canvas(ui, tokens::NOTE_COLUMN_W + tokens::S4, |ui| {
+                    self.note_header(ui, &pal, &rel);
+                });
+                self.editor_body(ui, mode, None);
+            } else {
+                // Header inside the scroll (editor_body).
+                self.editor_body(ui, mode, Some(&rel));
+            }
         });
         if reload {
             self.load_note(&rel);

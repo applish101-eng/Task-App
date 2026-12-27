@@ -21,6 +21,8 @@ mod left;
 mod liveedit;
 mod markdown;
 mod motion;
+mod note_meta;
+mod noteui;
 mod outline;
 mod pomodoro;
 mod right;
@@ -40,6 +42,9 @@ use eframe::egui;
 
 impl eframe::App for SutraApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A typed header title/description must not be lost
+        // on exit (Step 3).
+        self.flush_note_title();
         if self.dirty {
             self.save_current();
         }
@@ -183,8 +188,11 @@ impl eframe::App for SutraApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         // Closing mid-typing must not lose text: flush now.
-        if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
-            self.save_current();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.flush_note_title();
+            if self.dirty {
+                self.save_current();
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             let _ = self.flush_card_drawer();
@@ -203,6 +211,9 @@ impl eframe::App for SutraApp {
 
         // Part B: collect update check/download progress.
         self.poll_update(ctx);
+        // Step 3: note metadata + image textures (background
+        // reads for sidebar/tab/search icons and covers).
+        self.poll_note_meta_images(ctx);
 
         // Sync: collect finished sessions and notice incoming changes.
         self.poll_sync(ctx);
@@ -276,7 +287,12 @@ impl eframe::App for SutraApp {
         self.show_centre(ctx);
         // Divider drag strips over the panel edges (not while a
         // modal is up — the modal owns the pointer then).
-        if !self.settings_open && !self.search_open && !self.sync_open {
+        if !self.settings_open
+            && !self.search_open
+            && !self.sync_open
+            && self.icon_picker.is_none()
+            && self.cover_picker.is_none()
+        {
             if left_eff {
                 self.panel_divider(ctx, false, right_disp, left_disp);
             }
@@ -289,6 +305,8 @@ impl eframe::App for SutraApp {
         self.window_resize_handles(ctx);
         self.settings_window(ctx);
         self.search_overlay(ctx);
+        self.icon_picker_window(ctx);
+        self.cover_picker_window(ctx);
         // To-do drawer + delete confirmations: global, so
         // opening a to-do from Calendar, search, Home, Schedule or
         // the right panel shows the same editor as Kanban

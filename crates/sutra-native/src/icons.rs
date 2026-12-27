@@ -56,6 +56,27 @@ pub enum Icon {
     Pin,
     Trash,
     EyeOff,
+    // Step 3 picker icons (note/folder icons in warm colours).
+    Heart,
+    Bookmark,
+    Flag,
+    Image,
+    Lightbulb,
+    Rocket,
+    Sparkles,
+    Target,
+    Trophy,
+    Zap,
+    Leaf,
+    Coffee,
+    Globe,
+    MapPin,
+    Music,
+    Camera,
+    Briefcase,
+    Book,
+    Layers,
+    Palette,
 }
 
 /// Original Lucide SVG inner markup per icon (24×24 viewBox,
@@ -101,6 +122,26 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::Folder, r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />"#), // folder
     (Icon::Pin, r#"<path d="M12 17v5" /> <path d="M9 3h6l1 7 3 3H5l3-3z" />"#), // pin (simplified Lucide)
     (Icon::Trash, r#"<path d="M3 6h18" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> <line x1="10" x2="10" y1="11" y2="17" /> <line x1="14" x2="14" y1="11" y2="17" />"#), // trash-2
+    (Icon::Heart, r#"<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />"#), // heart
+    (Icon::Bookmark, r#"<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />"#), // bookmark
+    (Icon::Flag, r#"<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /> <line x1="4" x2="4" y1="22" y2="15" />"#), // flag
+    (Icon::Image, r#"<rect x="3" y="3" width="18" height="18" rx="2" /> <circle cx="9" cy="9" r="2" /> <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />"#), // image
+    (Icon::Lightbulb, r#"<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /> <line x1="9" x2="15" y1="18" y2="18" /> <line x1="10" x2="14" y1="22" y2="22" />"#), // lightbulb
+    (Icon::Rocket, r#"<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /> <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /> <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /> <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" />"#), // rocket
+    (Icon::Sparkles, r#"<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z" /> <line x1="5" x2="5" y1="3" y2="7" /> <line x1="3" x2="7" y1="5" y2="5" /> <line x1="19" x2="19" y1="17" y2="21" /> <line x1="17" x2="21" y1="19" y2="19" />"#), // sparkles
+    (Icon::Target, r#"<circle cx="12" cy="12" r="10" /> <circle cx="12" cy="12" r="6" /> <circle cx="12" cy="12" r="2" />"#), // target
+    (Icon::Trophy, r#"<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /> <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /> <path d="M4 22h16" /> <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /> <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /> <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />"#), // trophy
+    (Icon::Zap, r#"<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />"#), // zap
+    (Icon::Leaf, r#"<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" /> <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />"#), // leaf
+    (Icon::Coffee, r#"<path d="M17 8h1a4 4 0 1 1 0 8h-1" /> <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" /> <line x1="6" x2="6" y1="2" y2="4" /> <line x1="10" x2="10" y1="2" y2="4" /> <line x1="14" x2="14" y1="2" y2="4" />"#), // coffee
+    (Icon::Globe, r#"<circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <line x1="2" x2="22" y1="12" y2="12" />"#), // globe
+    (Icon::MapPin, r#"<path d="M20 10c0 4.99-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 14.99 4 10a8 8 0 0 1 16 0Z" /> <circle cx="12" cy="10" r="3" />"#), // map-pin
+    (Icon::Music, r#"<path d="M9 18V5l12-2v13" /> <circle cx="6" cy="18" r="3" /> <circle cx="18" cy="16" r="3" />"#), // music
+    (Icon::Camera, r#"<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /> <circle cx="12" cy="13" r="3" />"#), // camera
+    (Icon::Briefcase, r#"<rect x="2" y="7" width="20" height="14" rx="2" /> <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />"#), // briefcase
+    (Icon::Book, r#"<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />"#), // book
+    (Icon::Layers, r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" /> <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" /> <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />"#), // layers
+    (Icon::Palette, r#"<circle cx="12" cy="12" r="10" /> <circle cx="8.5" cy="8.5" r="1" /> <circle cx="12" cy="7" r="1" /> <circle cx="15.5" cy="8.5" r="1" /> <circle cx="8" cy="13" r="1" />"#), // palette
 ];
 
 type Polyline = Vec<(f32, f32)>;
@@ -112,6 +153,19 @@ fn geometry() -> &'static Vec<Vec<Polyline>> {
 
 /// Paint `icon` centred in `rect`, scaled from Lucide's 24-unit box.
 pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
+    paint_sized(p, icon, rect, color, None);
+}
+
+/// Paint with an explicit stroke width — the 56px note-page
+/// icon needs a heavier stroke than chrome icons, whose
+/// width is clamped for 14-18px glyphs.
+pub fn paint_sized(
+    p: &Painter,
+    icon: Icon,
+    rect: Rect,
+    color: Color32,
+    stroke_width: Option<f32>,
+) {
     let Some(idx) = LUCIDE.iter().position(|(i, _)| *i == icon) else {
         return;
     };
@@ -120,7 +174,7 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let origin = rect.center() - egui::vec2(size / 2.0, size / 2.0);
     // One optical weight at every size: ~1.4 px at ICON_SM,
     // ~1.6 px at ICON_MD, ~1.8 px at ICON_LG.
-    let width = (2.4 * scale).clamp(1.3, 2.0);
+    let width = stroke_width.unwrap_or_else(|| (2.4 * scale).clamp(1.3, 2.0));
     let stroke = Stroke::new(width, color);
     for line in &geometry()[idx] {
         if line.len() < 2 {
@@ -609,6 +663,82 @@ fn flatten_arc(
     }
     if let Some(last) = line.last_mut() {
         *last = to;
+    }
+}
+
+
+impl Icon {
+    /// Stable kebab-case name stored in frontmatter
+    /// (`lucide:star:#d97757`) and `.lifeos/` folder icons.
+    pub fn name(self) -> &'static str {
+        match self {
+            Icon::Home => "home",
+            Icon::Search => "search",
+            Icon::Calendar => "calendar",
+            Icon::Tasks => "tasks",
+            Icon::Board => "board",
+            Icon::Page => "page",
+            Icon::Plus => "plus",
+            Icon::Clock => "clock",
+            Icon::Star => "star",
+            Icon::Sun => "sun",
+            Icon::Moon => "moon",
+            Icon::Glass => "glass",
+            Icon::PanelLeft => "panel-left",
+            Icon::PanelRight => "panel-right",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::ChevronDown => "chevron-down",
+            Icon::ChevronUp => "chevron-up",
+            Icon::MoreHorizontal => "dots",
+            Icon::X => "x",
+            Icon::Sync => "sync",
+            Icon::Code => "code",
+            Icon::Split => "split",
+            Icon::Eye => "eye",
+            Icon::Gear => "gear",
+            Icon::FolderPlus => "folder-plus",
+            Icon::Import => "import",
+            Icon::Help => "help",
+            Icon::Switch => "switch",
+            Icon::Timer => "timer",
+            Icon::Detach => "detach",
+            Icon::Dock => "dock",
+            Icon::ListChecks => "list-checks",
+            Icon::Grip => "grip",
+            Icon::Folder => "folder",
+            Icon::Pin => "pin",
+            Icon::Trash => "trash",
+            Icon::EyeOff => "eye-off",
+            Icon::Heart => "heart",
+            Icon::Bookmark => "bookmark",
+            Icon::Flag => "flag",
+            Icon::Image => "image",
+            Icon::Lightbulb => "lightbulb",
+            Icon::Rocket => "rocket",
+            Icon::Sparkles => "sparkles",
+            Icon::Target => "target",
+            Icon::Trophy => "trophy",
+            Icon::Zap => "zap",
+            Icon::Leaf => "leaf",
+            Icon::Coffee => "coffee",
+            Icon::Globe => "globe",
+            Icon::MapPin => "map-pin",
+            Icon::Music => "music",
+            Icon::Camera => "camera",
+            Icon::Briefcase => "briefcase",
+            Icon::Book => "book",
+            Icon::Layers => "layers",
+            Icon::Palette => "palette",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Icon> {
+        let name = name.trim().to_ascii_lowercase();
+        LUCIDE
+            .iter()
+            .map(|(icon, _)| *icon)
+            .find(|icon| icon.name() == name)
     }
 }
 

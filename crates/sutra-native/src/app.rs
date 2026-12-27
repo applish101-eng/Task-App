@@ -436,6 +436,51 @@ pub struct DatePicker {
     pub anchor: Rect,
 }
 
+
+/// What the icon picker is editing (Part C Step 3): a note
+/// (frontmatter) or a folder (`.lifeos/` widget state).
+#[derive(Clone, PartialEq, Debug)]
+pub enum IconTarget {
+    Note(String),
+    Folder(String),
+}
+
+/// Icon picker modal state: Emoji / Icons / Upload tabs,
+/// search, recent row, remove.
+pub struct IconPicker {
+    pub target: IconTarget,
+    pub tab: usize, // 0 Emoji, 1 Icons, 2 Upload
+    pub query: String,
+    pub lucide_color: egui::Color32,
+    pub focus_search: bool,
+    pub error: Option<String>,
+}
+
+/// Cover picker modal state: Colour / Gradient / Image.
+pub struct CoverPicker {
+    pub rel: String,
+    pub tab: usize, // 0 Colour, 1 Gradient, 2 Image
+    pub custom_hex: String,
+    pub error: Option<String>,
+}
+
+/// One cached note-metadata read (sidebar/tab/search icons).
+/// `stamp` is the file stamp the meta was read at; a changed
+/// stamp re-reads off-thread.
+pub struct MetaCacheEntry {
+    pub stamp: Option<(u64, u32, u64)>,
+    pub meta: crate::note_meta::NoteMeta,
+}
+
+/// One cached decoded image texture. `tex: None` is the
+/// quiet fallback: missing/corrupt images stay a chip or
+/// the default icon, never an error.
+pub struct TexCacheEntry {
+    pub stamp: Option<(u64, u32, u64)>,
+    pub tex: Option<egui::TextureHandle>,
+    pub size: [usize; 2],
+}
+
 pub struct SutraApp {
     pub db: Option<std::sync::Arc<Db>>,
     pub db_error: Option<String>,
@@ -491,6 +536,79 @@ pub struct SutraApp {
     pub widgets_stack_generation: u64,
     /// Cached `.trash/` top level for the Trash widget.
     pub trash_entries: Vec<(String, bool)>,
+    /// Note icon/cover/description (Part C Step 3): metadata
+    /// for visible sidebar/tab/search/recent rows, read
+    /// off-thread (head of file only) and cached by stamp.
+    /// Rows register interest in `note_meta_wanted` while
+    /// drawing; `poll_note_meta_images` (main.rs, before the
+    /// panels) drains results and spawns reads, so drawing
+    /// never touches the disk.
+    pub note_meta_cache: std::collections::HashMap<String, MetaCacheEntry>,
+    pub note_meta_pending: std::collections::HashSet<String>,
+    pub note_meta_rx: Option<
+        std::sync::mpsc::Receiver<
+            Vec<(String, Option<(u64, u32, u64)>, crate::note_meta::NoteMeta)>,
+        >,
+    >,
+    /// Persistent sender: spawning a batch must never
+    /// replace the receiver, or an in-flight batch's
+    /// results (and its pending marks) are lost.
+    pub note_meta_tx: Option<
+        std::sync::mpsc::Sender<
+            Vec<(String, Option<(u64, u32, u64)>, crate::note_meta::NoteMeta)>,
+        >,
+    >,
+    pub note_meta_wanted: std::collections::HashSet<String>,
+    pub note_meta_checked: Option<Instant>,
+    /// Decoded image textures (icons, covers, inline body
+    /// images), keyed `rel|max_w x max_h`, decoded
+    /// off-thread at thumbnail size.
+    pub image_tex_cache: std::collections::HashMap<String, TexCacheEntry>,
+    pub image_tex_pending: std::collections::HashSet<String>,
+    pub image_tex_rx: Option<
+        std::sync::mpsc::Receiver<
+            Vec<(
+                String,
+                Option<(u64, u32, u64)>,
+                Option<(egui::ColorImage, [usize; 2])>,
+            )>,
+        >,
+    >,
+    pub image_tex_tx: Option<
+        std::sync::mpsc::Sender<
+            Vec<(
+                String,
+                Option<(u64, u32, u64)>,
+                Option<(egui::ColorImage, [usize; 2])>,
+            )>,
+        >,
+    >,
+    pub image_wanted: std::collections::HashSet<(String, u32, u32)>,
+    /// Emoji textures decoded on demand from the bundled
+    /// Noto subset; None = not in the subset (fallback).
+    pub emoji_tex_cache:
+        std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    pub icon_picker: Option<IconPicker>,
+    pub cover_picker: Option<CoverPicker>,
+    /// Note header buffers (title renames the file on
+    /// commit; description writes frontmatter). `*_for` is
+    /// the note the buffer belongs to, so switching notes
+    /// never carries text across.
+    pub note_title_buf: String,
+    pub note_title_for: Option<String>,
+    pub note_desc_buf: String,
+    pub note_desc_for: Option<String>,
+    pub note_desc_saved: String,
+    pub note_desc_editing: bool,
+    pub note_desc_focus: bool,
+    /// Cover drag-to-reposition in flight:
+    /// (rel, start pointer y, start cover_y).
+    pub cover_drag: Option<(String, f32, f32)>,
+    /// QA hooks SUTRA_ICON_PICKER / SUTRA_COVER_PICKER fire
+    /// once, when the first note header draws.
+    pub picker_qa_done: bool,
+    /// Last drawn note-header height, for outline jumps.
+    pub note_header_h: f32,
     pub vault_renaming: Option<(String, String)>, // (rel_path, edit buffer)
     pub open_note: Option<String>,                // vault-relative path
     pub note_mtime: Option<std::time::SystemTime>,
@@ -824,6 +942,30 @@ impl SutraApp {
             widgets_reset_confirm: false,
             widgets_stack_generation: 0,
             trash_entries: Vec::new(),
+            note_meta_cache: std::collections::HashMap::new(),
+            note_meta_pending: std::collections::HashSet::new(),
+            note_meta_rx: None,
+            note_meta_tx: None,
+            note_meta_wanted: std::collections::HashSet::new(),
+            note_meta_checked: None,
+            image_tex_cache: std::collections::HashMap::new(),
+            image_tex_pending: std::collections::HashSet::new(),
+            image_tex_rx: None,
+            image_tex_tx: None,
+            image_wanted: std::collections::HashSet::new(),
+            emoji_tex_cache: std::collections::HashMap::new(),
+            icon_picker: None,
+            cover_picker: None,
+            note_title_buf: String::new(),
+            note_title_for: None,
+            note_desc_buf: String::new(),
+            note_desc_for: None,
+            note_desc_saved: String::new(),
+            note_desc_editing: false,
+            note_desc_focus: false,
+            cover_drag: None,
+            picker_qa_done: false,
+            note_header_h: 0.0,
             vault_renaming: None,
             open_note: None,
             note_mtime: None,
@@ -2222,6 +2364,9 @@ impl SutraApp {
             return;
         }
         // Leaving a page tab: persist pending edits first.
+        // A typed-but-uncommitted note title renames its file
+        // here too, so switching tabs never loses it.
+        self.flush_note_title();
         if self.dirty {
             self.save_current();
         }
@@ -2264,6 +2409,7 @@ impl SutraApp {
         if pos >= self.tabs.len() || self.tabs[pos] == TabView::Home {
             return;
         }
+        self.flush_note_title();
         match self.tabs[pos].clone() {
             TabView::Page(id) => {
                 if self.open_page_id.as_deref() == Some(id.as_str()) && self.dirty {
@@ -2360,6 +2506,9 @@ impl SutraApp {
 
     pub fn save_current(&mut self) {
         if self.open_note.is_some() {
+            // Description buffer -> frontmatter first, so the
+            // autosave that follows writes it with the body.
+            self.commit_description_buffer();
             self.save_note();
             return;
         }
@@ -2767,10 +2916,23 @@ impl SutraApp {
         self.widgets_scroll_applied.clear();
         self.widget_detail_cache.clear();
         self.widget_detail_pending.clear();
+        // Icon/cover caches are per-vault paths; a switch
+        // must never paint the old vault's icons.
+        self.note_meta_cache.clear();
+        self.note_meta_pending.clear();
+        self.note_meta_wanted.clear();
+        self.image_tex_cache.clear();
+        self.image_tex_pending.clear();
+        self.image_wanted.clear();
+        self.icon_picker = None;
+        self.cover_picker = None;
+        self.note_title_for = None;
+        self.note_desc_for = None;
+        self.cover_drag = None;
     }
 
     /// Rewrite every stored reference after a rename/move.
-    fn remap_note_refs(&mut self, old: &str, new: &str) {
+    pub(crate) fn remap_note_refs(&mut self, old: &str, new: &str) {
         let map = |s: &str| -> Option<String> {
             if s == old {
                 Some(new.to_string())
@@ -2806,6 +2968,66 @@ impl SutraApp {
         self.widgets.remap_prefix(old, new);
         self.widgets_dirty = true;
         self.layout_dirty = true;
+        // Step 3: metadata/image caches and header state
+        // follow the rename/move.
+        let meta_keys: Vec<String> = self.note_meta_cache.keys().cloned().collect();
+        for k in meta_keys {
+            if let Some(n) = map(&k) {
+                if let Some(v) = self.note_meta_cache.remove(&k) {
+                    self.note_meta_cache.insert(n, v);
+                }
+            }
+        }
+        self.note_meta_wanted = self
+            .note_meta_wanted
+            .iter()
+            .map(|k| map(k).unwrap_or_else(|| k.clone()))
+            .collect();
+        let tex_keys: Vec<String> = self.image_tex_cache.keys().cloned().collect();
+        for k in tex_keys {
+            if let Some((rel, bucket)) = k.split_once('|') {
+                if let Some(n) = map(rel) {
+                    if let Some(v) = self.image_tex_cache.remove(&k) {
+                        self.image_tex_cache.insert(format!("{n}|{bucket}"), v);
+                    }
+                }
+            }
+        }
+        if let Some(for_rel) = &self.note_title_for {
+            if let Some(n) = map(for_rel) {
+                // Buffer follows only if it still shows the old
+                // stem (a typed-but-uncommitted title stays).
+                let old_stem = old.rsplit('/').next().unwrap_or(old).trim_end_matches(".md");
+                if self.note_title_buf == old_stem {
+                    self.note_title_buf = n
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&n)
+                        .trim_end_matches(".md")
+                        .to_string();
+                }
+                self.note_title_for = Some(n);
+            }
+        }
+        if let Some(for_rel) = &self.note_desc_for {
+            if let Some(n) = map(for_rel) {
+                self.note_desc_for = Some(n);
+            }
+        }
+        if let Some(picker) = &mut self.icon_picker {
+            match &mut picker.target {
+                IconTarget::Note(r) | IconTarget::Folder(r) => {
+                    if let Some(n) = map(r) {
+                        *r = n;
+                    }
+                }
+            }
+        }
+        if let Some(picker) = &mut self.cover_picker {
+            if let Some(n) = map(&picker.rel) {
+                picker.rel = n;
+            }
+        }
     }
 
     /// Drag between widgets: move the real file/folder, never
@@ -2821,10 +3043,15 @@ impl SutraApp {
         {
             self.save_current();
         }
+        // Notes under the moved entry: their relative asset
+        // links (icon/cover/inline images) are rewritten to
+        // keep pointing at the same vault files.
+        let moved_notes = self.notes_under(rel);
         match vault.move_entry(rel, dest_folder) {
             Ok(new_rel) => {
                 if new_rel != rel {
                     self.remap_note_refs(rel, &new_rel);
+                    self.rewrite_asset_links(rel, &new_rel, &moved_notes);
                     self.status = format!("Moved to {new_rel}");
                 }
                 self.rescan_vault();
@@ -3042,10 +3269,47 @@ impl SutraApp {
             return;
         }
         let Some(vault) = self.vault.clone() else { return };
+        // A rename that would land on an existing entry is
+        // refused, never silently suffixed (title renames
+        // share this rule).
+        let parent = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let is_note = vault.abs_path(&rel).is_file();
+        let target = if parent.is_empty() {
+            format!("{new_name}{}", if is_note { ".md" } else { "" })
+        } else {
+            format!("{parent}/{new_name}{}", if is_note { ".md" } else { "" })
+        };
+        if target != rel && vault.entry_exists(&target) {
+            self.status = format!("\"{new_name}\" already exists here.");
+            return;
+        }
+        let moved_notes = self.notes_under(&rel);
+        let old_stem = rel
+            .rsplit('/')
+            .next()
+            .unwrap_or(&rel)
+            .trim_end_matches(".md")
+            .to_string();
         match vault.rename(&rel, &new_name) {
             Ok(new_rel) => {
                 if new_rel != rel {
                     self.remap_note_refs(&rel, &new_rel);
+                    self.rewrite_asset_links(&rel, &new_rel, &moved_notes);
+                    // Keep a matching leading H1 in step with
+                    // the new file name (never two titles,
+                    // never a stale one).
+                    if self.open_note.as_deref() == Some(new_rel.as_str()) {
+                        if let Some(text) = crate::note_meta::replace_leading_h1(
+                            &self.body_buf,
+                            &old_stem,
+                            &new_name,
+                        ) {
+                            self.body_buf = text;
+                            self.dirty = true;
+                            self.last_edit = Some(Instant::now());
+                            self.save_current();
+                        }
+                    }
                 }
                 self.rescan_vault();
             }
@@ -3080,6 +3344,30 @@ impl SutraApp {
                 self.layout_dirty = true;
                 self.widgets.forget_prefix(rel);
                 self.widgets_dirty = true;
+                let under = |s: &str| {
+                    s == rel || s.starts_with(&format!("{rel}/"))
+                };
+                self.note_meta_cache.retain(|k, _| !under(k));
+                self.note_meta_wanted.retain(|k| !under(k));
+                self.image_tex_cache.retain(|k, _| {
+                    k.split_once('|').is_none_or(|(r, _)| !under(r))
+                });
+                if self
+                    .icon_picker
+                    .as_ref()
+                    .is_some_and(|p| match &p.target {
+                        IconTarget::Note(r) | IconTarget::Folder(r) => under(r),
+                    })
+                {
+                    self.icon_picker = None;
+                }
+                if self
+                    .cover_picker
+                    .as_ref()
+                    .is_some_and(|p| under(&p.rel))
+                {
+                    self.cover_picker = None;
+                }
                 self.rescan_vault();
                 self.sync_editor_to_active();
                 self.status = "Moved to vault .trash".to_string();
@@ -3226,11 +3514,25 @@ impl SutraApp {
         self.open_page_id = None;
         self.open_note = Some(rel_path.to_string());
         self.note_conflict = false;
+        self.note_title_buf = rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(rel_path)
+            .trim_end_matches(".md")
+            .to_string();
+        self.note_title_for = Some(rel_path.to_string());
+        self.note_desc_buf = String::new();
+        self.note_desc_saved = String::new();
+        self.note_desc_for = Some(rel_path.to_string());
+        self.note_desc_editing = false;
         self.body_buf = String::new();
         self.note_mtime = None;
         if let Some(vault) = &self.vault {
             match vault.read_note(rel_path) {
                 Ok((text, mtime)) => {
+                    let meta = crate::note_meta::parse_meta(&text);
+                    self.note_desc_buf = meta.description.clone().unwrap_or_default();
+                    self.note_desc_saved = self.note_desc_buf.clone();
                     self.body_buf = text;
                     self.note_mtime = mtime;
                     self.status = String::new();
@@ -3260,6 +3562,16 @@ impl SutraApp {
             Ok(()) => {
                 // Detailed preview of this note is now stale.
                 self.widget_detail_cache.remove(&rel);
+                // Sidebar/tab icon follows the saved metadata
+                // at once (no flicker through the fallback).
+                let stamp = crate::note_meta::file_stamp(&vault.abs_path(&rel));
+                self.note_meta_cache.insert(
+                    rel.clone(),
+                    MetaCacheEntry {
+                        stamp,
+                        meta: crate::note_meta::parse_meta(&self.body_buf),
+                    },
+                );
                 self.note_mtime = vault.note_mtime(&rel);
                 self.note_conflict = false;
                 self.dirty = false;
@@ -4725,12 +5037,15 @@ impl SutraApp {
             id: String,
             title: String,
             detail: String,
+            /// Vault note rel for icon painting (Step 3).
+            note_rel: Option<String>,
         }
         let calendar_action = Hit {
             kind: "Action",
             id: "open-calendar".to_string(),
             title: "Open calendar".to_string(),
             detail: "Calendar workspace".to_string(),
+            note_rel: None,
         };
         let mut hits: Vec<Hit> = Vec::new();
         if empty_query {
@@ -4761,7 +5076,11 @@ impl SutraApp {
                     TabView::Calendar => ("Calendar".to_string(), "Recent tab".to_string()),
                     TabView::Home => unreachable!(),
                 };
-                hits.push(Hit { kind: "Recent", id: key, title, detail });
+                let note_rel = match tab {
+                    TabView::Note(rel) => Some(rel.clone()),
+                    _ => None,
+                };
+                hits.push(Hit { kind: "Recent", id: key, title, detail, note_rel });
                 if hits.len() >= 8 {
                     break;
                 }
@@ -4786,11 +5105,14 @@ impl SutraApp {
                         continue;
                     }
                     seen.push(key.clone());
+                    let note_rel =
+                        id.strip_prefix("note:").map(|r| r.to_string());
                     hits.push(Hit {
                         kind: "Recent",
                         id: key,
                         title,
                         detail: "Recent".to_string(),
+                        note_rel,
                     });
                     if hits.len() >= 8 {
                         break;
@@ -4816,6 +5138,7 @@ impl SutraApp {
                     id: rel.clone(),
                     title: stem,
                     detail: if detail.is_empty() { rel.clone() } else { detail },
+                    note_rel: Some(rel.clone()),
                 });
             }
             for (etype, eid, title) in &self.search_results {
@@ -4824,6 +5147,7 @@ impl SutraApp {
                     id: eid.clone(),
                     title: title.clone(),
                     detail: String::new(),
+                    note_rel: None,
                 });
             }
         }
@@ -4963,6 +5287,37 @@ impl SutraApp {
                                                 );
                                             }
                                         }
+                                        // Note hits show the
+                                        // note's own icon (Step 3).
+                                        let text_x = if let Some(rel) =
+                                            &hit.note_rel
+                                        {
+                                            let icon_rect =
+                                                Rect::from_min_size(
+                                                    egui::pos2(
+                                                        rect.left()
+                                                            + tokens::S2,
+                                                        rect.top()
+                                                            + tokens::S1,
+                                                    ),
+                                                    egui::vec2(
+                                                        tokens::ICON_MD,
+                                                        tokens::ICON_MD,
+                                                    ),
+                                                );
+                                            self.paint_note_icon(
+                                                ui,
+                                                icon_rect,
+                                                rel,
+                                                pal.secondary,
+                                            );
+                                            rect.left()
+                                                + tokens::S2
+                                                + tokens::ICON_MD
+                                                + tokens::S2
+                                        } else {
+                                            rect.left() + tokens::S2
+                                        };
                                         let text_w =
                                             rect.width() - tokens::S4 * 2.0 - 56.0;
                                         let title: String =
@@ -4983,7 +5338,7 @@ impl SutraApp {
                                             rect.top() + tokens::S1
                                         };
                                         ui.painter().galley(
-                                            egui::pos2(rect.left() + tokens::S2, title_y),
+                                            egui::pos2(text_x, title_y),
                                             title_galley,
                                             pal.text,
                                         );
