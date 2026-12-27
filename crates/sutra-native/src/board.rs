@@ -539,6 +539,13 @@ impl SutraApp {
                         "Column name",
                         COL_W,
                     );
+                    if self.adding_column_scroll {
+                        // Opened from a column title menu (A3):
+                        // bring the input into view instead of
+                        // making the user scroll to the far end.
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                        self.adding_column_scroll = false;
+                    }
                     if self.adding_column_focus {
                         resp.request_focus();
                         self.adding_column_focus = false;
@@ -816,6 +823,9 @@ struct ColIntents {
     delete_task: Option<(String, String)>,
     add_column: bool,
     cancel_add_column: bool,
+    /// Part A (A3): "Add column" from a column title menu —
+    /// opens the add-column input and scrolls it into view.
+    add_column_menu: bool,
 }
 
 impl Default for ColIntents {
@@ -834,6 +844,7 @@ impl Default for ColIntents {
             delete_task: None,
             add_column: false,
             cancel_add_column: false,
+            add_column_menu: false,
         }
     }
 }
@@ -959,6 +970,11 @@ impl SutraApp {
         if let Some((task_id, title)) = it.delete_task {
             self.pending_delete_todo = Some((task_id, title));
         }
+        if it.add_column_menu {
+            self.adding_column = true;
+            self.adding_column_focus = true;
+            self.adding_column_scroll = true;
+        }
         if it.cancel_add_column {
             self.adding_column = false;
             self.new_column_text.clear();
@@ -1026,6 +1042,16 @@ impl SutraApp {
                 if resp.clicked() {
                     it.toggle_collapse = Some(col.id.clone());
                 }
+                resp.context_menu(|ui| {
+                    if ui.button("Add column").clicked() {
+                        it.add_column_menu = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Expand column").clicked() {
+                        it.toggle_collapse = Some(col.id.clone());
+                        ui.close_menu();
+                    }
+                });
             },
         );
     }
@@ -1119,6 +1145,13 @@ impl SutraApp {
                                 it.rename_start = Some(col.id.clone());
                             }
                             resp.context_menu(|ui| {
+                                // A3: adding a column must not
+                                // require scrolling to the far end.
+                                if ui.button("Add column").clicked() {
+                                    it.add_column_menu = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
                                 if ui.button("Rename").clicked() {
                                     it.rename_start = Some(col.id.clone());
                                     ui.close_menu();
@@ -1586,7 +1619,7 @@ pub fn push_undo_entry(
     }
 }
 
-/// The picker's month grid: whole weeks (Sunday first), None
+/// The picker's AD month grid: whole weeks (Sunday first), None
 /// for the padding cells before the 1st / after the last day.
 /// Each real cell is an AD date; its BS day comes from the
 /// same sutra-core conversion the calendar uses.
@@ -1617,9 +1650,88 @@ pub fn picker_grid(year: i32, month: u32) -> Vec<Option<AdDate>> {
         .collect()
 }
 
+/// The picker's BS month grid (Part A A3): whole weeks
+/// (Sunday first), None for padding. Primary grid in BS and
+/// Full display modes, where the BS day is the large number
+/// and the AD day sits small under it.
+pub fn picker_grid_bs(
+    year: i32,
+    month: u32,
+) -> Vec<Option<sutra_core::calendar::BsDate>> {
+    use sutra_core::calendar::{bs_weekday, days_in_bs_month, BsDate};
+    let first_wd = bs_weekday(BsDate {
+        year,
+        month,
+        day: 1,
+    })
+    .unwrap_or(0) as usize;
+    let days = days_in_bs_month(year, month).unwrap_or(30) as usize;
+    let cells = (first_wd + days).div_ceil(7) * 7;
+    (0..cells)
+        .map(|i| {
+            if i < first_wd || i >= first_wd + days {
+                None
+            } else {
+                Some(BsDate {
+                    year,
+                    month,
+                    day: (i - first_wd + 1) as u32,
+                })
+            }
+        })
+        .collect()
+}
+
+/// Shift a (year, month) by whole months, wrapping the year.
+pub fn shift_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month as i32 - 1) + delta;
+    (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32)
+}
+
 /// BS day number shown under an AD date in the picker.
 pub fn picker_bs_day(ad: AdDate) -> Option<u32> {
     ad_to_bs(ad).ok().map(|bs| bs.day)
+}
+
+/// Picker popover rect (Part A A3): beside the field, on its
+/// left, tops aligned — never covering the drawer title.
+/// Only when there is no room on the left (very narrow
+/// window) does it drop below the field, still clear of the
+/// title. Always clamped inside the screen.
+pub fn picker_rect(screen: egui::Rect, anchor: egui::Rect) -> egui::Rect {
+    let w = tokens::PICKER_W;
+    let left_x = anchor.left() - tokens::S2 - w;
+    if left_x >= screen.left() + tokens::S2 {
+        let y = anchor
+            .top()
+            .clamp(
+                screen.top() + tokens::S2,
+                (screen.bottom() - PICKER_H - tokens::S2)
+                    .max(screen.top() + tokens::S2),
+            );
+        return egui::Rect::from_min_size(
+            egui::pos2(left_x, y),
+            egui::vec2(w, PICKER_H),
+        );
+    }
+    let x = anchor
+        .left()
+        .min(screen.right() - w - tokens::S3)
+        .max(screen.left() + tokens::S3);
+    let mut y = anchor.bottom() + tokens::S2;
+    if y + PICKER_H > screen.bottom() - tokens::S3 {
+        y = (anchor.top() - PICKER_H - tokens::S2).max(screen.top() + tokens::S3);
+    }
+    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, PICKER_H))
+}
+
+/// Undo toast x for bottom-centre placement (Part A A3):
+/// centred on the screen, clamped inside it.
+pub fn toast_centre_x(screen: egui::Rect, toast_w: f32) -> f32 {
+    (screen.center().x - toast_w / 2.0).clamp(
+        screen.left() + tokens::S3,
+        (screen.right() - toast_w - tokens::S3).max(screen.left() + tokens::S3),
+    )
 }
 
 #[cfg(test)]
@@ -1695,6 +1807,78 @@ mod drawer_tests {
             let bs = ad_to_bs(cell).unwrap();
             assert_eq!(bs_to_ad(bs).unwrap(), cell);
         }
+    }
+
+    #[test]
+    fn picker_bs_grid_and_month_shift() {
+        // Poush 2083 (the QA "today" month): whole weeks,
+        // every cell converts to AD and back.
+        let grid = picker_grid_bs(2083, 9);
+        assert_eq!(grid.len() % 7, 0);
+        let real: Vec<_> = grid.iter().flatten().copied().collect();
+        assert!((29..=32).contains(&real.len()));
+        assert_eq!(real.first().unwrap().day, 1);
+        for cell in real {
+            let ad = bs_to_ad(cell).unwrap();
+            assert_eq!(ad_to_bs(ad).unwrap(), cell);
+        }
+        assert_eq!(shift_month(2083, 12, 1), (2084, 1));
+        assert_eq!(shift_month(2083, 1, -1), (2082, 12));
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+    }
+
+    #[test]
+    fn picker_opens_beside_field_not_over_drawer_title() {
+        let screen = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1365.0, 768.0),
+        );
+        // Due-date field inside the 420px drawer at the right.
+        let anchor = egui::Rect::from_min_size(
+            egui::pos2(969.0, 420.0),
+            egui::vec2(168.0, 32.0),
+        );
+        let rect = picker_rect(screen, anchor);
+        // Beside the field: entirely left of it, top aligned,
+        // so the drawer title (top of the drawer) is clear.
+        assert!(rect.right() <= anchor.left());
+        // Top-aligned with the field unless clamped up to fit.
+        assert!(rect.top() <= anchor.top());
+        assert!(rect.bottom() <= screen.bottom() - tokens::S2);
+        assert!(screen.contains_rect(rect));
+        // Field near the bottom: clamped up, still beside.
+        let low = egui::Rect::from_min_size(
+            egui::pos2(969.0, 700.0),
+            egui::vec2(168.0, 32.0),
+        );
+        let rect = picker_rect(screen, low);
+        assert!(rect.right() <= low.left());
+        assert!(screen.contains_rect(rect));
+        // Very narrow window: no room beside, drops below the
+        // field instead of covering the title.
+        let narrow = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(500.0, 768.0),
+        );
+        let anchor = egui::Rect::from_min_size(
+            egui::pos2(104.0, 300.0),
+            egui::vec2(168.0, 32.0),
+        );
+        let rect = picker_rect(narrow, anchor);
+        assert!(rect.top() >= anchor.bottom());
+        assert!(narrow.contains_rect(rect));
+    }
+
+    #[test]
+    fn undo_toast_centres_at_bottom() {
+        let screen = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1365.0, 768.0),
+        );
+        let x = toast_centre_x(screen, 320.0);
+        assert!((x + 160.0 - screen.center().x).abs() < 0.5);
+        // Wider than the screen clamps inside.
+        assert_eq!(toast_centre_x(screen, 2000.0), tokens::S3);
     }
 }
 
@@ -2052,7 +2236,8 @@ impl SutraApp {
         self.reload_tasks();
     }
 
-    /// The Undo toast after a delete: bottom-left, expires on
+    /// The Undo toast after a delete: bottom centre (Part A
+    /// A3 — not over the sidebar's vault area), expires on
     /// its own (the stack entry remains for the drawer Undo).
     fn undo_toast(&mut self, ctx: &egui::Context) {
         let Some((label, since)) = self.card_undo_toast.clone() else {
@@ -2070,11 +2255,29 @@ impl SutraApp {
         // Toast fades and rises like other popups (§3).
         let (fade, rise) =
             crate::motion::popup_t(ctx, egui::Id::new("todo_undo_toast"));
+        // Centre it: label + Undo button + dismiss + gaps and
+        // frame padding, measured so the toast's own centre
+        // sits on the screen centre.
+        let label_w = ctx.fonts(|f| {
+            f.layout_no_wrap(
+                label.clone(),
+                tokens::TYPE_UI.font_id(),
+                pal.text,
+            )
+            .size()
+            .x
+        });
+        let toast_w = label_w
+            + 64.0 // Undo button
+            + tokens::ICON_BTN
+            + 2.0 * tokens::S2
+            + 2.0 * tokens::S3;
         egui::Area::new(egui::Id::new("todo_undo_toast"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(
-                screen.left() + tokens::S4,
-                screen.bottom() - tokens::S8 - tokens::CONTROL_H + rise,
+                toast_centre_x(screen, toast_w),
+                screen.bottom() - tokens::S4 - tokens::CONTROL_H
+                    - 2.0 * tokens::S2 + rise,
             ))
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
@@ -2180,10 +2383,19 @@ impl SutraApp {
                     crate::app::DateField::Due => &self.card_due_buf,
                 };
                 let shown = parse_ad(buf_now).unwrap_or_else(crate::calendar::today_ad);
+                let shown_bs = ad_to_bs(shown).unwrap_or(
+                    sutra_core::calendar::BsDate {
+                        year: 2083,
+                        month: 1,
+                        day: 1,
+                    },
+                );
                 self.card_picker = Some(crate::app::DatePicker {
                     field,
                     year: shown.year,
                     month: shown.month,
+                    bs_year: shown_bs.year,
+                    bs_month: shown_bs.month,
                     anchor,
                 });
             }
@@ -2195,39 +2407,29 @@ impl SutraApp {
         }
     }
 
-    /// Picker popover rect: under its field, flipped above
-    /// when it would leave the window, clamped inside.
-    fn picker_rect(screen: egui::Rect, anchor: egui::Rect) -> egui::Rect {
-        let x = anchor
-            .left()
-            .min(screen.right() - tokens::PICKER_W - tokens::S3)
-            .max(screen.left() + tokens::S3);
-        let mut y = anchor.bottom() + tokens::S2;
-        if y + PICKER_H > screen.bottom() - tokens::S3 {
-            y = (anchor.top() - PICKER_H - tokens::S2).max(screen.top() + tokens::S3);
-        }
-        egui::Rect::from_min_size(
-            egui::pos2(x, y),
-            egui::vec2(tokens::PICKER_W, PICKER_H),
-        )
-    }
-
-    /// The BS+AD date picker (§2.5): AD month grid, BS day
-    /// under every AD day, Today / Tomorrow / Clear. Typing
-    /// the date in the field stays possible throughout.
+    /// The date picker (Part A A3): follows the Calendar
+    /// dates setting like the rest of the app. BS and Full
+    /// show the BS month with the BS day large and the AD day
+    /// small under it; AD shows the AD month with the AD day
+    /// large and the BS day small. Today / Tomorrow / Clear
+    /// below; typing the date in the field stays possible.
+    /// Opens beside the field (picker_rect), never over the
+    /// drawer title.
     fn date_picker_popup(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(picker) = self.card_picker else {
             return;
         };
         let screen = ctx.screen_rect();
-        let rect = Self::picker_rect(screen, picker.anchor);
+        let rect = picker_rect(screen, picker.anchor);
         let today = crate::calendar::today_ad();
         let selected = parse_ad(match picker.field {
             crate::app::DateField::Start => &self.card_start_buf,
             crate::app::DateField::Due => &self.card_due_buf,
         });
+        // 0 = BS, 1 = AD, 2 = Full (BS large + AD small).
+        let ad_primary = self.cal_display == 1;
         let mut pick: Option<Option<AdDate>> = None; // Some(None) = Clear
-        let mut shift_month: i32 = 0;
+        let mut shift: i32 = 0;
         egui::Area::new(egui::Id::new("todo_date_picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
@@ -2246,7 +2448,100 @@ impl SutraApp {
                     .show(ui, |ui| {
                         ui.set_width(tokens::PICKER_W - tokens::S3 * 2.0);
                         ui.set_height(PICKER_H - tokens::S3 * 2.0);
-                        // Header: AD month, BS months it spans.
+                        // Header: primary month large, the other
+                        // calendar's span small under it.
+                        let (title, subtitle) = if ad_primary {
+                            let first_bs = ad_to_bs(AdDate {
+                                year: picker.year,
+                                month: picker.month,
+                                day: 1,
+                            })
+                            .ok();
+                            let last_bs = ad_to_bs(AdDate {
+                                year: picker.year,
+                                month: picker.month,
+                                day: crate::calendar::days_in_ad_month(
+                                    picker.year,
+                                    picker.month,
+                                ),
+                            })
+                            .ok();
+                            let sub = match (first_bs, last_bs) {
+                                (Some(a), Some(b)) if a.month == b.month => {
+                                    format!(
+                                        "{} {} BS",
+                                        crate::calendar::BS_MONTHS
+                                            [(a.month - 1) as usize],
+                                        a.year
+                                    )
+                                }
+                                (Some(a), Some(b)) => format!(
+                                    "{}–{} {} BS",
+                                    crate::calendar::BS_MONTHS
+                                        [(a.month - 1) as usize],
+                                    crate::calendar::BS_MONTHS
+                                        [(b.month - 1) as usize],
+                                    b.year
+                                ),
+                                _ => String::new(),
+                            };
+                            (
+                                format!(
+                                    "{} {}",
+                                    AD_MONTHS_FULL[(picker.month - 1) as usize],
+                                    picker.year
+                                ),
+                                sub,
+                            )
+                        } else {
+                            let first_ad = sutra_core::calendar::bs_to_ad(
+                                sutra_core::calendar::BsDate {
+                                    year: picker.bs_year,
+                                    month: picker.bs_month,
+                                    day: 1,
+                                },
+                            )
+                            .ok();
+                            let last_day =
+                                sutra_core::calendar::days_in_bs_month(
+                                    picker.bs_year,
+                                    picker.bs_month,
+                                )
+                                .unwrap_or(30);
+                            let last_ad = sutra_core::calendar::bs_to_ad(
+                                sutra_core::calendar::BsDate {
+                                    year: picker.bs_year,
+                                    month: picker.bs_month,
+                                    day: last_day,
+                                },
+                            )
+                            .ok();
+                            let sub = match (first_ad, last_ad) {
+                                (Some(a), Some(b)) if a.month == b.month => {
+                                    format!(
+                                        "{} {} AD",
+                                        AD_MONTHS_FULL[(a.month - 1) as usize],
+                                        a.year
+                                    )
+                                }
+                                (Some(a), Some(b)) => format!(
+                                    "{}–{} {} AD",
+                                    AD_MONTHS_FULL[(a.month - 1) as usize],
+                                    AD_MONTHS_FULL[(b.month - 1) as usize],
+                                    b.year
+                                ),
+                                _ => String::new(),
+                            };
+                            (
+                                format!(
+                                    "{} {} BS",
+                                    crate::calendar::BS_MONTHS
+                                        [(picker.bs_month - 1) as usize],
+                                    picker.bs_year
+                                ),
+                                sub,
+                            )
+                        };
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = tokens::S1;
                             if components::icon_button(
@@ -2257,51 +2552,18 @@ impl SutraApp {
                             )
                             .clicked()
                             {
-                                shift_month = -1;
+                                shift = -1;
                             }
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{} {}",
-                                        AD_MONTHS_FULL[(picker.month - 1) as usize],
-                                        picker.year
-                                    ))
-                                    .size(tokens::TYPE_UI.size)
-                                    .strong()
-                                    .color(pal.text),
+                                    RichText::new(title)
+                                        .size(tokens::TYPE_UI.size)
+                                        .strong()
+                                        .color(pal.text),
                                 );
-                                let first_bs = ad_to_bs(AdDate {
-                                    year: picker.year,
-                                    month: picker.month,
-                                    day: 1,
-                                })
-                                .ok();
-                                let last_bs = ad_to_bs(AdDate {
-                                    year: picker.year,
-                                    month: picker.month,
-                                    day: crate::calendar::days_in_ad_month(
-                                        picker.year,
-                                        picker.month,
-                                    ),
-                                })
-                                .ok();
-                                let bs_label = match (first_bs, last_bs) {
-                                    (Some(a), Some(b)) if a.month == b.month => format!(
-                                        "{} {} BS",
-                                        crate::calendar::BS_MONTHS[(a.month - 1) as usize],
-                                        a.year
-                                    ),
-                                    (Some(a), Some(b)) => format!(
-                                        "{}–{} {} BS",
-                                        crate::calendar::BS_MONTHS[(a.month - 1) as usize],
-                                        crate::calendar::BS_MONTHS[(b.month - 1) as usize],
-                                        b.year
-                                    ),
-                                    _ => String::new(),
-                                };
                                 ui.label(
-                                    RichText::new(bs_label)
+                                    RichText::new(subtitle)
                                         .size(tokens::TYPE_CAPTION.size)
                                         .color(pal.secondary),
                                 );
@@ -2317,15 +2579,40 @@ impl SutraApp {
                                     )
                                     .clicked()
                                     {
-                                        shift_month = 1;
+                                        shift = 1;
                                     }
                                 },
                             );
                         });
                         ui.add_space(tokens::S2);
-                        // Weekday header + grid. AD day large,
-                        // BS day small beneath it.
-                        let grid = picker_grid(picker.year, picker.month);
+                        // Weekday header + grid. Cells resolve to
+                        // (AD date, primary day, secondary day)
+                        // in every mode; picking always writes
+                        // the AD ISO date the field holds.
+                        let cells: Vec<Option<(AdDate, u32, Option<u32>)>> =
+                            if ad_primary {
+                                picker_grid(picker.year, picker.month)
+                                    .into_iter()
+                                    .map(|c| {
+                                        c.map(|ad| {
+                                            (ad, ad.day, picker_bs_day(ad))
+                                        })
+                                    })
+                                    .collect()
+                            } else {
+                                picker_grid_bs(picker.bs_year, picker.bs_month)
+                                    .into_iter()
+                                    .map(|c| {
+                                        c.and_then(|bs| {
+                                            sutra_core::calendar::bs_to_ad(bs)
+                                                .ok()
+                                                .map(|ad| {
+                                                    (ad, bs.day, Some(ad.day))
+                                                })
+                                        })
+                                    })
+                                    .collect()
+                            };
                         egui::Grid::new("picker_grid")
                             .spacing(egui::vec2(0.0, 0.0))
                             .show(ui, |ui| {
@@ -2348,7 +2635,7 @@ impl SutraApp {
                                     );
                                 }
                                 ui.end_row();
-                                for (i, cell) in grid.iter().enumerate() {
+                                for (i, cell) in cells.iter().enumerate() {
                                     let (cell_rect, resp) = ui.allocate_exact_size(
                                         egui::vec2(
                                             tokens::PICKER_CELL_W,
@@ -2360,7 +2647,7 @@ impl SutraApp {
                                             egui::Sense::hover()
                                         },
                                     );
-                                    if let Some(ad) = cell {
+                                    if let Some((ad, primary, secondary)) = cell {
                                         let is_selected = selected == Some(*ad);
                                         let is_today = *ad == today;
                                         if is_selected {
@@ -2383,24 +2670,26 @@ impl SutraApp {
                                                 egui::Stroke::new(1.0, pal.accent),
                                             );
                                         }
+                                        // Primary day large, other
+                                        // calendar's day small under.
                                         ui.painter().text(
                                             egui::pos2(
                                                 cell_rect.center().x,
                                                 cell_rect.top() + tokens::S2,
                                             ),
                                             egui::Align2::CENTER_TOP,
-                                            ad.day.to_string(),
+                                            primary.to_string(),
                                             tokens::TYPE_UI.font_id(),
                                             pal.text,
                                         );
-                                        if let Some(bs_day) = picker_bs_day(*ad) {
+                                        if let Some(day) = secondary {
                                             ui.painter().text(
                                                 egui::pos2(
                                                     cell_rect.center().x,
                                                     cell_rect.bottom() - tokens::S1,
                                                 ),
                                                 egui::Align2::CENTER_BOTTOM,
-                                                bs_day.to_string(),
+                                                day.to_string(),
                                                 egui::FontId::proportional(11.0),
                                                 pal.secondary,
                                             );
@@ -2444,17 +2733,35 @@ impl SutraApp {
                         });
                     });
             });
-        if shift_month != 0 {
+        if shift != 0 {
             if let Some(p) = &mut self.card_picker {
-                let mut m = p.month as i32 + shift_month;
-                if m < 1 {
-                    m = 12;
-                    p.year -= 1;
-                } else if m > 12 {
-                    m = 1;
-                    p.year += 1;
+                if ad_primary {
+                    let (y, m) = shift_month(p.year, p.month, shift);
+                    p.year = y;
+                    p.month = m;
+                    if let Ok(bs) = ad_to_bs(AdDate {
+                        year: y,
+                        month: m,
+                        day: 1,
+                    }) {
+                        p.bs_year = bs.year;
+                        p.bs_month = bs.month;
+                    }
+                } else {
+                    let (y, m) = shift_month(p.bs_year, p.bs_month, shift);
+                    p.bs_year = y;
+                    p.bs_month = m;
+                    if let Ok(ad) = sutra_core::calendar::bs_to_ad(
+                        sutra_core::calendar::BsDate {
+                            year: y,
+                            month: m,
+                            day: 1,
+                        },
+                    ) {
+                        p.year = ad.year;
+                        p.month = ad.month;
+                    }
                 }
-                p.month = m as u32;
             }
         }
         if let Some(choice) = pick {
@@ -2572,7 +2879,7 @@ impl SutraApp {
         // picker or a dropdown popup are inside, not outside.
         let picker_rect = self
             .card_picker
-            .map(|p| Self::picker_rect(screen, p.anchor));
+            .map(|p| picker_rect(screen, p.anchor));
         let pressed_outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer.interact_pos().is_some_and(|p| {
@@ -2591,6 +2898,27 @@ impl SutraApp {
             }
         }
 
+        // Part A (A3): light dim behind the drawer, so rows
+        // it covers (date badges cut in half at its edge) read
+        // as behind an overlay, not as broken layout. Painted
+        // only left of the drawer's resting edge; the drawer
+        // itself stays undimmed. Non-interactive: outside
+        // click still closes, as before.
+        let resting_left = screen.right() - width;
+        if resting_left > screen.left() {
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::new("todo_drawer_scrim"),
+            ))
+            .rect_filled(
+                egui::Rect::from_min_max(
+                    screen.min,
+                    egui::pos2(resting_left, screen.bottom()),
+                ),
+                0.0,
+                egui::Color32::from_black_alpha(64),
+            );
+        }
         let mut do_close = false;
         let mut do_delete = false;
         let mut do_undo = false;

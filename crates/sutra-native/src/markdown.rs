@@ -996,8 +996,15 @@ fn render_block(
                     Marker::Task(done) => {
                         let ordinal = ctx.task_ordinal;
                         ctx.task_ordinal += 1;
+                        // Part A (A3): 8px gap between box and
+                        // text. The 16px box sits at +4..+20 in
+                        // its slot, so the slot is 28 wide and
+                        // the text starts 8px after the box.
                         let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(tokens::S6, tokens::TYPE_BODY.line_height),
+                            egui::vec2(
+                                tokens::S6 + tokens::S1,
+                                tokens::TYPE_BODY.line_height,
+                            ),
                             egui::Sense::click(),
                         );
                         if resp.hovered() {

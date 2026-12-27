@@ -826,6 +826,40 @@ pub fn task_row_due(
     meta: Option<&str>,
     due_state: Option<DueState>,
 ) -> RowAction {
+    task_row_impl(ui, pal, id, title, done, meta, due_state, false)
+}
+
+/// Right-panel to-do row (Part A A2): the title gets the full
+/// row width and may wrap to two lines, with the full title
+/// in a tooltip. The date never sits beside the title (that
+/// starved it to "Prep..."): callers under a "For <date>"
+/// heading pass no date at all, and elsewhere the date badge
+/// goes on its own line under the title. Row height grows
+/// only when the title wraps or a date line shows.
+#[allow(clippy::too_many_arguments)]
+pub fn task_row_panel(
+    ui: &mut Ui,
+    pal: &Palette,
+    id: &str,
+    title: &str,
+    done: bool,
+    date: Option<&str>,
+    due_state: Option<DueState>,
+) -> RowAction {
+    task_row_impl(ui, pal, id, title, done, date, due_state, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn task_row_impl(
+    ui: &mut Ui,
+    pal: &Palette,
+    id: &str,
+    title: &str,
+    done: bool,
+    meta: Option<&str>,
+    due_state: Option<DueState>,
+    panel: bool,
+) -> RowAction {
     // Row animation state (§3): height fraction, opacity,
     // glow and slide for add/tick/delete; rest otherwise.
     let anim = motion::row_anim(ui.ctx(), id);
@@ -846,8 +880,72 @@ pub fn task_row_due(
         None => (1.0, 1.0, 0.0, 0.0, None),
     };
     let deleting = matches!(anim, Some((motion::RowAnimKind::Delete, _)));
+    // Meta width first (measure only): in the inline row the
+    // title truncates before it; in the panel row the badge
+    // moves under the title, so it reserves no title width.
+    let mut meta_w = 0.0;
+    if let Some(m) = meta {
+        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+        let text_w = ui
+            .fonts(|f| f.layout_no_wrap(m.to_string(), font, pal.text))
+            .size()
+            .x;
+        meta_w = if due_state.is_some() {
+            text_w + 2.0 * tokens::BADGE_PAD_X
+        } else {
+            text_w
+        };
+    }
+    // Title galley before allocating: the panel row's height
+    // depends on how many lines the title wraps to (max two),
+    // and the checkbox centres on the first line's optical
+    // centre (B11), so the galley comes before the box.
+    let draw_t = tick.map(|ph| ph.draw).unwrap_or(if done { 1.0 } else { 0.0 });
+    let title_color = motion::lerp(pal.text, pal.secondary, draw_t);
+    let row_w = ui.available_width();
+    let title_offset = tokens::S2 + 16.0 + tokens::S2;
+    let reserve = if panel {
+        tokens::S2
+    } else if meta.is_some() {
+        meta_w + 2.0 * tokens::S2
+    } else {
+        tokens::S2
+    };
+    let wrap_w = (row_w - title_offset - reserve).max(40.0);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        title,
+        0.0,
+        egui::TextFormat {
+            font_id: tokens::TYPE_UI.font_id(),
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: title_color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = wrap_w;
+    job.wrap.max_rows = if panel { 2 } else { 1 };
+    if panel {
+        job.wrap.overflow_character = Some('…');
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let title_lines = galley.rows.len().max(1);
+    let title_h = title_lines as f32 * tokens::TYPE_UI.line_height;
+    // Panel rows grow for a second title line and/or the date
+    // line under it; inline rows stay ROW_H.
+    let full_h = if panel && (title_lines > 1 || meta.is_some()) {
+        2.0 * tokens::S1
+            + title_h
+            + if meta.is_some() {
+                tokens::S1 + tokens::BADGE_H
+            } else {
+                0.0
+            }
+    } else {
+        tokens::ROW_H
+    };
     let (alloc_rect, row_resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), tokens::ROW_H * height_frac),
+        egui::vec2(row_w, full_h * height_frac),
         Sense::click(),
     );
     // Content paints at full row height, clipped to the
@@ -860,7 +958,7 @@ pub fn task_row_due(
     ui.set_clip_rect(prev_clip.intersect(alloc_rect.expand(2.0)));
     let rect = Rect::from_min_size(
         alloc_rect.min + egui::vec2(slide_x, 0.0),
-        egui::vec2(alloc_rect.width(), tokens::ROW_H),
+        egui::vec2(alloc_rect.width(), full_h),
     );
     if glow > 0.0 {
         ui.painter().rect_filled(
@@ -877,52 +975,12 @@ pub fn task_row_due(
         false,
         ui.rect_contains_pointer(rect),
     );
-    // Meta width first (measure only): the title truncates
-    // before it, and the checkbox centres on the title's
-    // optical centre (B11), so the title galley comes before
-    // the box is painted.
-    let mut meta_w = 0.0;
-    if let Some(m) = meta {
-        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
-        let text_w = ui
-            .fonts(|f| f.layout_no_wrap(m.to_string(), font, pal.text))
-            .size()
-            .x;
-        meta_w = if due_state.is_some() {
-            text_w + 2.0 * tokens::BADGE_PAD_X
-        } else {
-            text_w
-        };
-    }
-    // Title: one line, truncated before the meta, vertically
-    // centred on the row (line_height from the UI role). Colour
-    // quiets as the tick draws; the strike-through sweeps in
-    // the second half of the check progress.
-    let draw_t = tick.map(|ph| ph.draw).unwrap_or(if done { 1.0 } else { 0.0 });
-    let title_color = motion::lerp(pal.text, pal.secondary, draw_t);
-    let title_x = rect.left() + tokens::S2 + 16.0 + tokens::S2;
-    let reserve = if meta.is_some() {
-        meta_w + 2.0 * tokens::S2
+    let title_x = rect.left() + title_offset;
+    let title_y = if panel && full_h > tokens::ROW_H {
+        rect.top() + tokens::S1
     } else {
-        tokens::S2
+        rect.center().y - galley.size().y / 2.0
     };
-    let wrap_w = (rect.right() - title_x - reserve).max(40.0);
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        title,
-        0.0,
-        egui::TextFormat {
-            font_id: tokens::TYPE_UI.font_id(),
-            line_height: Some(tokens::TYPE_UI.line_height),
-            color: title_color,
-            ..Default::default()
-        },
-    );
-    job.wrap.max_width = wrap_w;
-    job.wrap.max_rows = 1;
-    let galley = ui.fonts(|f| f.layout_job(job));
-    let title_y = rect.center().y - galley.size().y / 2.0;
-    let title_w = galley.size().x;
     // B11: centre the box (and strike) on the first line's
     // optical centre — baseline minus a third of the font
     // size — not the row/line-box centre, which sat ~2px
@@ -932,7 +990,7 @@ pub fn task_row_due(
         .unwrap_or(rect.center().y);
     let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, optical_y);
     let hit = Rect::from_center_size(
-        egui::pos2(cb_center.x, rect.center().y),
+        egui::pos2(cb_center.x, rect.top() + tokens::ROW_H / 2.0),
         egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
     );
     // No second overlapping interact for the checkbox: two
@@ -952,23 +1010,39 @@ pub fn task_row_due(
     if cb_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    // Meta / due badge, right inset by s2, centred on the same
-    // optical line as the title.
+    // Meta / due badge. Inline: right inset by s2, centred on
+    // the title's optical line. Panel (A2): its own line
+    // under the title, aligned with the title's left edge.
     if let Some(m) = meta {
         let font = FontId::proportional(tokens::TYPE_CAPTION.size);
         if let Some(state) = due_state {
             let badge = tokens::due_badge(state, pal.dark);
-            let badge_rect = Rect::from_min_size(
-                egui::pos2(
-                    rect.right() - tokens::S2 - meta_w,
-                    optical_y - tokens::BADGE_H / 2.0,
-                ),
-                egui::vec2(meta_w, tokens::BADGE_H),
-            );
+            let badge_rect = if panel {
+                Rect::from_min_size(
+                    egui::pos2(title_x, title_y + title_h + tokens::S1),
+                    egui::vec2(meta_w, tokens::BADGE_H),
+                )
+            } else {
+                Rect::from_min_size(
+                    egui::pos2(
+                        rect.right() - tokens::S2 - meta_w,
+                        optical_y - tokens::BADGE_H / 2.0,
+                    ),
+                    egui::vec2(meta_w, tokens::BADGE_H),
+                )
+            };
             ui.painter()
                 .rect_filled(badge_rect, tokens::BADGE_H / 2.0, badge.bg);
             ui.painter()
                 .text(badge_rect.center(), Align2::CENTER_CENTER, m, font, badge.fg);
+        } else if panel {
+            ui.painter().text(
+                egui::pos2(title_x, title_y + title_h + tokens::S1),
+                Align2::LEFT_TOP,
+                m,
+                font,
+                pal.secondary,
+            );
         } else {
             ui.painter().text(
                 egui::pos2(rect.right() - tokens::S2, optical_y),
@@ -979,6 +1053,11 @@ pub fn task_row_due(
             );
         }
     }
+    let first_line_w = galley
+        .rows
+        .first()
+        .map(|r| r.rect.width())
+        .unwrap_or_else(|| galley.size().x);
     ui.painter()
         .galley(egui::pos2(title_x, title_y), galley, title_color);
     let strike_t = tick
@@ -986,22 +1065,23 @@ pub fn task_row_due(
         .unwrap_or(if done { 1.0 } else { 0.0 });
     if strike_t > 0.0 {
         ui.painter().hline(
-            title_x..=(title_x + title_w * strike_t),
+            title_x..=(title_x + first_line_w * strike_t),
             optical_y,
             Stroke::new(1.0_f32, pal.secondary),
         );
     }
-    // A truncated title carries its full text as a tooltip
-    // (Final Phase 3: long titles truncate, never clip silently).
+    // Panel rows always carry the full title as a tooltip
+    // (A2); inline rows only when truncated (Final Phase 3:
+    // long titles truncate, never clip silently).
     let natural_w = ui.fonts(|f| {
         f.layout_no_wrap(title.to_string(), tokens::TYPE_UI.font_id(), title_color)
             .size()
             .x
     });
-    if natural_w > wrap_w {
+    if panel || natural_w > wrap_w {
         let title_rect = Rect::from_min_max(
             egui::pos2(title_x, rect.top()),
-            egui::pos2(rect.right() - reserve, rect.bottom()),
+            egui::pos2(rect.right() - tokens::S2, rect.bottom()),
         );
         ui.interact(title_rect, ui.next_auto_id(), Sense::hover())
             .on_hover_text(title);
@@ -1036,6 +1116,28 @@ pub fn task_row_due(
         }
     });
     action
+}
+
+/// The "..." overflow menu button (Part A A2): a 32×32 icon
+/// button that opens a click menu under it, for icon rows too
+/// narrow to show every action on one line. Menu items are
+/// the caller's `ui.button(...)` rows, like context menus.
+pub fn more_menu_button<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    tooltip: &str,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let button = egui::Button::new(
+        egui::RichText::new("…")
+            .size(tokens::TYPE_H3.size)
+            .color(pal.secondary),
+    )
+    .min_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN))
+    .frame(false);
+    let inner = egui::menu::menu_custom_button(ui, button, body);
+    inner.response.on_hover_text(tooltip);
+    inner.inner
 }
 
 /// One line of text that truncates with an ellipsis instead of

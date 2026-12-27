@@ -1938,11 +1938,15 @@ impl SutraApp {
 
         // Popover geometry in whole row units. The preview block
         // under the selected row is exactly 2 units (64px:
-        // three single-line previews at 20px + 4), reserved
-        // whenever any heading has a preview, so the popover
-        // height never jumps as the selection moves.
+        // three single-line previews at 20px + 4) — but only
+        // when the selected heading has text of its own. Part A
+        // (A3): a heading with no preview (e.g. the title above
+        // the first section) gets no empty block under it.
         let screen = ui.ctx().screen_rect();
-        let preview_units = if entries.iter().any(|e| !e.preview.is_empty()) {
+        let preview_units = if entries
+            .get(outline.selected)
+            .is_some_and(|e| !e.preview.is_empty())
+        {
             2
         } else {
             0

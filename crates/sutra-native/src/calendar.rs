@@ -461,6 +461,12 @@ pub fn compact_current_week(
     }
 }
 
+/// `cell_h` is the caller's height budget for day cells
+/// (Part A A1: expanded month shrinks cells before it may
+/// starve the To Do list); `max_grid_h` caps the grid area
+/// itself, scrolling inside as a backstop so the list below
+/// never drops under its row floor.
+#[allow(clippy::too_many_arguments)]
 pub fn compact(
     ui: &mut egui::Ui,
     state: &mut CalState,
@@ -468,6 +474,8 @@ pub fn compact(
     marked: &HashSet<(i32, u32, u32)>,
     display: u8,
     one_week: bool,
+    cell_h: f32,
+    max_grid_h: Option<f32>,
 ) -> Option<BsDate> {
     let pal = crate::theme::palette_of(ui.ctx());
     let mut clicked = None;
@@ -575,13 +583,15 @@ pub fn compact(
     // only shrink below the 28px hit minimum in a very narrow
     // detached panel, where equal columns still beat a gap.
     let cell_w = (ui.available_width() - 6.0 * tokens::S1) / 7.0;
-    let cell_h = compact_cell_h(display);
+    let cell_h = cell_h.min(compact_cell_h(display));
     let cell = egui::vec2(cell_w, cell_h);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
         for wd in ["S", "M", "T", "W", "T", "F", "S"] {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(cell_w, tokens::S6), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(cell_w, tokens::TYPE_CAPTION.line_height),
+                egui::Sense::hover(),
+            );
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -601,7 +611,8 @@ pub fn compact(
     } else {
         0..weeks
     };
-    for week in week_range {
+    let grid_ui = |ui: &mut egui::Ui, clicked: &mut Option<BsDate>| {
+    for week in week_range.clone() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
             for col in 0..7 {
@@ -687,11 +698,25 @@ pub fn compact(
                         );
                     }
                     if resp.clicked() {
-                        clicked = Some(b);
+                        *clicked = Some(b);
                     }
                 }
             }
         });
+    }
+    };
+    match max_grid_h {
+        Some(max_h) => {
+            egui::ScrollArea::vertical()
+                .id_salt("compact_cal_grid")
+                .max_height(max_h.max(0.0))
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(
+                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                )
+                .show(ui, |ui| grid_ui(ui, &mut clicked));
+        }
+        None => grid_ui(ui, &mut clicked),
     }
     clicked
 }

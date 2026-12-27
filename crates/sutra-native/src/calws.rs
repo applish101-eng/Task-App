@@ -431,6 +431,41 @@ fn hour_label(h: i64) -> String {
     s.replace(":00 ", " ")
 }
 
+/// Part A (A3): the now-time pill in the gutter hides the
+/// hour label it overlaps (it used to cover "11 AM"). The
+/// pill is S5 tall centred on the now line; an hour label
+/// sits S1 under its hour line, one caption line tall.
+/// Coordinates are grid-relative (hour 0 at y = 0).
+pub fn hour_label_hidden_by_now(now_min: f32, hour: i64) -> bool {
+    let pill_top = now_min / 60.0 * HOUR_H - tokens::S5 / 2.0;
+    let pill_bottom = pill_top + tokens::S5;
+    let label_top = hour as f32 * HOUR_H + tokens::S1;
+    let label_bottom = label_top + tokens::TYPE_CAPTION.line_height;
+    pill_top < label_bottom && label_top < pill_bottom
+}
+
+#[cfg(test)]
+mod now_label_tests {
+    use super::hour_label_hidden_by_now;
+
+    #[test]
+    fn pill_hides_only_the_overlapped_hour_label() {
+        // 11:05 — pill covers the 11 AM label, not 10 or 12.
+        assert!(hour_label_hidden_by_now(11.0 * 60.0 + 5.0, 11));
+        assert!(!hour_label_hidden_by_now(11.0 * 60.0 + 5.0, 10));
+        assert!(!hour_label_hidden_by_now(11.0 * 60.0 + 5.0, 12));
+        // On the hour exactly.
+        assert!(hour_label_hidden_by_now(9.0 * 60.0, 9));
+        // Half past: pill still covers the 9 AM label's lower
+        // half, so it hides; by 9:45 it sits between labels.
+        assert!(hour_label_hidden_by_now(9.0 * 60.0 + 30.0, 9));
+        assert!(!hour_label_hidden_by_now(9.0 * 60.0 + 45.0, 9));
+        assert!(!hour_label_hidden_by_now(9.0 * 60.0 + 45.0, 10));
+        // Just before the hour, pill reaches the next label.
+        assert!(hour_label_hidden_by_now(10.0 * 60.0 - 5.0, 10));
+    }
+}
+
 /// Blend colour `a` toward colour `b` by t (0 = a, 1 = b). Used to
 /// soften the Saturday column and to dim past events (Skylight's
 /// "dim past events" calm cue).
@@ -949,6 +984,16 @@ impl SutraApp {
                     p.vline(x, rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
                 }
                 p.vline(rect.right(), rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
+                // Now minutes (Asia/Kathmandu, the app's fixed
+                // calendar timezone), needed before the hour
+                // labels so the now pill can hide the label it
+                // overlaps (A3).
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
+                let show_now = days.contains(&today);
                 // Hour lines + gutter labels.
                 for h in 0..=24i64 {
                     let y = rect.top() + h as f32 * HOUR_H;
@@ -957,7 +1002,9 @@ impl SutraApp {
                         y,
                         egui::Stroke::new(1.0, pal.border),
                     );
-                    if h < 24 {
+                    if h < 24
+                        && !(show_now && hour_label_hidden_by_now(now_min, h))
+                    {
                         p.text(
                             egui::pos2(rect.left() + GUTTER_W - tokens::S2, y + tokens::S1),
                             egui::Align2::RIGHT_TOP,
@@ -975,14 +1022,8 @@ impl SutraApp {
                         actions.push(CalAction::CreateAt(days[di], (mins / 30) * 30));
                     }
                 }
-                // Now line (Asia/Kathmandu minutes, matching the app's
-                // fixed calendar timezone).
-                let now_secs = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
-                if days.contains(&today) {
+                // Now line + gutter pill.
+                if show_now {
                     let y = rect.top() + now_min / 60.0 * HOUR_H;
                     // Faint line across the whole grid, strong in
                     // today's column, with a time pill in the gutter.

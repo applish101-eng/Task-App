@@ -35,6 +35,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
+    MoreHorizontal,
     X,
     Sync,
     Code,
@@ -72,6 +74,8 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::ChevronLeft, r#"<path d="m15 18-6-6 6-6" />"#), // chevron-left
     (Icon::ChevronRight, r#"<path d="m9 18 6-6-6-6" />"#), // chevron-right
     (Icon::ChevronDown, r#"<path d="m6 9 6 6 6-6" />"#), // chevron-down
+    (Icon::ChevronUp, r#"<path d="m18 15-6-6-6 6" />"#), // chevron-up
+    (Icon::MoreHorizontal, r#"<circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" />"#), // ellipsis
     (Icon::X, r#"<path d="M18 6 6 18" /> <path d="m6 6 12 12" />"#), // x
     (Icon::Sync, r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" />"#), // refresh-cw
     (Icon::Code, r#"<path d="m18 16 4-4-4-4" /> <path d="m6 8-4 4 4 4" /> <path d="m14.5 4-5 16" />"#), // code-xml

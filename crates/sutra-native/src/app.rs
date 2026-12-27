@@ -414,14 +414,21 @@ pub enum DateField {
     Due,
 }
 
-/// Date-picker popover state: the field it edits and the AD
-/// month on show (each cell also shows its BS day).
+/// Date-picker popover state (Part A A3): the field it edits
+/// and the month on show in both calendars, so the grid can
+/// follow the Calendar dates setting (BS / AD / Full) without
+/// losing its place when the setting flips. The popover opens
+/// beside the field, never over the drawer title.
 #[derive(Clone, Copy, Debug)]
 pub struct DatePicker {
     pub field: DateField,
+    /// AD month on show (primary in AD display mode).
     pub year: i32,
     pub month: u32,
-    /// Screen rect of the field row the popover anchors under.
+    /// BS month on show (primary in BS and Full modes).
+    pub bs_year: i32,
+    pub bs_month: u32,
+    /// Screen rect of the field the popover opens beside.
     pub anchor: Rect,
 }
 
@@ -564,6 +571,13 @@ pub struct SutraApp {
     /// Panels folded to their header via the chevron (Round 3
     /// §2.1), persisted in ui.layout under panels.folded.
     pub panel_folded: std::collections::HashSet<SidePanelKind>,
+    /// Part A (A1): remembered calendar size choice in the
+    /// right column. None = automatic (one week under
+    /// RIGHT_CAL_WEEK_BELOW_H window height, full month
+    /// above); Some(true) = always the full month;
+    /// Some(false) = always one week. Persisted in ui.layout
+    /// under panels.cal_month ("auto" | "month" | "week").
+    pub cal_month_choice: Option<bool>,
     /// Tab drag-to-reorder in flight: (tab index, x offset).
     /// Home (index 0) is pinned and never starts a drag.
     pub tab_drag: Option<(usize, f32)>,
@@ -616,6 +630,10 @@ pub struct SutraApp {
     pub ev_err: Option<String>,
     pub ev_delete_armed: bool,
     pub adding_column: bool,
+    /// Part A (A3): scroll the Kanban columns to the add-column
+    /// input once, when it was opened from a column title menu
+    /// instead of by scrolling to the far end.
+    pub adding_column_scroll: bool,
     pub adding_column_focus: bool,
     pub board_search: String,
     pub board_priority_filter: Option<String>,
@@ -898,6 +916,7 @@ impl SutraApp {
             ],
             panel_detached: Vec::new(),
             panel_folded: std::collections::HashSet::new(),
+            cal_month_choice: None,
             tab_drag: None,
             full_cal: CalState::current(),
             task_filter: 0,
@@ -921,6 +940,7 @@ impl SutraApp {
             renaming_column: None,
             board_mode: 0,
             adding_column: false,
+            adding_column_scroll: false,
             adding_column_focus: false,
             board_search: String::new(),
             board_priority_filter: None,
@@ -1020,6 +1040,14 @@ impl SutraApp {
                     app.panel_folded.insert(kind);
                 }
             }
+        }
+        // QA hook: SUTRA_CAL_MONTH=week|month|auto forces the
+        // right-column calendar size choice (A1 screenshots).
+        match std::env::var("SUTRA_CAL_MONTH").as_deref() {
+            Ok("month") => app.cal_month_choice = Some(true),
+            Ok("week") => app.cal_month_choice = Some(false),
+            Ok("auto") => app.cal_month_choice = None,
+            _ => {}
         }
         app
     }
@@ -1739,6 +1767,16 @@ impl SutraApp {
                     }
                     self.panel_detached = detached;
                 }
+                // Part A (A1): remembered calendar size choice;
+                // the QA hook wins over the saved value.
+                if std::env::var("SUTRA_CAL_MONTH").is_err() {
+                    self.cal_month_choice =
+                        match v["panels"]["cal_month"].as_str() {
+                            Some("month") => Some(true),
+                            Some("week") => Some(false),
+                            _ => None,
+                        };
+                }
                 if let Some(arr) = v["panels"]["folded"].as_array() {
                     self.panel_folded = arr
                         .iter()
@@ -1851,6 +1889,11 @@ impl SutraApp {
                 "folded": SidePanelKind::ALL.iter()
                     .filter(|k| self.panel_folded.contains(k))
                     .map(|k| k.id()).collect::<Vec<_>>(),
+                "cal_month": match self.cal_month_choice {
+                    Some(true) => "month",
+                    Some(false) => "week",
+                    None => "auto",
+                },
             },
         })
         .to_string();

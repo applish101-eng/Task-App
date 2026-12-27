@@ -122,6 +122,22 @@ pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
 /// one week (panel header + date line + one to-do row).
 pub const RIGHT_ZONE_GAP: f32 = S5;
 pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
+/// Part A (A1): under this window height the right-column
+/// calendar defaults to one week so the To Do list is not
+/// starved; the chevron expands the month and the choice is
+/// remembered in ui.layout (`panels.cal_month`).
+pub const RIGHT_CAL_WEEK_BELOW_H: f32 = 900.0;
+/// Part A (A1): fully visible to-do rows the middle zone must
+/// show at 768px height with the calendar in one-week mode,
+/// and the floor it must never drop below with the month
+/// expanded. Rows are counted at the two-line panel height.
+pub const RIGHT_TODO_ROWS_MIN: usize = 5;
+pub const RIGHT_TODO_ROWS_EXPANDED_MIN: usize = 3;
+/// Right-panel to-do row heights (A2): one title line is the
+/// shared ROW_H; a second title line adds one UI line plus
+/// the S1 top/bottom padding; a date badge on its own line
+/// under the title adds BADGE_H + S1.
+pub const PANEL_TODO_ROW_2LINE_H: f32 = 2.0 * S1 + 2.0 * TYPE_UI.line_height;
 /// Under this panel width the timer wraps Start/Reset below
 /// the time instead of sharing its row (Round 3 §2.1).
 pub const TIMER_WRAP_PANEL_W: f32 = 260.0;

@@ -40,6 +40,29 @@ struct PanelData {
     timer_frac: f32,
 }
 
+/// How the Calendar panel lays out this frame (Part A A1):
+/// one week or full month, the day-cell height the height
+/// budget allows, an optional grid cap (scroll backstop),
+/// and whether the selected-date lines under the grid show.
+#[derive(Clone, Copy)]
+struct CalLayout {
+    one_week: bool,
+    cell_h: f32,
+    max_grid_h: Option<f32>,
+    date_lines: bool,
+}
+
+impl CalLayout {
+    fn natural(one_week: bool, display: u8) -> Self {
+        Self {
+            one_week,
+            cell_h: calendar::compact_cell_h(display),
+            max_grid_h: None,
+            date_lines: !one_week,
+        }
+    }
+}
+
 #[derive(Default)]
 struct PanelIntents {
     toggles: Vec<(String, bool)>,
@@ -61,22 +84,35 @@ struct PanelIntents {
     /// target None = dropped below the stack (move to end).
     reorder: Option<(SidePanelKind, Option<SidePanelKind>)>,
     move_detached: Option<(SidePanelKind, egui::Vec2)>,
+    /// Part A (A1): calendar chevron — Some(true) expands to
+    /// the full month, Some(false) folds to one week; the
+    /// choice is remembered in ui.layout.
+    cal_month_choice: Option<bool>,
     detached_pos: Vec<(SidePanelKind, [f32; 2])>,
 }
 
-/// One to-do row in a right panel: tick, click to edit,
-/// right-click delete (confirmed centrally), and the same due
-/// badge as every other view so overdue looks overdue here too.
+/// One to-do row in a right panel (Part A A2): tick, click
+/// to edit, right-click delete (confirmed centrally). The
+/// title wraps to two lines with a full-title tooltip. Under
+/// a "For <date>" heading the date badge is hidden (the
+/// heading already says it); elsewhere (`show_date`) the
+/// badge goes on its own line under the title, so overdue
+/// still looks overdue here without starving the title.
 fn panel_todo_row(
     ui: &mut egui::Ui,
     pal: &Palette,
     today_iso: &str,
     row: &(String, String, bool, Option<String>),
+    show_date: bool,
     it: &mut PanelIntents,
 ) {
     let (id, title, done, due) = row;
-    let meta = due.as_deref().and_then(crate::board::due_label);
-    let action = components::task_row_due(
+    let meta = if show_date {
+        due.as_deref().and_then(crate::board::due_label)
+    } else {
+        None
+    };
+    let action = components::task_row_panel(
         ui,
         pal,
         id,
@@ -111,17 +147,21 @@ pub fn timer_panel_reserve(
     if folded {
         return 2.0 * tokens::S1 + tokens::CONTROL_H;
     }
+    // Exact stack (Part A A1: the old reserve over-held ~30px
+    // and starved the To Do list): card frame, header, item
+    // spacing, body gap, segmented, spacing + gap, time row,
+    // spacing + gap, progress bar.
     let mut h = 2.0 * tokens::S1 // card frame top+bottom
         + tokens::CONTROL_H // header
-        + tokens::S2 // header to body
+        + tokens::S1 // item spacing header -> body
+        + tokens::S1 // body gap (panel_card)
         + tokens::CONTROL_H // segmented control
-        + tokens::S2
+        + tokens::S1 + tokens::S1
         + tokens::CONTROL_H // time + Start + Reset row
-        + tokens::S2
-        + 6.0 // progress bar
-        + 9.0 * tokens::S1; // egui item_spacing between the rows + bottom breathing room
+        + tokens::S1 + tokens::S1
+        + 6.0; // progress bar
     if wrap {
-        h += tokens::CONTROL_H + tokens::S2;
+        h += tokens::CONTROL_H + tokens::S1;
     }
     if has_note {
         h += tokens::S1 + tokens::TYPE_CAPTION.line_height;
@@ -139,53 +179,122 @@ pub fn timer_wraps(panel_width: f32) -> bool {
     panel_width < tokens::TIMER_WRAP_PANEL_W
 }
 
-/// Estimated height of the Calendar panel (header + compact
-/// grid + date lines), for the short-window decision. The
-/// rendered height is measured for the zone layout itself;
-/// this estimate only decides full month vs one week.
-pub fn calendar_panel_height(
-    weeks: usize,
-    display: u8,
-    one_week: bool,
-    header_wraps: bool,
-) -> f32 {
-    let rows = if one_week { 1 } else { weeks.max(1) } as f32;
+/// Fixed (non-grid) height of the Calendar panel: card frame,
+/// panel header, month header row, weekday row, and the date
+/// lines when they show. Grid rows add on top of this.
+pub fn calendar_fixed_height(header_wraps: bool, date_lines: bool) -> f32 {
     2.0 * tokens::S1 // card frame
         + tokens::CONTROL_H // panel header
-        + tokens::S2
+        + tokens::S1 // item spacing header -> body
+        + tokens::S1 // body gap (panel_card)
         + tokens::CONTROL_H // month header row
         + if header_wraps {
             tokens::CONTROL_H + tokens::S1 // Today on its own row
         } else {
             0.0
         }
-        + tokens::S1
-        + tokens::S6 // weekday row
-        + rows * (calendar::compact_cell_h(display) + tokens::S1)
-        + if one_week {
-            0.0 // date lines drop out in one-week mode
+        + tokens::S1 // item spacing
+        + tokens::S1 // gap under month header
+        + tokens::TYPE_CAPTION.line_height // weekday row
+        + tokens::S1 // item spacing weekday -> grid
+        + if date_lines {
+            tokens::S1 + 2.0 * tokens::TYPE_CAPTION.line_height + tokens::S1
         } else {
-            tokens::S1 + 2.0 * tokens::TYPE_CAPTION.line_height
+            0.0
         }
-        + tokens::S6 // item_spacing between the rows
 }
 
-/// Short window (Round 3 §2.1): fold the calendar to its
-/// current week when the full month would leave the middle
-/// zone less than `min_middle_h` (or clip the timer when
-/// there is no middle panel). `timer_reserve` includes the
-/// gap above the timer; zone gaps are accounted here.
-pub fn calendar_one_week_needed(
+/// Estimated height of the Calendar panel at a given cell
+/// height. The rendered height is measured for the zone
+/// layout itself; this estimate drives the A1 height budget.
+#[cfg(test)]
+pub fn calendar_panel_height(
+    weeks: usize,
+    cell_h: f32,
+    one_week: bool,
+    header_wraps: bool,
+    date_lines: bool,
+) -> f32 {
+    let rows = if one_week { 1 } else { weeks.max(1) } as f32;
+    calendar_fixed_height(header_wraps, date_lines)
+        + rows * cell_h
+        + (rows - 1.0).max(0.0) * tokens::S1 // grid row spacing
+}
+
+/// Part A (A1): one-week calendar by default under 900px
+/// window height; a remembered chevron choice always wins.
+pub fn calendar_one_week(choice: Option<bool>, window_h: f32) -> bool {
+    match choice {
+        Some(month) => !month,
+        None => window_h < tokens::RIGHT_CAL_WEEK_BELOW_H,
+    }
+}
+
+/// Middle-zone height that shows `rows` fully visible to-do
+/// rows at the two-line panel height, under the To Do panel
+/// header and its "For <date>" line. This is the A1 floor:
+/// five rows in one-week mode, three with the month expanded.
+pub fn todo_middle_min_height(rows: usize) -> f32 {
+    2.0 * tokens::S1 // card frame
+        + tokens::CONTROL_H // panel header
+        + tokens::S1 // item spacing header -> body
+        + tokens::S1 // body gap
+        + tokens::TYPE_CAPTION.line_height // "For <date>" line
+        + tokens::S1 // item spacing
+        + rows as f32 * tokens::PANEL_TODO_ROW_2LINE_H
+        + rows.saturating_sub(1) as f32 * tokens::S1 // row spacing
+}
+
+/// Smallest day-cell height that stays readable: a 13px day
+/// number (BS/AD), or BS over AD stacked (Full).
+pub fn calendar_min_cell_h(display: u8) -> f32 {
+    if display == 2 {
+        30.0
+    } else {
+        20.0
+    }
+}
+
+/// Part A (A1): day-cell height for an expanded month inside
+/// `budget_h` of calendar-panel height. Cells shrink from
+/// their natural height toward the readable floor before the
+/// To Do list may drop below its row floor; if even the floor
+/// does not fit, the grid scrolls inside its cap instead
+/// (see `calendar_grid_cap`).
+pub fn calendar_cell_h_for_budget(
+    weeks: usize,
+    display: u8,
+    header_wraps: bool,
+    date_lines: bool,
+    budget_h: f32,
+) -> f32 {
+    let rows = weeks.max(1) as f32;
+    let fixed = calendar_fixed_height(header_wraps, date_lines)
+        + (rows - 1.0) * tokens::S1;
+    let fit = (budget_h - fixed) / rows;
+    fit.clamp(
+        calendar_min_cell_h(display),
+        calendar::compact_cell_h(display),
+    )
+}
+
+/// Grid-area cap (backstop) so an expanded month can never
+/// push the middle zone below `middle_min_h`: whatever the
+/// cell height, the grid scrolls inside this height.
+pub fn calendar_grid_cap(
     available: f32,
-    full_calendar_h: f32,
     timer_reserve: f32,
-    min_middle_h: f32,
-) -> bool {
-    let middle = available
-        - full_calendar_h
+    middle_min_h: f32,
+    header_wraps: bool,
+    date_lines: bool,
+) -> f32 {
+    // timer_reserve already includes the gap above the timer;
+    // one more gap sits between calendar and middle zone.
+    let panel_budget = available
         - timer_reserve
-        - 2.0 * tokens::RIGHT_ZONE_GAP;
-    middle < min_middle_h
+        - tokens::RIGHT_ZONE_GAP
+        - middle_min_h;
+    (panel_budget - calendar_fixed_height(header_wraps, date_lines)).max(0.0)
 }
 
 /// Height of the middle (scrolling) zone once the calendar
@@ -303,13 +412,13 @@ impl SutraApp {
                     .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
-                ui.add_space(4.0);
                 // Icon row: panel toggles, separator, centre
                 // openers, collapse. Seven 32px icon buttons are
                 // 224px + separator/gaps; at the 220px panel
                 // minimum (196px content) they cannot share one
-                // row, so the centre openers + collapse take a
-                // second row instead of clipping (Phase 5).
+                // row, so the centre openers + collapse move
+                // into a "..." menu and the row never wraps
+                // (Part A A2).
                 let row_w = ui.available_width();
                 let one_row = row_w >= 240.0;
                 let open_states: Vec<(SidePanelKind, bool)> = SidePanelKind::ALL
@@ -383,14 +492,42 @@ impl SutraApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S1;
                         toggles(ui, &mut it);
-                    });
-                    ui.add_space(tokens::S1);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tokens::S1;
-                        openers(ui, &mut it, &mut collapse);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let mut menu_go: Option<TabView> = None;
+                                let mut menu_collapse = false;
+                                components::more_menu_button(
+                                    ui,
+                                    &pal,
+                                    "More: open a tab, collapse panel",
+                                    |ui| {
+                                        if ui.button("To Do — open as tab").clicked() {
+                                            menu_go = Some(TabView::Tasks);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Kanban — open as tab").clicked() {
+                                            menu_go = Some(TabView::Board);
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui.button("Collapse panel").clicked() {
+                                            menu_collapse = true;
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
+                                if menu_go.is_some() {
+                                    it.go = menu_go;
+                                }
+                                if menu_collapse {
+                                    collapse = true;
+                                }
+                            },
+                        );
                     });
                 }
-                ui.add_space(8.0);
+                ui.add_space(tokens::S1);
 
                 // Three zones (Round 3 §2.1): Calendar fixed
                 // at the top, To Do / Today scrolling in the
@@ -415,10 +552,6 @@ impl SutraApp {
                         !matches!(k, SidePanelKind::Calendar | SidePanelKind::Timer)
                     })
                     .collect();
-                let has_middle = !middle_kinds.is_empty()
-                    || self.panel_closing.iter().any(|(k, _)| {
-                        !matches!(k, SidePanelKind::Calendar | SidePanelKind::Timer)
-                    });
 
                 // Timer reserve follows the fold/close glides,
                 // so the middle zone grows and shrinks with the
@@ -454,33 +587,84 @@ impl SutraApp {
                     0.0
                 };
 
-                // Short window: fold the calendar to its
-                // current week before the middle zone (or the
-                // timer) would clip. A user-folded calendar is
-                // already just its header.
+                // Part A (A1): one-week calendar by default
+                // under 900px window height, chevron expands
+                // the month, choice remembered. Expanded, the
+                // month shrinks its cells (and finally scrolls
+                // its grid) before the To Do list may drop
+                // below three fully visible rows; one-week
+                // mode protects five.
                 let avail_h = ui.available_height();
-                let calendar_one_week = calendar_zone
-                    && !self.panel_folded.contains(&SidePanelKind::Calendar)
-                    && calendar_one_week_needed(
-                        avail_h,
-                        calendar_panel_height(
-                            calendar::compact_weeks(&self.right_cal, self.cal_display),
-                            self.cal_display,
-                            false,
-                            shown_width < tokens::CALENDAR_HEADER_WRAP_PANEL_W,
-                        ),
-                        timer_reserve,
-                        if middle_kinds
-                            .iter()
-                            .any(|k| !self.panel_folded.contains(k))
-                        {
-                            tokens::RIGHT_MIDDLE_MIN_H
-                        } else if has_middle {
-                            tokens::CONTROL_H + tokens::S2
+                let window_h = ctx.screen_rect().height();
+                let cal_one_week =
+                    calendar_one_week(self.cal_month_choice, window_h);
+                let cal_date_lines = !cal_one_week
+                    && window_h >= tokens::RIGHT_CAL_WEEK_BELOW_H;
+                let cal_header_wraps =
+                    shown_width < tokens::CALENDAR_HEADER_WRAP_PANEL_W;
+                let todo_open = middle_kinds.contains(&SidePanelKind::Todo)
+                    && !self.panel_folded.contains(&SidePanelKind::Todo);
+                let middle_min = if todo_open {
+                    let rows = if cal_one_week {
+                        tokens::RIGHT_TODO_ROWS_MIN
+                    } else {
+                        tokens::RIGHT_TODO_ROWS_EXPANDED_MIN
+                    };
+                    // Other middle panels (Today) sit above or
+                    // below the list in the same scroll zone;
+                    // reserve their header block too.
+                    let others: f32 = middle_kinds
+                        .iter()
+                        .filter(|k| **k != SidePanelKind::Todo)
+                        .map(|k| {
+                            if self.panel_folded.contains(k) {
+                                tokens::CONTROL_H + 2.0 * tokens::S1
+                                    + tokens::RIGHT_ZONE_GAP
+                            } else {
+                                160.0 + tokens::RIGHT_ZONE_GAP
+                            }
+                        })
+                        .sum();
+                    todo_middle_min_height(rows) + others
+                } else {
+                    0.0
+                };
+                let cal_layout = if calendar_zone && todo_open {
+                    let panel_budget = avail_h
+                        - timer_reserve
+                        - tokens::RIGHT_ZONE_GAP
+                        - middle_min;
+                    CalLayout {
+                        one_week: cal_one_week,
+                        cell_h: if cal_one_week {
+                            calendar::compact_cell_h(self.cal_display)
                         } else {
-                            0.0
+                            calendar_cell_h_for_budget(
+                                calendar::compact_weeks(
+                                    &self.right_cal,
+                                    self.cal_display,
+                                ),
+                                self.cal_display,
+                                cal_header_wraps,
+                                cal_date_lines,
+                                panel_budget,
+                            )
                         },
-                    );
+                        max_grid_h: Some(calendar_grid_cap(
+                            avail_h,
+                            timer_reserve,
+                            middle_min,
+                            cal_header_wraps,
+                            cal_date_lines,
+                        )),
+                        date_lines: cal_date_lines,
+                    }
+                } else {
+                    let mut layout =
+                        CalLayout::natural(cal_one_week, self.cal_display);
+                    layout.date_lines = cal_date_lines;
+                    layout
+                };
 
                 // -- top zone: Calendar --
                 if calendar_zone {
@@ -497,7 +681,7 @@ impl SutraApp {
                                 &data,
                                 &mut it,
                                 false,
-                                calendar_one_week,
+                                cal_layout,
                             );
                         },
                     );
@@ -556,7 +740,7 @@ impl SutraApp {
                                             |ui| {
                                                 self.panel_card(
                                                     ui, &pal, *kind, &data,
-                                                    &mut it, false, false,
+                                                    &mut it, false, cal_layout,
                                                 );
                                             },
                                         );
@@ -638,7 +822,7 @@ impl SutraApp {
                                 &data,
                                 &mut it,
                                 false,
-                                false,
+                                cal_layout,
                             );
                         },
                     );
@@ -690,7 +874,17 @@ impl SutraApp {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width().max(232.0));
-                    self.panel_card(ui, pal, kind, data, it, true, false);
+                    // Detached calendar follows the same
+                    // remembered one-week/month choice (A1),
+                    // at natural cell height (it floats).
+                    let cal = CalLayout::natural(
+                        calendar_one_week(
+                            self.cal_month_choice,
+                            ctx.screen_rect().height(),
+                        ),
+                        self.cal_display,
+                    );
+                    self.panel_card(ui, pal, kind, data, it, true, cal);
                 });
             if let Some(inner) = resp {
                 // Clamp inside the window (skill §9): the stored
@@ -739,7 +933,7 @@ impl SutraApp {
         data: &PanelData,
         it: &mut PanelIntents,
         detached: bool,
-        calendar_one_week: bool,
+        cal: CalLayout,
     ) {
         // The stack wraps panels in a stroke-free style scope for
         // the drop zone; restore the app visuals for panel content
@@ -774,7 +968,8 @@ impl SutraApp {
             let right_buttons = if matches!(
                 kind,
                 SidePanelKind::Today | SidePanelKind::Todo
-            ) {
+            ) || (kind == SidePanelKind::Calendar && !folded)
+            {
                 3.0
             } else {
                 2.0
@@ -990,6 +1185,21 @@ impl SutraApp {
                     // panel title click does that now, leaving one
                     // detach icon with one meaning.)
                     match kind {
+                        SidePanelKind::Calendar if !folded => {
+                            // A1 chevron: expand the month /
+                            // fold back to one week. The choice
+                            // is remembered in ui.layout.
+                            let (chev, tip) = if cal.one_week {
+                                (Icon::ChevronDown, "Show full month")
+                            } else {
+                                (Icon::ChevronUp, "Show one week")
+                            };
+                            if components::icon_button(ui, pal, chev, tip)
+                                .clicked()
+                            {
+                                it.cal_month_choice = Some(cal.one_week);
+                            }
+                        }
                         SidePanelKind::Today => {
                             if components::icon_button(
                                 ui,
@@ -1025,8 +1235,8 @@ impl SutraApp {
                 egui::Id::new(("panel_fold", kind.id())),
                 !folded,
                 |ui| {
-                    ui.add_space(tokens::S2);
-                    self.panel_body(ui, pal, kind, data, it, calendar_one_week);
+                    ui.add_space(tokens::S1);
+                    self.panel_body(ui, pal, kind, data, it, cal);
                 },
             );
         });
@@ -1039,7 +1249,7 @@ impl SutraApp {
         kind: SidePanelKind,
         data: &PanelData,
         it: &mut PanelIntents,
-        calendar_one_week: bool,
+        cal: CalLayout,
     ) {
         match kind {
             SidePanelKind::Today => {
@@ -1079,7 +1289,7 @@ impl SutraApp {
                     });
                 }
                 for row in &data.today_tasks {
-                    panel_todo_row(ui, pal, &data.today_iso, row, it);
+                    panel_todo_row(ui, pal, &data.today_iso, row, true, it);
                 }
                 if data.today_events.is_empty() && data.today_tasks.is_empty() {
                     ui.label(
@@ -1125,14 +1335,17 @@ impl SutraApp {
                     self.selected_bs,
                     &data.marked,
                     self.cal_display,
-                    calendar_one_week,
+                    cal.one_week,
+                    cal.cell_h,
+                    cal.max_grid_h,
                 ) {
                     it.date_clicked = Some(d);
                 }
-                // Date lines drop out in one-week mode: the
-                // short window needs that height for the
-                // middle zone's first to-do row.
-                if !calendar_one_week {
+                // Date lines drop out in one-week mode and in
+                // short windows (A1): that height belongs to
+                // the To Do list; the "For <date>" line and
+                // Today panel already name the date.
+                if cal.date_lines {
                     ui.add_space(tokens::S1);
                     ui.label(
                         RichText::new(format!(
@@ -1163,7 +1376,9 @@ impl SutraApp {
                 );
                 ui.add_space(4.0);
                 for row in &data.due_tasks {
-                    panel_todo_row(ui, pal, &data.today_iso, row, it);
+                    // A2: under "For <date>" no date badge —
+                    // the heading already says the date.
+                    panel_todo_row(ui, pal, &data.today_iso, row, false, it);
                 }
                 if data.due_tasks.is_empty() {
                     ui.label(
@@ -1204,7 +1419,7 @@ impl SutraApp {
                             .color(pal.muted),
                     );
                     for row in &data.anytime {
-                        panel_todo_row(ui, pal, &data.today_iso, row, it);
+                        panel_todo_row(ui, pal, &data.today_iso, row, true, it);
                     }
                 }
             }
@@ -1223,7 +1438,7 @@ impl SutraApp {
                 {
                     self.pomodoro.set_mode(modes[idx]);
                 }
-                ui.add_space(tokens::S2);
+                ui.add_space(tokens::S1);
                 // Compact: time, Start and Reset on one row.
                 // Under 260px of panel width Start/Reset wrap
                 // below the time (Round 3 §2.1). Content width
@@ -1238,7 +1453,7 @@ impl SutraApp {
                             .size(tokens::TYPE_H1.size)
                             .color(pal.text),
                     );
-                    ui.add_space(tokens::S2);
+                    ui.add_space(tokens::S1);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         let reset_w = 56.0;
@@ -1284,7 +1499,7 @@ impl SutraApp {
                         }
                     });
                 }
-                ui.add_space(tokens::S2);
+                ui.add_space(tokens::S1);
                 components::progress_bar(ui, pal, data.timer_frac);
                 if let Some(note) = &self.pomodoro.note {
                     ui.add_space(tokens::S1);
@@ -1386,6 +1601,10 @@ impl SutraApp {
                     self.layout_dirty = true;
                 }
             }
+        }
+        if let Some(month) = it.cal_month_choice {
+            self.cal_month_choice = Some(month);
+            self.layout_dirty = true;
         }
         if let Some(kind) = it.fold_panel {
             if !self.panel_folded.remove(&kind) {
@@ -1544,21 +1763,30 @@ impl SutraApp {
 #[cfg(test)]
 mod zone_tests {
     use super::{
-        calendar_one_week_needed, calendar_panel_height, middle_height,
-        timer_panel_reserve, timer_wraps,
+        calendar_cell_h_for_budget, calendar_grid_cap, calendar_min_cell_h,
+        calendar_one_week, calendar_panel_height, middle_height,
+        timer_panel_reserve, timer_wraps, todo_middle_min_height,
     };
+    use crate::calendar;
     use crate::tokens;
+
+    /// Zone height available at a window height: side-panel
+    /// frame margins (8+8), icon row (32) and its gap.
+    fn zones_avail(window_h: f32) -> f32 {
+        window_h - 16.0 - tokens::CONTROL_H - tokens::S1
+    }
 
     #[test]
     fn timer_reserve_covers_time_start_reset() {
-        // Header + segmented + time row + progress + margins.
+        // Header + segmented + time row + progress + margins,
+        // exact stack (A1: no over-reserve starving the list).
         let base = timer_panel_reserve(false, false, false, false);
-        assert!(base >= 160.0 && base <= 190.0, "reserve {base}");
+        assert!(base >= 130.0 && base <= 145.0, "reserve {base}");
         assert!(timer_panel_reserve(false, false, true, true) > base);
         // Wrapped Start/Reset add exactly one control row.
         assert_eq!(
             timer_panel_reserve(false, true, false, false) - base,
-            tokens::CONTROL_H + tokens::S2
+            tokens::CONTROL_H + tokens::S1
         );
         // Folded is header only, whatever else is set.
         assert_eq!(
@@ -1584,53 +1812,88 @@ mod zone_tests {
     }
 
     #[test]
-    fn zones_leave_timer_fully_visible_at_768() {
-        // 768 window: side panel inner margin 8+8, icon row
-        // 4+32+8, leaving ~708 for the three zones.
-        let avail = 768.0 - 16.0 - 44.0;
+    fn one_week_default_under_900_remembered_choice_wins() {
+        // A1: automatic = one week below 900, month at/above.
+        assert!(calendar_one_week(None, 768.0));
+        assert!(calendar_one_week(None, 899.0));
+        assert!(!calendar_one_week(None, 900.0));
+        assert!(!calendar_one_week(None, 1080.0));
+        // Remembered chevron choice wins at any height.
+        assert!(!calendar_one_week(Some(true), 768.0));
+        assert!(calendar_one_week(Some(false), 1080.0));
+    }
+
+    #[test]
+    fn five_rows_fit_at_768_in_one_week_mode() {
+        // A1 floor: at 768 with Calendar + To Do + Timer open,
+        // one-week calendar leaves room for five fully visible
+        // two-line to-do rows.
+        let avail = zones_avail(768.0);
         let timer = tokens::RIGHT_ZONE_GAP
+            + timer_panel_reserve(false, false, false, false);
+        let cal = calendar_panel_height(
+            5,
+            calendar::compact_cell_h(0),
+            true,
+            false,
+            false,
+        );
+        let middle =
+            middle_height(avail - cal - tokens::RIGHT_ZONE_GAP, timer);
+        let need = todo_middle_min_height(tokens::RIGHT_TODO_ROWS_MIN);
+        assert!(middle >= need, "middle {middle} < need {need}");
+        // Even with timer note + session count lines.
+        let timer_full = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, true, true);
-        let calendar = calendar_panel_height(5, 0, false, false);
-        // Full month at 768: no one-week fold, and the middle
-        // zone still shows the To Do header plus rows.
-        assert!(!calendar_one_week_needed(
-            avail,
-            calendar,
-            timer,
-            tokens::RIGHT_MIDDLE_MIN_H
-        ));
-        let middle = middle_height(avail - calendar - tokens::RIGHT_ZONE_GAP, timer);
-        assert!(middle >= tokens::RIGHT_MIDDLE_MIN_H, "middle {middle}");
+        let middle_full =
+            middle_height(avail - cal - tokens::RIGHT_ZONE_GAP, timer_full);
+        assert!(middle_full >= need, "middle {middle_full} < need {need}");
+    }
+
+    #[test]
+    fn expanded_month_never_below_three_rows_at_768() {
+        // A1 floor: expanded month (worst case six weeks,
+        // Full display) shrinks cells / caps its grid so the
+        // middle zone keeps three fully visible rows.
+        let avail = zones_avail(768.0);
+        let timer = tokens::RIGHT_ZONE_GAP
+            + timer_panel_reserve(false, false, false, false);
+        let need =
+            todo_middle_min_height(tokens::RIGHT_TODO_ROWS_EXPANDED_MIN);
+        for (weeks, display) in [(5, 0), (6, 0), (5, 2), (6, 2), (6, 1)] {
+            let budget = avail - timer - tokens::RIGHT_ZONE_GAP - need;
+            let cell = calendar_cell_h_for_budget(
+                weeks, display, false, false, budget,
+            );
+            assert!(cell >= calendar_min_cell_h(display));
+            assert!(cell <= calendar::compact_cell_h(display));
+            let cal = calendar_panel_height(weeks, cell, false, false, false);
+            // Grid cap is the backstop when cells hit the floor.
+            let cap = calendar_grid_cap(avail, timer, need, false, false);
+            let grid = weeks as f32 * cell + (weeks - 1) as f32 * tokens::S1;
+            let cal_capped = cal - (grid - cap).max(0.0);
+            let middle = middle_height(
+                avail - cal_capped - tokens::RIGHT_ZONE_GAP,
+                timer,
+            );
+            assert!(
+                middle >= need - 0.5,
+                "weeks {weeks} display {display}: middle {middle} < need {need}"
+            );
+        }
         // A very short window squeezes the middle, never the timer.
         assert_eq!(middle_height(100.0, timer), 0.0);
     }
 
     #[test]
-    fn short_window_folds_calendar_to_one_week() {
-        // 560 window leaves ~500 for the zones.
-        let avail = 560.0 - 16.0 - 44.0;
-        let timer = tokens::RIGHT_ZONE_GAP
-            + timer_panel_reserve(false, false, false, false);
-        let full = calendar_panel_height(5, 0, false, false);
-        let one_week = calendar_panel_height(5, 0, true, false);
-        assert!(one_week < full - 3.0 * tokens::S6);
-        assert!(calendar_one_week_needed(
-            avail,
-            full,
-            timer,
-            tokens::RIGHT_MIDDLE_MIN_H
-        ));
-        // After folding, calendar + middle + timer fit.
-        let middle = middle_height(avail - one_week - tokens::RIGHT_ZONE_GAP, timer);
-        assert!(middle > 0.0, "middle {middle}");
-        // Six-week months fold sooner; a folded middle panel
-        // (header only) does not force the calendar to fold.
-        assert!(calendar_panel_height(6, 0, false, false) > full);
-        assert!(!calendar_one_week_needed(
-            768.0 - 60.0,
-            full,
-            timer,
-            tokens::CONTROL_H
-        ));
+    fn cells_shrink_only_when_budget_forces_it() {
+        // Roomy budget: natural cell height, untouched.
+        assert_eq!(
+            calendar_cell_h_for_budget(5, 0, false, false, 600.0),
+            calendar::compact_cell_h(0)
+        );
+        // Tight budget: shrinks, but never under the floor.
+        let cell = calendar_cell_h_for_budget(6, 2, false, false, 200.0);
+        assert_eq!(cell, calendar_min_cell_h(2));
     }
 }
