@@ -49,8 +49,8 @@ pub const SIGNATURE_ASSET: &str = "LifeOS-Windows.exe.minisig";
 /// deliberate — an update mechanism with a key nobody controls
 /// must fail closed, never open.
 pub const UPDATE_PUBKEY_B64: &str =
-    "RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-pub const SIGNING_KEY_IS_PLACEHOLDER: bool = true;
+    "RWRcwO0Xi5N6Z/DkLuC2XdHEbDSbo1olMbvtUN5pOrKOCXjxcOTaBWgR";
+pub const SIGNING_KEY_IS_PLACEHOLDER: bool = false;
 
 /// Downloaded-and-verified exe waiting for Restart, beside the
 /// running exe (same folder = same volume = atomic rename).
@@ -932,7 +932,7 @@ mod tests {
         let dir = temp_dir("placeholder");
         let mut fetcher = FakeFetcher::default();
         let release = fake_release(&mut fetcher, b"test");
-        assert!(SIGNING_KEY_IS_PLACEHOLDER);
+        assert!(!SIGNING_KEY_IS_PLACEHOLDER);
         assert!(
             download_and_verify(&fetcher, &release, &dir, UPDATE_PUBKEY_B64, &mut |_, _| {})
                 .is_err()
