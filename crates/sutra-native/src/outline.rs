@@ -46,7 +46,7 @@ fn plain_lines(slice: &str) -> Vec<String> {
                 | TagEnd::Heading(_)
                 | TagEnd::BlockQuote(_),
             ) => {
-                let line = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+                let line = strip_residual(&cur);
                 if !line.is_empty() {
                     out.push(line);
                 }
@@ -55,11 +55,22 @@ fn plain_lines(slice: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let line = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = strip_residual(&cur);
     if !line.is_empty() {
         out.push(line);
     }
     out
+}
+
+/// Collapse whitespace and drop residual Markdown symbols an
+/// unbalanced edit can leave literal (`**`, backticks, `#`)
+/// so previews never show raw syntax (QA U2).
+fn strip_residual(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`' | '#' | '~'))
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Parse H1–H3 headings with positions and previews.
@@ -154,6 +165,12 @@ mod tests {
         assert_ne!(out[0].offset, out[1].offset);
         assert_eq!(out[0].preview, vec!["a".to_string()]);
         assert_eq!(out[1].preview, vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn preview_strips_unbalanced_markdown() {
+        let out = parse_outline("# T\n\nFirst **bold para with `code`.\n\n## Next\n\nx\n");
+        assert_eq!(out[0].preview, vec!["First bold para with code.".to_string()]);
     }
 
     #[test]

@@ -338,6 +338,7 @@ struct LiveEditState {
     cursor_pending: Option<(usize, usize)>,
     editor_rect: Option<Rect>,
     qa_done: bool,
+    last_mode: Option<EditorMode>,
 }
 
 const LIVE_EDIT_ID: &str = "lifeos_live_edit";
@@ -367,16 +368,27 @@ impl SutraApp {
     /// click below the last block starts a new one. Returns
     /// heading positions for the outline, like
     /// `markdown::render_heading_positions`.
-    fn rendered_editable(&mut self, ui: &mut egui::Ui, pal: &Palette) -> Vec<(u8, f32)> {
+    fn rendered_editable(&mut self, ui: &mut egui::Ui, pal: &Palette, mode: EditorMode) -> Vec<(u8, f32)> {
         let origin = ui.cursor().top();
         let clip = ui.clip_rect();
         let id = egui::Id::new(LIVE_EDIT_ID);
         let mut st: LiveEditState = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        // Mode switch closes any live block edit: entering
+        // Split must show a rendered preview, not the raw block
+        // left active from Rendered (QA E2). Clicking a block
+        // in Split re-opens editing there.
+        if st.last_mode != Some(mode) {
+            if st.last_mode.is_some() {
+                st.active = false;
+            }
+            st.last_mode = Some(mode);
+        }
         let key = self.live_key();
         if st.key != key {
             st = LiveEditState {
                 key: key.clone(),
                 qa_done: st.qa_done,
+                last_mode: st.last_mode,
                 ..Default::default()
             };
         }
@@ -1376,7 +1388,7 @@ impl SutraApp {
         match mode {
             EditorMode::Rendered => {
                 let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
-                    cap_pos = self.rendered_editable(ui, &pal);
+                    cap_pos = self.rendered_editable(ui, &pal, mode);
                 });
                 cap_off = off;
             }
@@ -1444,7 +1456,7 @@ impl SutraApp {
                                     "editor_scroll_rnd",
                                     pending_rnd,
                                     |ui| {
-                                        cap_pos = self.rendered_editable(ui, &pal);
+                                        cap_pos = self.rendered_editable(ui, &pal, mode);
                                     },
                                 )
                             },
@@ -2039,7 +2051,9 @@ impl SutraApp {
         let today = today_ad();
         let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
         // Collect first; actions apply after the scroll closure.
-        let notes_n = self.pages.len() + count_vault_notes(&self.vault_tree);
+        // Vault notes only (QA F4): adding SQLite pages double-
+        // counted imported pages and mislabelled the tile.
+        let notes_n = count_vault_notes(&self.vault_tree);
         let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
         let events_today: Vec<String> = self
             .events

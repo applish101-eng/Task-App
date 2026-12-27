@@ -300,6 +300,9 @@ pub struct SutraApp {
 
     // Markdown vault (plain .md files are the record for notes)
     pub vault: Option<crate::vault::Vault>,
+    /// Saved vault path whose folder no longer exists (QA F16):
+    /// shown explicitly, status dot red, never silently green.
+    pub vault_missing: Option<String>,
     pub vault_tree: Vec<crate::vault::VaultEntry>,
     pub vault_collapsed: std::collections::HashSet<String>,
     pub vault_renaming: Option<(String, String)>, // (rel_path, edit buffer)
@@ -561,6 +564,7 @@ impl SutraApp {
             renaming: None,
             pending_delete: None,
             vault: None,
+            vault_missing: None,
             vault_tree: Vec::new(),
             vault_collapsed: std::collections::HashSet::new(),
             vault_renaming: None,
@@ -1532,8 +1536,12 @@ impl SutraApp {
                         self.recent_vaults.insert(0, path);
                         self.recent_vaults.truncate(6);
                     }
+                } else {
+                    // Missing folder: keep the setting, say so
+                    // explicitly (QA F16).
+                    self.vault_missing = Some(path.clone());
+                    self.status = format!("Vault folder missing: {path}");
                 }
-                // Missing folder: keep the setting, treat as unset for now.
             }
         }
         if let Ok(Some(json)) = db.get_setting(TABS_KEY) {
@@ -2343,6 +2351,7 @@ impl SutraApp {
                 .unwrap_or_else(|_| "[]".into());
             let _ = db.set_setting(RECENT_VAULTS_KEY, &json);
         }
+        self.vault_missing = None;
         self.vault = Some(crate::vault::Vault::new(root));
         self.rescan_vault();
         if changed {
@@ -2357,6 +2366,7 @@ impl SutraApp {
             return;
         }
         if !path.is_dir() {
+            self.vault_missing = Some(root.to_string());
             self.status = format!("Vault folder missing: {root}");
             return;
         }
@@ -2606,6 +2616,11 @@ impl SutraApp {
         const RED: egui::Color32 = egui::Color32::from_rgb(0xD6, 0x45, 0x3A);
         if self.db_error.is_some() {
             return (StatusShape::Error, RED, "Database error — see Settings".to_string());
+        }
+        if let Some(path) = &self.vault_missing {
+            return (StatusShape::Error, RED,
+                format!("Vault folder missing: {path} — open or create a vault below"),
+            );
         }
         if self.note_conflict {
             return (StatusShape::Error, RED,

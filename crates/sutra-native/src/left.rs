@@ -258,6 +258,7 @@ impl SutraApp {
         let vault_tree = self.vault_tree.clone();
         let vault_collapsed = self.vault_collapsed.clone();
         let vault_name = self.vault.as_ref().map(|v| v.display_name());
+        let vault_missing = self.vault_missing.clone();
 
         let mut it = Intents::default();
         let mut toggle_left = false;
@@ -418,13 +419,23 @@ impl SutraApp {
                         ui.add_space(8.0);
                         match &vault_name {
                             None => {
-                                ui.label(
-                                    RichText::new(
-                                        "Notes as plain .md files you own. Use the vault switcher below to open or create a vault.",
-                                    )
-                                    .size(12.0)
-                                    .color(pal.muted),
-                                );
+                                if let Some(path) = &vault_missing {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Vault folder missing:\n{path}\nUse the vault switcher below to open or create a vault."
+                                        ))
+                                        .size(12.0)
+                                        .color(crate::tokens::color::error_text(pal.dark)),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(
+                                            "Notes as plain .md files you own. Use the vault switcher below to open or create a vault.",
+                                        )
+                                        .size(12.0)
+                                        .color(pal.muted),
+                                    );
+                                }
                             }
                             Some(_name) => {
                                 let active_rel = match &active {
