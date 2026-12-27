@@ -883,7 +883,7 @@ impl SutraApp {
                 SidePanelKind::Today | SidePanelKind::Todo
             ) || (kind == SidePanelKind::Calendar && !folded)
             {
-                2.5
+                3.5
             } else {
                 1.0
             };
@@ -894,7 +894,8 @@ impl SutraApp {
             } else {
                 0.0
             };
-            let show_icon = ui.available_width()
+            let show_icon = !(kind == SidePanelKind::Calendar && !folded)
+                && ui.available_width()
                 >= tokens::ICON_BTN
                     + tokens::S1
                     + grip_w

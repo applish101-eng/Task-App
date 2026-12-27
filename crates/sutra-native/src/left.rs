@@ -1499,15 +1499,25 @@ impl SutraApp {
                                 pal.secondary,
                             );
                             let name = vault_name.as_deref().unwrap_or("No vault");
-                            let name_resp = ui.add(
-                                egui::Label::new(
-                                    RichText::new(name)
-                                        .size(crate::tokens::TYPE_UI.size)
-                                        .strong()
-                                        .color(pal.text),
+                            let name_w = (ui.available_width() - 132.0).max(36.0);
+                            let name_resp = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(name_w, crate::tokens::ROW_H),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(name)
+                                                    .size(crate::tokens::TYPE_UI.size)
+                                                    .strong()
+                                                    .color(pal.text),
+                                            )
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                        )
+                                    },
                                 )
-                                .sense(egui::Sense::click()),
-                            );
+                                .inner;
                             if name_resp.clicked() {
                                 switcher_clicked = true;
                             }
