@@ -688,6 +688,35 @@ impl SutraApp {
             .map(|k| k.as_ref().is_some_and(|k| bui.folded.contains(k)))
             .collect();
         let hidden = crate::blocks::heading_fold_hidden(&heading_levels, &folded_flags);
+        // Round 5 Part A: heading sections glide (~200ms
+        // ease-out). Each block's visible fraction is the
+        // minimum fold progress of its ancestor headings;
+        // the render loop clips blocks at that fraction of
+        // their measured height so everything below slides.
+        // Subtle/Off: collapse_t snaps, sections fade via
+        // the chevron state only / instant.
+        let fold_frac: Vec<f32> = {
+            let mut stack: Vec<(u8, f32)> = Vec::new();
+            let mut out = Vec::with_capacity(visible.len());
+            for vi in 0..visible.len() {
+                if let Some(lvl) = heading_levels[vi] {
+                    while stack.last().is_some_and(|(l, _)| *l >= lvl) {
+                        stack.pop();
+                    }
+                }
+                let frac = stack.iter().map(|(_, t)| *t).fold(1.0f32, f32::min);
+                out.push(frac);
+                if let (Some(lvl), Some(key)) = (heading_levels[vi], &fold_keys[vi]) {
+                    let t = crate::motion::collapse_t(
+                        ui.ctx(),
+                        egui::Id::new(("heading_fold", key)),
+                        !folded_flags[vi],
+                    );
+                    stack.push((lvl, t));
+                }
+            }
+            out
+        };
         // Selection indices must still point at visible blocks.
         bui.selected
             .retain(|vi| *vi < visible.len() && !hidden[*vi]);
@@ -881,8 +910,9 @@ impl SutraApp {
         let mut perf_rendered = 0usize;
         let mut perf_culled = 0usize;
         for (vi, group) in visible.iter().enumerate() {
-            // Folded-away blocks take no space (view-only).
-            if hidden[vi] {
+            // Folded-away blocks take no space (view-only);
+            // mid-glide they render clipped at fold_frac.
+            if hidden[vi] && fold_frac[vi] <= 0.001 {
                 let y = ui.cursor().top();
                 group_rects.push((vi, Rect::from_min_max(
                     egui::pos2(ui.max_rect().left(), y),
@@ -940,7 +970,8 @@ impl SutraApp {
                 }
             }
             perf_rendered += 1;
-            ui.add_space(gap);
+            let frac = fold_frac[vi];
+            ui.add_space(gap * frac);
             let top = ui.cursor().top();
             // Headings carry a chevron slot inside the column
             // (fold control); the slot is always reserved so
@@ -970,6 +1001,27 @@ impl SutraApp {
                     crate::markdown::render_group(ui, pal, &group.blocks, ctx);
                     LiveOutcome::None
                 }
+            };
+            // Mid-glide: render into a clipped child whose
+            // allocated height is frac of the measured block
+            // height; content lays out full-size and clips.
+            let mut clip_child;
+            let ui: &mut egui::Ui = if frac < 0.999 && !overlaps(group) {
+                let full_h = bui
+                    .height_cache
+                    .get(&cache_key)
+                    .copied()
+                    .unwrap_or(40.0);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), full_h * frac),
+                    Sense::hover(),
+                );
+                let full_rect = Rect::from_min_size(rect.min, egui::vec2(rect.width(), full_h));
+                clip_child = ui.child_ui(full_rect, *ui.layout(), None);
+                clip_child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                &mut clip_child
+            } else {
+                &mut *ui
             };
             if is_heading {
                 let out = egui::Frame::none()
@@ -1018,9 +1070,16 @@ impl SutraApp {
             }
             let rect = Rect::from_min_max(
                 egui::pos2(ui.max_rect().left(), top),
-                egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                egui::pos2(
+                    ui.max_rect().right(),
+                    if frac < 0.999 && !overlaps(group) {
+                        top + bui.height_cache.get(&cache_key).copied().unwrap_or(40.0) * frac
+                    } else {
+                        ui.cursor().top()
+                    },
+                ),
             );
-            if !overlaps(group) {
+            if !overlaps(group) && frac >= 0.999 {
                 bui.height_cache.insert(cache_key, rect.height());
             }
             group_rects.push((vi, rect));
@@ -1149,15 +1208,17 @@ impl SutraApp {
                     chev_rect.center(),
                     egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
                 );
-                crate::icons::paint(
+                crate::icons::chevron_rot(
                     ui.painter(),
-                    if is_folded {
-                        Icon::ChevronRight
-                    } else {
-                        Icon::ChevronDown
-                    },
                     icon_rect,
                     if is_folded { pal.accent } else { pal.muted },
+                    fold_keys[vi].as_ref().map_or(if is_folded { 0.0 } else { 1.0 }, |k| {
+                        crate::motion::collapse_t(
+                            ui.ctx(),
+                            egui::Id::new(("heading_fold", k)),
+                            !is_folded,
+                        )
+                    }),
                 );
                 resp.clone().on_hover_text(if is_folded {
                     "Unfold section"
@@ -4466,11 +4527,15 @@ impl SutraApp {
                                         ),
                                         egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
                                     );
-                                    crate::icons::chevron(
+                                    crate::icons::chevron_rot(
                                         ui.painter(),
                                         chev,
                                         pal.secondary,
-                                        completed_open,
+                                        crate::motion::collapse_t(
+                                            ui.ctx(),
+                                            egui::Id::new(("task_group", group.label())),
+                                            completed_open,
+                                        ),
                                     );
                                     ui.painter().text(
                                         egui::pos2(

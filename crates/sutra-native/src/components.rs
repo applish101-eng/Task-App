@@ -92,6 +92,37 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Res
     icon_button_active(ui, pal, icon, tooltip, false)
 }
 
+/// Fold chevron button: the chevron rotates with the fold
+/// progress `t` (0 shut .. 1 open) in step with the height
+/// glide (Round 5 Part A).
+pub fn fold_button(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN), Sense::click());
+    let (fill, press) = motion::state_fill_press(
+        ui,
+        resp.id,
+        Color32::TRANSPARENT,
+        pal.hover,
+        pal.accent_bg,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
+    let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
+    motion::translate(ui, egui::vec2(0.0, dy), |ui| {
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+        }
+        let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
+        icons::chevron_rot(
+            ui.painter(),
+            icon_rect,
+            if resp.hovered() { pal.text } else { pal.secondary },
+            t,
+        );
+    });
+    resp.on_hover_text(tooltip)
+}
+
 /// Icon button with an active state (warm fill + cream icon
 /// + a clay bar under the icon), for the sidebar navigation
 /// row and right-panel toggles, where the open view/panel

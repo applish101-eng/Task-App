@@ -306,7 +306,18 @@ fn render_row(
         } else {
             pal.muted
         };
-        icons::chevron(ui.painter(), chev_rect, color, !is_collapsed);
+        icons::chevron_rot(
+            ui.painter(),
+            chev_rect,
+            color,
+            rel_opt.as_ref().map_or(if is_collapsed { 0.0 } else { 1.0 }, |rel| {
+                crate::motion::collapse_t(
+                    ui.ctx(),
+                    egui::Id::new(("folder_fold", rel)),
+                    !is_collapsed,
+                )
+            }),
+        );
     }
     let icon = if is_folder { Icon::Folder } else { Icon::Page };
     let detailed = layout == crate::widgets::WidgetLayout::Detailed;
@@ -912,14 +923,32 @@ fn render_widget(
                     }
                     inner.response.on_hover_text("Widget options");
                 });
-                let chev = header_icon_button(
-                    ui,
-                    pal,
-                    chev_rect,
-                    if folded { Icon::ChevronRight } else { Icon::ChevronDown },
-                    true,
-                    if folded { "Expand" } else { "Fold" },
-                );
+                let chev = {
+                    let resp = ui.interact(
+                        chev_rect,
+                        ui.id().with(("widget_fold_chev", &spec.id)),
+                        egui::Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.painter().rect_filled(chev_rect, crate::tokens::RADIUS_CONTROL, pal.hover);
+                    }
+                    let ir = Rect::from_center_size(
+                        chev_rect.center(),
+                        egui::vec2(icons::ICON_SM, icons::ICON_SM),
+                    );
+                    icons::chevron_rot(
+                        ui.painter(),
+                        ir,
+                        pal.secondary,
+                        crate::motion::collapse_t(
+                            ui.ctx(),
+                            egui::Id::new(("widget_fold", &spec.id)),
+                            !folded,
+                        ),
+                    );
+                    resp.clone().on_hover_text(if folded { "Expand" } else { "Fold" });
+                    resp
+                };
                 if chev.clicked() || (name_resp.clicked() && !header_action) {
                     widgets.folded.insert(spec.id.clone(), !folded);
                     *widgets_changed = true;
@@ -933,9 +962,15 @@ fn render_widget(
                     egui::vec2(ui.available_width(), crate::tokens::S1),
                     egui::Sense::hover(),
                 );
-                if folded {
-                    return;
-                }
+                // Body glides open/closed (240ms) instead of
+                // snapping in one frame beside the animated
+                // panels; clip only, canvas shows through any
+                // gap, never black.
+                crate::motion::collapsible(
+                    ui,
+                    egui::Id::new(("widget_fold", &spec.id)),
+                    !folded,
+                    |ui| {
                 ui.add_space(crate::tokens::S1);
                 // ---- body: rows, capped height, inner scroll ----
                 if spec.rows.is_empty() {
@@ -958,8 +993,19 @@ fn render_widget(
                 } else {
                     0
                 };
-                let body_h = ((spec.rows.len() + extra) as f32 * spec.row_h())
+                let body_h_target = ((spec.rows.len() + extra) as f32 * spec.row_h())
                     .min(crate::tokens::WIDGET_MAX_BODY_H);
+                // Folder fold / show-all: the body height
+                // glides (~200ms ease-out) and the scroll area
+                // clips, so rows and blocks below slide with
+                // it instead of jumping (Round 5 Part A).
+                // Subtle/Off snap (fade handled by fold).
+                let body_h = crate::motion::glide_travel(
+                    ui.ctx(),
+                    egui::Id::new(("widget_body_h", &spec.id)),
+                    body_h_target,
+                    crate::tokens::MOTION_PANEL_SECS,
+                );
                 // min_scrolled_height pins the viewport to
                 // body_h: inside the outer stack ScrollArea,
                 // available_height is only the rest of the
@@ -1056,6 +1102,8 @@ fn render_widget(
                 {
                     paint_bottom_fade(ui, out.inner_rect, pal.surface);
                 }
+                    },
+                );
             });
     });
     // Drop highlight + commit for the whole block.

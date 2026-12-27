@@ -43,6 +43,24 @@ use app::SutraApp;
 use eframe::egui;
 
 impl eframe::App for SutraApp {
+    /// The GL clear colour is the warm canvas, never black:
+    /// any pixel a panel does not cover mid-glide (sidebar /
+    /// right column width animation, drawer slide) shows the
+    /// canvas instead of a black flash (waa, 2026-12-27).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = if self.dark {
+            crate::tokens::color::CANVAS
+        } else {
+            crate::tokens::color::IVORY
+        };
+        [
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+            1.0,
+        ]
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // A typed header title/description must not be lost
         // on exit (Step 3).
@@ -111,6 +129,22 @@ impl eframe::App for SutraApp {
         }
         self.bg.poll(ctx);
         theme::apply(ctx, self.appearance, self.pal(), self.bg.active());
+        // Opaque canvas under everything, every frame: during
+        // a collapse/open glide the panels do not always tile
+        // the window exactly (width animating, drawer sliding,
+        // body clipped), and the uncovered strip used to show
+        // the black clear colour. Painting the canvas on the
+        // background layer first means no frame can flash
+        // black; custom background / glass paint over it.
+        {
+            let canvas = if self.dark {
+                crate::tokens::color::CANVAS
+            } else {
+                crate::tokens::color::IVORY
+            };
+            ctx.layer_painter(egui::LayerId::background())
+                .rect_filled(ctx.screen_rect(), 0.0, canvas);
+        }
         if self.bg.active() {
             self.bg.paint(ctx);
         } else if self.appearance == theme::Appearance::Glass {

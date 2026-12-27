@@ -990,18 +990,17 @@ impl SutraApp {
                 ui.spacing_mut().item_spacing.x = tokens::S1;
                 // Fold to the header (Round 3 §2.1); the choice
                 // is remembered in ui.layout.
-                let (chev, chev_tip) = if folded {
-                    (
-                        Icon::ChevronRight,
-                        format!("Unfold {} panel", kind.label()),
-                    )
+                let chev_tip = if folded {
+                    format!("Unfold {} panel", kind.label())
                 } else {
-                    (
-                        Icon::ChevronDown,
-                        format!("Fold {} panel", kind.label()),
-                    )
+                    format!("Fold {} panel", kind.label())
                 };
-                if components::icon_button(ui, pal, chev, &chev_tip).clicked() {
+                let fold_t = crate::motion::collapse_t(
+                    ui.ctx(),
+                    egui::Id::new(("panel_fold", kind.id())),
+                    !folded,
+                );
+                if components::fold_button(ui, pal, fold_t, &chev_tip).clicked() {
                     it.fold_panel = Some(kind);
                 }
                 if detached {

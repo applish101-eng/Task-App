@@ -1436,7 +1436,7 @@ fn render_block(
                     rect.center(),
                     egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
                 );
-                crate::icons::chevron(ui.painter(), chev, pal.secondary, open);
+                crate::icons::chevron_rot(ui.painter(), chev, pal.secondary, crate::motion::collapse_t(ui.ctx(), fold_id, open));
                 if resp.clicked() {
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(fold_id, !open));
@@ -1457,7 +1457,8 @@ fn render_block(
                 });
             });
             let _ = header;
-            if open && !inner.is_empty() {
+            if !inner.is_empty() {
+                crate::motion::collapsible(ui, fold_id, open, |ui| {
                 egui::Frame::none()
                     .inner_margin(egui::Margin {
                         left: tokens::HIT_MIN,
@@ -1468,6 +1469,7 @@ fn render_block(
                     .show(ui, |ui| {
                         render_blocks(ui, pal, inner, ctx, base_color);
                     });
+                });
             }
         }
     }

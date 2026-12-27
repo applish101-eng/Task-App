@@ -239,6 +239,28 @@ pub fn chevron(p: &Painter, rect: Rect, color: Color32, down: bool) {
     );
 }
 
+/// Chevron rotating with fold progress: t=0 points right
+/// (shut), t=1 points down (open), in-between angles during
+/// the ~200ms height glide (Round 5 Part A).
+pub fn chevron_rot(p: &Painter, rect: Rect, color: Color32, t: f32) {
+    let t = t.clamp(0.0, 1.0);
+    // Down-chevron points in the 24 box, rotated about the
+    // centre by -90deg * (1-t).
+    let ang = -std::f32::consts::FRAC_PI_2 * (1.0 - t);
+    let (sin, cos) = ang.sin_cos();
+    let scale = rect.width() / 24.0;
+    let pt = |x: f32, y: f32| {
+        let (dx, dy) = (x - 12.0, y - 12.0);
+        egui::pos2(
+            rect.center().x + (dx * cos - dy * sin) * scale,
+            rect.center().y + (dx * sin + dy * cos) * scale,
+        )
+    };
+    let stroke = egui::Stroke::new(2.0 * scale, color);
+    p.line_segment([pt(6.0, 9.0), pt(12.0, 15.0)], stroke);
+    p.line_segment([pt(12.0, 15.0), pt(18.0, 9.0)], stroke);
+}
+
 pub fn chevron_left(p: &Painter, rect: Rect, color: Color32) {
     paint(p, Icon::ChevronLeft, rect, color);
 }

@@ -738,6 +738,22 @@ struct CollapseAnim {
 /// height and closes instantly (opacity only). `open` is the
 /// target state; while closing the caller keeps rendering
 /// until this returns false. Returns true while visible.
+/// Fold progress 0 (shut) .. 1 (open) sharing the exact
+/// animation state `collapsible` uses for the same base id,
+/// so a chevron rotates in step with the height glide.
+/// Lively only: Subtle fades without sliding (chevron snaps),
+/// Off is instant. Mid-click reversal is inherent: egui's
+/// animate_bool retargets from the current value.
+pub fn collapse_t(ctx: &egui::Context, id: Id, open: bool) -> f32 {
+    if !movement(ctx) {
+        // Keep state in step so switching to Lively later
+        // does not replay a stale fold.
+        let _ = bool_t(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS);
+        return if open { 1.0 } else { 0.0 };
+    }
+    bool_t(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS)
+}
+
 pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) -> bool {
     let m = mode(ui.ctx());
     if m == AnimMode::Subtle {
@@ -793,7 +809,11 @@ pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) 
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let mut child = ui.child_ui(rect, *ui.layout(), None);
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    child.set_opacity(t);
+    // No opacity fade during the glide: fading the body's
+    // opaque fills (scroll surface, cards) over the panel
+    // read as a dark/black wash popping in while collapsing
+    // or opening (waa, 2026-12-27). Clip alone is the motion;
+    // the canvas underlay in main.rs covers any gap.
     let _out = child.scope(body);
     // Do NOT re-measure full_h here: the scope rect is the
     // clipped animated height, so storing it would shrink
