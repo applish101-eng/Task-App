@@ -39,18 +39,15 @@ pub const EXE_ASSET: &str = "LifeOS-Windows.exe";
 pub const CHECKSUM_ASSET: &str = "LifeOS-Windows.exe.sha256";
 pub const SIGNATURE_ASSET: &str = "LifeOS-Windows.exe.minisig";
 
-/// PLACEHOLDER signing public key — NOT a real key.
-///
-/// This is the minisign base64 form of an all-zero key, so
-/// signature verification can never pass with it: until waa
-/// generates the real keypair (LifeOS-Update-Setup.md) and the
-/// real public key replaces this constant, the app can check
-/// for updates but refuses to download/install one. That is
-/// deliberate — an update mechanism with a key nobody controls
-/// must fail closed, never open.
+/// Baked-in minisign public key for release signatures.
+/// The matching private key lives only on the owner's machine
+/// and in the RELEASE_SIGNING_KEY Actions secret; it is never
+/// committed. Downloads whose signature does not verify
+/// against this key are deleted and never installed.
+/// See LifeOS-Update-Setup.md.
 pub const UPDATE_PUBKEY_B64: &str =
-    "RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-pub const SIGNING_KEY_IS_PLACEHOLDER: bool = true;
+    "RWRcwO0Xi5N6Z/DkLuC2XdHEbDSbo1olMbvtUN5pOrKOCXjxcOTaBWgR";
+pub const SIGNING_KEY_IS_PLACEHOLDER: bool = false;
 
 /// Downloaded-and-verified exe waiting for Restart, beside the
 /// running exe (same folder = same volume = atomic rename).
@@ -932,7 +929,7 @@ mod tests {
         let dir = temp_dir("placeholder");
         let mut fetcher = FakeFetcher::default();
         let release = fake_release(&mut fetcher, b"test");
-        assert!(SIGNING_KEY_IS_PLACEHOLDER);
+        assert!(!SIGNING_KEY_IS_PLACEHOLDER);
         assert!(
             download_and_verify(&fetcher, &release, &dir, UPDATE_PUBKEY_B64, &mut |_, _| {})
                 .is_err()
