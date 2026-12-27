@@ -2,7 +2,7 @@
 //!
 //! Four roles, each a family name chosen in Settings and persisted in
 //! ui.layout: Title (note title + Markdown headings), Paragraph
-//! (rendered Markdown body), Interface (sidebar/tabs/panels/buttons —
+//! (rendered Markdown body), Interface (sidebar/panels/buttons —
 //! egui's Proportional family), Code (inline code, code blocks, source
 //! editor — egui's Monospace family). Default is Inter everywhere
 //! (Code keeps egui's bundled mono until a family is picked).

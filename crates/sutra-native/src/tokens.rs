@@ -78,10 +78,8 @@ pub const HIT_MIN: f32 = 28.0;
 pub const MOTION_HOVER_SECS: f32 = 0.120;
 /// Press button: down 1px and darkens.
 pub const MOTION_PRESS_SECS: f32 = 0.080;
-/// Switch tab/view: content fades in and rises 8px.
+/// Switch view: content fades in and rises 8px.
 pub const MOTION_VIEW_SECS: f32 = 0.220;
-/// Tab underline slides to the new tab.
-pub const MOTION_TAB_SECS: f32 = 0.220;
 /// Segmented control: highlight slides between segments.
 pub const MOTION_SEGMENT_SECS: f32 = 0.180;
 /// Popups and search: fade and rise 8px.
@@ -188,15 +186,6 @@ pub const TIMER_WRAP_PANEL_W: f32 = 260.0;
 /// Below this panel width the compact calendar's Today pill
 /// wraps to its own row (height estimate for §2.1 zones).
 pub const CALENDAR_HEADER_WRAP_PANEL_W: f32 = 268.0;
-/// Tab strip (Round 3 §2.7): equal gaps between tabs, and the
-/// close-button space reserved inside every closable tab at
-/// all times, so hover/active never shifts a tab. 18/24 are
-/// off the spacing scale by explicit spec, like BADGE_PAD_X.
-pub const TAB_GAP: f32 = 18.0;
-pub const TAB_CLOSE_RESERVE: f32 = 24.0;
-/// Icon (14) + gap (8) before the tab label.
-pub const TAB_ICON_SLOT: f32 = ICON_SM + S2;
-pub const TAB_LABEL_MAX: f32 = 130.0;
 /// To-do drawer (Round 3 §2.5): 420px, slides in from the
 /// right edge over the right column; the list stays visible.
 pub const DRAWER_W: f32 = 420.0;

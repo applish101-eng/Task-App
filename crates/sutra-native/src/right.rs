@@ -3,7 +3,7 @@
 //! that panel on top of the others (or removes it if already shown);
 //! panel headers drag to reorder, and the detach icon floats a panel
 //! as its own window that can be placed anywhere and re-docked.
-//! Board / Tasks icons after the separator open centre tabs as before.
+//! Board / Tasks icons after the separator open those centre views.
 //! Panels render the same task/event data as the centre; nothing here
 //! owns separate records. The timer keeps running while panels are
 //! closed or detached (state lives in the app, not the widget).

@@ -1367,27 +1367,58 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 let active = self.active_view();
-                // Top icon row only (Obsidian-style): Home / Search /
-                // New note left, appearance + collapse right. Words
-                // live in tooltips. Vault name is bottom-left now.
-                // Five 32px icon buttons need 160px + gaps; at
-                // the narrowest sidebar the appearance shortcut
-                // (also in Settings) steps aside instead of
-                // clipping the collapse button.
-                let show_appearance = ui.available_width() >= 176.0;
+                // Navigation icon rows (no tab strip, waa
+                // 2026-12-27): Home / Kanban / To Do / Calendar
+                // with the active view in warm fill + clay bar,
+                // collapse at the right; Search / New note /
+                // appearance on the second row. Words live in
+                // tooltips. Five 32px buttons + gaps need 176px;
+                // at the narrowest sidebar collapse steps down
+                // to the second row and appearance (also in
+                // Settings) steps aside instead of clipping.
+                let wide = ui.available_width() >= 176.0;
+                let nav = [
+                    (Icon::Home, "Home (Ctrl+H)", TabView::Home),
+                    (Icon::Board, "Kanban", TabView::Board),
+                    (Icon::Tasks, "To Do", TabView::Tasks),
+                    (Icon::Calendar, "Calendar", TabView::Calendar),
+                ];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = crate::tokens::S1;
-                    if components::icon_button_active(
-                        ui,
-                        &pal,
-                        Icon::Home,
-                        "Home (Ctrl+H)",
-                        active == TabView::Home,
-                    )
-                    .clicked()
-                    {
-                        it.go = Some(TabView::Home);
+                    for (icon, tip, view) in &nav {
+                        if components::icon_button_active(
+                            ui,
+                            &pal,
+                            *icon,
+                            tip,
+                            active == *view,
+                        )
+                        .clicked()
+                        {
+                            it.go = Some(view.clone());
+                        }
                     }
+                    if wide {
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if components::icon_button(
+                                    ui,
+                                    &pal,
+                                    Icon::PanelLeft,
+                                    "Collapse sidebar (Ctrl+Shift+B)",
+                                )
+                                .clicked()
+                                {
+                                    toggle_left = true;
+                                }
+                            },
+                        );
+                    }
+                });
+                ui.add_space(crate::tokens::S1);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = crate::tokens::S1;
                     if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)")
                         .clicked()
                     {
@@ -1399,41 +1430,43 @@ impl SutraApp {
                         it.new_note = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse sidebar (Ctrl+Shift+B)").clicked() {
-                            toggle_left = true;
-                        }
-                        let theme_icon = match self.appearance {
-                            Appearance::Light => Icon::Sun,
-                            Appearance::Dark => Icon::Moon,
-                            Appearance::Glass => Icon::Glass,
-                        };
-                        let theme_resp = if show_appearance {
-                            Some(components::icon_button(
+                        if wide {
+                            let theme_icon = match self.appearance {
+                                Appearance::Light => Icon::Sun,
+                                Appearance::Dark => Icon::Moon,
+                                Appearance::Glass => Icon::Glass,
+                            };
+                            let theme_resp = components::icon_button(
                                 ui,
                                 &pal,
                                 theme_icon,
                                 &format!("Appearance: {} — click to switch, right-click for options", self.appearance.name()),
-                            ))
-                        } else {
-                            None
-                        };
-                        if theme_resp.as_ref().is_some_and(|r| r.clicked()) {
-                            cycle_theme = true;
-                        }
-                        if let Some(theme_resp) = &theme_resp {
-                        theme_resp.context_menu(|ui| {
-                            for a in [Appearance::Light, Appearance::Dark, Appearance::Glass] {
-                                let label = if a == self.appearance {
-                                    format!("✓ {}", a.name())
-                                } else {
-                                    format!("   {}", a.name())
-                                };
-                                if ui.button(label).clicked() {
-                                    pick_appearance = Some(a);
-                                    ui.close_menu();
-                                }
+                            );
+                            if theme_resp.clicked() {
+                                cycle_theme = true;
                             }
-                        });
+                            theme_resp.context_menu(|ui| {
+                                for a in [Appearance::Light, Appearance::Dark, Appearance::Glass] {
+                                    let label = if a == self.appearance {
+                                        format!("✓ {}", a.name())
+                                    } else {
+                                        format!("   {}", a.name())
+                                    };
+                                    if ui.button(label).clicked() {
+                                        pick_appearance = Some(a);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        } else if components::icon_button(
+                            ui,
+                            &pal,
+                            Icon::PanelLeft,
+                            "Collapse sidebar (Ctrl+Shift+B)",
+                        )
+                        .clicked()
+                        {
+                            toggle_left = true;
                         }
                     });
                 });
@@ -2437,16 +2470,26 @@ impl SutraApp {
                         self.layout_dirty = true;
                     }
                     ui.separator();
-                    if components::icon_button_active(
-                        ui,
-                        &pal,
-                        Icon::Home,
-                        "Home (Ctrl+H)",
-                        self.active_view() == TabView::Home,
-                    )
-                    .clicked()
-                    {
-                        go = Some(TabView::Home);
+                    // Same navigation as the open sidebar:
+                    // with no tab strip the rail must still
+                    // reach every centre view.
+                    for (icon, tip, view) in [
+                        (Icon::Home, "Home (Ctrl+H)", TabView::Home),
+                        (Icon::Board, "Kanban", TabView::Board),
+                        (Icon::Tasks, "To Do", TabView::Tasks),
+                        (Icon::Calendar, "Calendar", TabView::Calendar),
+                    ] {
+                        if components::icon_button_active(
+                            ui,
+                            &pal,
+                            icon,
+                            tip,
+                            self.active_view() == view,
+                        )
+                        .clicked()
+                        {
+                            go = Some(view);
+                        }
                     }
                     if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)").clicked() {
                         self.open_search();
@@ -2454,8 +2497,7 @@ impl SutraApp {
                     if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)").clicked() {
                         create = true;
                     }
-                    // Today / Calendar / Tasks / Board: right panel
-                    // icons. Sync + help live in Settings.
+                    // Sync + help live in Settings.
                     let gear = components::icon_button(
                         ui,
                         &pal,

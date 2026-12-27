@@ -274,63 +274,41 @@ pub enum TabView {
     Tasks,
     Board,
     Calendar,
-    // Search is an overlay palette (Ctrl+K), never a tab.
+    // Search is an overlay palette (Ctrl+K), never a view.
 }
 
-/// Move a tab to a new index, keeping `active` pointing at
-/// the same tab. Index 0 (Home) is pinned: dragging it, or
-/// dropping anything onto/before it, is refused.
-pub fn move_tab(tabs: &mut Vec<TabView>, active: &mut usize, from: usize, to: usize) -> bool {
-    if from == 0 || to == 0 || from >= tabs.len() || to >= tabs.len() || from == to {
-        return false;
+/// The one centre view to restore from a persisted ui.tabs
+/// value: its active entry if that still exists, else Home.
+/// Pre-no-tabs builds saved several entries; the rest are
+/// dropped, not reopened behind the centre.
+pub fn restored_view(
+    tabs: &[TabView],
+    active: usize,
+    exists: impl Fn(&TabView) -> bool,
+) -> TabView {
+    match tabs.get(active) {
+        Some(view) if exists(view) => view.clone(),
+        _ => TabView::Home,
     }
-    let tab = tabs.remove(from);
-    tabs.insert(to, tab);
-    if *active == from {
-        *active = to;
-    } else if from < *active && to >= *active {
-        *active -= 1;
-    } else if from > *active && to <= *active {
-        *active += 1;
-    }
-    true
 }
 
 #[cfg(test)]
-mod tab_move_tests {
-    use super::{move_tab, TabView};
+mod restored_view_tests {
+    use super::{restored_view, TabView};
 
-    fn tabs() -> Vec<TabView> {
-        vec![TabView::Home, TabView::Tasks, TabView::Board, TabView::Calendar]
+    #[test]
+    fn only_the_active_entry_survives() {
+        let tabs = vec![TabView::Home, TabView::Board, TabView::Calendar];
+        assert_eq!(restored_view(&tabs, 2, |_| true), TabView::Calendar);
+        assert_eq!(restored_view(&tabs, 0, |_| true), TabView::Home);
     }
 
     #[test]
-    fn home_is_pinned_first() {
-        let (mut t, mut a) = (tabs(), 0);
-        assert!(!move_tab(&mut t, &mut a, 0, 2));
-        assert!(!move_tab(&mut t, &mut a, 2, 0));
-        assert_eq!(t, tabs());
-    }
-
-    #[test]
-    fn move_keeps_active_on_same_tab() {
-        // Drag the active tab right.
-        let (mut t, mut a) = (tabs(), 1);
-        assert!(move_tab(&mut t, &mut a, 1, 3));
-        assert_eq!(t[3], TabView::Tasks);
-        assert_eq!(a, 3);
-        // Drag another tab across the active one, both ways.
-        let (mut t, mut a) = (tabs(), 2);
-        assert!(move_tab(&mut t, &mut a, 1, 3));
-        assert_eq!(t[a], TabView::Board);
-        let (mut t, mut a) = (tabs(), 1);
-        assert!(move_tab(&mut t, &mut a, 3, 1));
-        assert_eq!(t[a], TabView::Tasks);
-        // No-op and out-of-range moves change nothing.
-        let (mut t, mut a) = (tabs(), 1);
-        assert!(!move_tab(&mut t, &mut a, 1, 1));
-        assert!(!move_tab(&mut t, &mut a, 1, 9));
-        assert_eq!(t, tabs());
+    fn missing_or_out_of_range_lands_home() {
+        let tabs = vec![TabView::Home, TabView::Note("gone.md".into())];
+        assert_eq!(restored_view(&tabs, 1, |_| false), TabView::Home);
+        assert_eq!(restored_view(&tabs, 9, |_| true), TabView::Home);
+        assert_eq!(restored_view(&[], 0, |_| true), TabView::Home);
     }
 }
 
@@ -490,7 +468,12 @@ pub struct SutraApp {
     pub tasks: Vec<TaskOut>,
     pub events: Vec<EventOut>,
 
-    // Centre tabs
+    // Centre view: no tab strip (waa, 2026-12-27). `tabs`
+    // holds exactly one entry — the current view — kept in
+    // this shape so ui.tabs persistence and the rename /
+    // delete / vault-switch sweeps keep working unchanged.
+    // Opening anything replaces the entry; nothing piles up
+    // behind the centre.
     pub tabs: Vec<TabView>,
     pub active_tab: usize,
     pub recents: Vec<String>,
@@ -673,7 +656,8 @@ pub struct SutraApp {
     pub bg: crate::background::BgState,
     /// Settings → Appearance → "Hide title bar" (Ctrl+Shift+H),
     /// persisted in ui.layout. When on, the OS decorations go
-    /// away and the tab strip / window edges take over moving,
+    /// away and a slim drag edge at the centre top / the
+    /// window edges take over moving,
     /// maximising and resizing (main.rs + centre.rs).
     pub hide_title_bar: bool,
     /// Settings → Appearance → Animations: Off / Subtle /
@@ -735,9 +719,7 @@ pub struct SutraApp {
     /// Persisted in ui.layout under panels.cal_month
     /// ("auto" | "month" | "week").
     pub cal_month_choice: Option<bool>,
-    /// Tab drag-to-reorder in flight: (tab index, x offset).
-    /// Home (index 0) is pinned and never starts a drag.
-    pub tab_drag: Option<(usize, f32)>,
+
 
     // Centre views
     pub full_cal: CalState,
@@ -1115,7 +1097,6 @@ impl SutraApp {
             panel_detached: Vec::new(),
             panel_folded: std::collections::HashSet::new(),
             cal_month_choice: None,
-            tab_drag: None,
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
@@ -1788,7 +1769,7 @@ impl SutraApp {
                         \n\
                         Everything you write is stored in a local SQLite database on this computer. \
                         No account, no cloud.\n\
-                        Left: your pages and navigation. Centre: open pages in tabs. \
+                        Left: your navigation and notes. Centre: one view at a time. \
                         Right: today's calendar, to-dos and focus timer.";
             let blocks: Vec<BlockIn> = body
                 .lines()
@@ -2130,13 +2111,15 @@ impl SutraApp {
         self.layout_dirty = false;
     }
 
-    /// Apply the persisted tab set once pages are loaded: page tabs pointing
-    /// at deleted pages are dropped, Home is guaranteed first.
+    /// Apply the persisted centre view once pages are loaded.
+    /// Older builds saved a whole tab set in ui.tabs; only its
+    /// active entry survives (no tab strip any more), and a
+    /// deleted page / missing note lands on Home.
     fn restore_tabs(&mut self) {
-        let Some((mut tabs, active)) = self.pending_tabs.take() else {
+        let Some((tabs, active)) = self.pending_tabs.take() else {
             return;
         };
-        tabs.retain(|t| match t {
+        let view = restored_view(&tabs, active, |t| match t {
             TabView::Page(id) => self.pages.iter().any(|p| &p.id == id),
             TabView::Note(rel) => self
                 .vault
@@ -2144,14 +2127,8 @@ impl SutraApp {
                 .is_some_and(|v| v.note_exists(rel)),
             _ => true,
         });
-        if !matches!(tabs.first(), Some(TabView::Home)) {
-            tabs.insert(0, TabView::Home);
-        }
-        if tabs.is_empty() {
-            tabs.push(TabView::Home);
-        }
-        self.tabs = tabs;
-        self.active_tab = active.min(self.tabs.len() - 1);
+        self.tabs = vec![view];
+        self.active_tab = 0;
         match self.active_view() {
             TabView::Page(id) => {
                 self.load_page(&id);
@@ -2342,7 +2319,7 @@ impl SutraApp {
             .unwrap_or_else(|| "Page".to_string())
     }
 
-    // ---------- tabs ----------
+    // ---------- centre view (no tab strip) ----------
 
     pub fn active_view(&self) -> TabView {
         self.tabs
@@ -2351,25 +2328,41 @@ impl SutraApp {
             .unwrap_or(TabView::Home)
     }
 
-    /// Open a view, or activate its existing tab (never a duplicate).
+    /// Open a view: it replaces whatever the centre showed
+    /// (there is no tab strip to keep the old one in).
+    /// Re-opening the current view reloads it, as activating
+    /// its tab used to.
     pub fn open_view(&mut self, view: TabView) {
-        if let Some(pos) = self.tabs.iter().position(|t| t == &view) {
-            self.activate_tab(pos);
-            return;
+        // Flush the outgoing note/page before replacing it,
+        // exactly as switching tabs did (activate_tab's own
+        // flush then no-ops).
+        let reopening_current = self.active_view() == view;
+        self.flush_note_title();
+        if self.dirty {
+            self.save_current();
         }
-        self.tabs.push(view.clone());
+        // A title flush may have renamed the very note being
+        // re-opened; follow it to its new path.
+        let view = match (&view, &self.open_note) {
+            (TabView::Note(rel), Some(open))
+                if reopening_current && rel != open =>
+            {
+                TabView::Note(open.clone())
+            }
+            _ => view,
+        };
+        self.tabs = vec![view];
         self.layout_dirty = true;
-        let pos = self.tabs.len() - 1;
-        self.activate_tab(pos);
+        self.activate_tab(0);
     }
 
     pub fn activate_tab(&mut self, pos: usize) {
         if pos >= self.tabs.len() {
             return;
         }
-        // Leaving a page tab: persist pending edits first.
+        // Leaving a page/note: persist pending edits first.
         // A typed-but-uncommitted note title renames its file
-        // here too, so switching tabs never loses it.
+        // here too, so switching views never loses it.
         self.flush_note_title();
         if self.dirty {
             self.save_current();
@@ -2429,21 +2422,17 @@ impl SutraApp {
         }
         self.tabs.remove(pos);
         self.layout_dirty = true;
+        if self.tabs.is_empty() {
+            // The open view went away (e.g. its page was
+            // archived): land on Home, never on nothing.
+            self.tabs.push(TabView::Home);
+        }
         if self.active_tab >= self.tabs.len() {
-            self.active_tab = self.tabs.len().saturating_sub(1);
+            self.active_tab = self.tabs.len() - 1;
         } else if pos < self.active_tab {
             self.active_tab -= 1;
         }
         self.sync_editor_to_active();
-    }
-
-    /// Drag-to-reorder tabs (Round 3 §2.7). Home stays pinned
-    /// first: it cannot be dragged and nothing can land before
-    /// it. The new order persists through save_layout (ui.tabs).
-    pub fn reorder_tab(&mut self, from: usize, to: usize) {
-        if move_tab(&mut self.tabs, &mut self.active_tab, from, to) {
-            self.layout_dirty = true;
-        }
     }
 
     fn touch_recent(&mut self, page_id: &str) {
@@ -2792,10 +2781,13 @@ impl SutraApp {
             let _ = db.delete_page(id);
         }
         if let Some(pos) = self.tabs.iter().position(|t| t == &TabView::Page(id.to_string())) {
-            // Remove directly: close_tab would try to load neighbours first.
+            // Remove directly: close_tab would save first.
             self.tabs.remove(pos);
+            if self.tabs.is_empty() {
+                self.tabs.push(TabView::Home);
+            }
             if self.active_tab >= self.tabs.len() {
-                self.active_tab = self.tabs.len().saturating_sub(1);
+                self.active_tab = self.tabs.len() - 1;
             } else if pos < self.active_tab {
                 self.active_tab -= 1;
             }
@@ -3093,7 +3085,7 @@ impl SutraApp {
             .is_some_and(|v| v.root != root);
         if changed {
             // Persist pending note edits into the old vault first,
-            // then close its note tabs (other tabs stay).
+            // then close its note view if it is open.
             if self.dirty && self.open_note.is_some() {
                 self.save_current();
             }
@@ -3263,7 +3255,7 @@ impl SutraApp {
         }
     }
 
-    /// Commit an inline tree rename; open tabs and the editor follow.
+    /// Commit an inline tree rename; the open view and editor follow.
     pub fn vault_commit_rename(&mut self) {
         let Some((rel, raw)) = self.vault_renaming.take() else {
             return;
@@ -3321,7 +3313,7 @@ impl SutraApp {
         }
     }
 
-    /// Delete = move into vault/.trash (recoverable). Closes affected tabs.
+    /// Delete = move into vault/.trash (recoverable). Closes the note view if open.
     pub fn vault_delete(&mut self, rel: &str) {
         let Some(vault) = self.vault.clone() else { return };
         // Persist pending edits first so the trashed copy is current.
@@ -4496,7 +4488,7 @@ impl SutraApp {
         settings_helper(
             ui,
             pal,
-            "No logo or window buttons. Drag the empty part of the tab strip to move the window, double-click it to maximise, drag the window edges to resize, Alt+F4 to close. Ctrl+Shift+H brings the title bar back.",
+            "No logo or window buttons. Drag the top edge of the centre to move the window, double-click it to maximise, drag the window edges to resize, Alt+F4 to close. Ctrl+Shift+H brings the title bar back.",
         );
 
         // ---- Background (Phase 2): theme / solid / image ----
@@ -4813,8 +4805,8 @@ impl SutraApp {
             ("Ctrl+B", "Bold (in the editor)"),
             ("Ctrl+Shift+B", "Toggle left sidebar"),
             ("Ctrl+Shift+H", "Hide / show title bar"),
-            ("Drag tab strip", "Move window (title bar hidden)"),
-            ("Double-click tab strip", "Maximise (title bar hidden)"),
+            ("Drag centre top edge", "Move window (title bar hidden)"),
+            ("Double-click centre top edge", "Maximise (title bar hidden)"),
             ("Alt+F4", "Close window"),
             ("Click a block", "Edit it in place; Esc to finish"),
             ("Drag a Kanban card", "Move it; Done column = complete"),
@@ -5020,7 +5012,7 @@ fn highlighted_job(
 impl SutraApp {
     /// Ctrl+K search palette (skill §9): 560 wide, top at ~15% of
     /// the window, scrim behind, footer hints. Empty query shows
-    /// recent tabs/notes plus actions; "Open calendar" is an
+    /// current view/recent notes plus actions; "Open calendar" is an
     /// action item so the centre Calendar is always reachable.
     /// Arrows + Enter, Esc closes, click opens.
     pub fn search_overlay(&mut self, ctx: &egui::Context) {
@@ -5053,8 +5045,8 @@ impl SutraApp {
         };
         let mut hits: Vec<Hit> = Vec::new();
         if empty_query {
-            // Recent items: open tabs (most recent last in the
-            // strip, so reverse), then recent pages not open.
+            // Recent items: the current view first, then recent
+            // pages/notes not open.
             let mut seen: Vec<String> = Vec::new();
             for tab in self.tabs.iter().rev() {
                 if *tab == TabView::Home {
@@ -5075,9 +5067,9 @@ impl SutraApp {
                         rel.clone(),
                     ),
                     TabView::Page(id) => (self.page_title(id), "Recent".to_string()),
-                    TabView::Tasks => ("To Do".to_string(), "Recent tab".to_string()),
-                    TabView::Board => ("Kanban".to_string(), "Recent tab".to_string()),
-                    TabView::Calendar => ("Calendar".to_string(), "Recent tab".to_string()),
+                    TabView::Tasks => ("To Do".to_string(), "Current view".to_string()),
+                    TabView::Board => ("Kanban".to_string(), "Current view".to_string()),
+                    TabView::Calendar => ("Calendar".to_string(), "Current view".to_string()),
                     TabView::Home => unreachable!(),
                 };
                 let note_rel = match tab {

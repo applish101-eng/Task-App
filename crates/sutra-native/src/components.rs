@@ -92,9 +92,11 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Res
     icon_button_active(ui, pal, icon, tooltip, false)
 }
 
-/// Icon button with an active state (raised warm fill + cream
-/// icon), for icon tab rows where the open view must read at a
-/// glance.
+/// Icon button with an active state (warm fill + cream icon
+/// + a clay bar under the icon), for the sidebar navigation
+/// row and right-panel toggles, where the open view/panel
+/// must read at a glance — with no tab strip, this is the
+/// centre's only "you are here" mark.
 pub fn icon_button_active(
     ui: &mut Ui,
     pal: &Palette,
@@ -134,6 +136,15 @@ pub fn icon_button_active(
                 pal.secondary
             },
         );
+        if active {
+            // Clay bar: shape as well as fill, so the active
+            // view never reads by colour alone (skill §6).
+            let bar = Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 3.0),
+                egui::vec2(16.0, 2.0),
+            );
+            ui.painter().rect_filled(bar, 1.0, pal.accent);
+        }
     });
     resp.on_hover_text(tooltip)
 }

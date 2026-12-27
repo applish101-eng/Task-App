@@ -214,7 +214,7 @@ impl eframe::App for SutraApp {
         // Part B: collect update check/download progress.
         self.poll_update(ctx);
         // Step 3: note metadata + image textures (background
-        // reads for sidebar/tab/search icons and covers).
+        // reads for sidebar/search icons and covers).
         self.poll_note_meta_images(ctx);
 
         // Sync: collect finished sessions and notice incoming changes.
