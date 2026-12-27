@@ -92,6 +92,11 @@ pub struct Palette {
     pub text: Color32,
     pub secondary: Color32,
     pub muted: Color32,
+    /// Meta text on the canvas (B12: a palette role, not a fixed
+    /// token, so a custom background can adjust it to 4.5:1).
+    pub meta: Color32,
+    /// Error message text (B12 palette role, same reason).
+    pub error: Color32,
     pub border: Color32,
     pub accent: Color32,
     /// Selected-row fill: raised warm tone, never a colour tint.
@@ -134,6 +139,8 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: color::TEXT,
             secondary: color::TEXT_2,
             muted: color::TEXT_MUTED,
+            meta: color::meta_on_canvas(true),
+            error: color::error_text(true),
             border: color::DIVIDER, // barely-there warm grey (opaque: alpha borders render bright via glow)
             accent: color::CLAY,
             accent_bg: color::ACCENT_BG,
@@ -164,6 +171,8 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: INK,
             secondary: color::TEXT_2_LIGHT,
             muted: color::TEXT_MUTED,
+            meta: color::meta_on_canvas(false),
+            error: color::error_text(false),
             border: rgba(0x3D, 0x39, 0x29, 28),
             accent: ACCENT_STRONG,
             accent_bg: rgba(0xE8, 0xE6, 0xDC, 210),
@@ -194,6 +203,8 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             text: INK,
             secondary: color::TEXT_2_LIGHT,
             muted: color::TEXT_MUTED,
+            meta: color::meta_on_canvas(false),
+            error: color::error_text(false),
             border: Color32::from_rgb(0xE4, 0xE2, 0xD9),
             // Deeper clay on ivory for link/accent readability.
             accent: ACCENT_STRONG,

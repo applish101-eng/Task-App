@@ -710,6 +710,21 @@ fn render_runs(
     flush(ui, &mut segment);
 }
 
+/// Top of an inline-code chip in a galley row (B10): chip
+/// centre on the optical centre of the line — first glyph
+/// baseline minus a third of the font size.
+fn chip_top(row: &egui::epaint::text::Row, font_size: f32, chip_h: f32) -> f32 {
+    let baseline = row
+        .glyphs
+        .iter()
+        .find(|g| !g.chr.is_whitespace())
+        .map(|g| g.pos.y)
+        .unwrap_or(row.rect.center().y);
+    baseline
+        - crate::components::optical_centre_above_baseline(font_size)
+        - chip_h / 2.0
+}
+
 fn render_galley(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -780,11 +795,15 @@ fn render_galley(
         egui::Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
-    // Inline-code chip backgrounds: one rect per row-span of code
-    // glyphs, centred in the line box.
+    // Inline-code chip backgrounds: one rect per row-span of
+    // code glyphs, centred on the text line's optical centre
+    // (B10). Centring on the line box put the chip ~2px low:
+    // the box includes descender space below the baseline, so
+    // the code glyphs sat high inside their own chip. Centre
+    // on baseline - 0.35 * font size instead, like B11.
     if code_sections.iter().any(|c| *c) {
         let chip_bg = if pal.dark { pal.surface } else { pal.faint };
-        let chip_h = (role.line_height - tokens::S1).min(tokens::TYPE_SOURCE.line_height);
+        let chip_h = (role.line_height - tokens::S2).min(tokens::TYPE_SOURCE.line_height);
         for row in &galley.rows {
             let mut span: Option<(f32, f32)> = None;
             for glyph in &row.glyphs {
@@ -801,8 +820,7 @@ fn render_galley(
                     });
                 } else if let Some((a, b)) = span.take() {
                     let chip = egui::Rect::from_min_size(
-                        rect.min
-                            + egui::vec2(a, row.rect.center().y - chip_h / 2.0),
+                        rect.min + egui::vec2(a, chip_top(row, role.size, chip_h)),
                         egui::vec2(b - a, chip_h),
                     );
                     ui.painter()
@@ -811,7 +829,7 @@ fn render_galley(
             }
             if let Some((a, b)) = span {
                 let chip = egui::Rect::from_min_size(
-                    rect.min + egui::vec2(a, row.rect.center().y - chip_h / 2.0),
+                    rect.min + egui::vec2(a, chip_top(row, role.size, chip_h)),
                     egui::vec2(b - a, chip_h),
                 );
                 ui.painter()
@@ -941,8 +959,12 @@ fn render_block(
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(*depth as f32 * tokens::S6);
                 // Marker slot: one body line tall, marker centred
-                // on the first line (26/2) optically.
-                let line_c = tokens::TYPE_BODY.line_height / 2.0;
+                // on the first line's optical centre (B11):
+                // baseline sits ~19px into the 26px line box,
+                // optical centre a third of 16px above it, i.e.
+                // ~10px from the top — not the 13px line-box
+                // centre, which put boxes ~3px below the words.
+                let line_c = tokens::TYPE_BODY.line_height / 2.0 - 3.0;
                 match marker {
                     Marker::Bullet => {
                         let (rect, _) = ui.allocate_exact_size(
@@ -952,7 +974,7 @@ fn render_block(
                         ui.painter().circle_filled(
                             egui::pos2(rect.left() + tokens::S2, rect.top() + line_c),
                             2.5,
-                            tokens::color::meta_on_canvas(pal.dark),
+                            pal.meta,
                         );
                     }
                     Marker::Number(n) => {
@@ -1120,7 +1142,7 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, text: &str, hide_leading_h1: boo
             RichText::new("Nothing here yet — switch to Source and start writing.")
                 .size(tokens::TYPE_BODY.size)
                 .family(egui::FontFamily::Name("Paragraph-Italic".into()))
-                .color(tokens::color::meta_on_canvas(pal.dark)),
+                .color(pal.meta),
         );
         return;
     }

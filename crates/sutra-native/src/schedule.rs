@@ -125,45 +125,74 @@ impl SutraApp {
             .collect();
         let mut open_task: Option<String> = None;
         if !overdue.is_empty() {
+            // B7 (step-1 minimal; the Overdue column is step 2
+            // §2.3): a compact strip, not a large clay block.
+            // Quiet faint ground, "Overdue" + small clay count,
+            // chips wrap to the next line (capped to the strip
+            // width) instead of running off the right edge cut.
+            // The chip area caps at two rows and scrolls inside
+            // so many overdue items cannot grow the strip.
             egui::Frame::none()
-                .fill(pal.pink)
+                .fill(pal.faint)
                 .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                .inner_margin(egui::Margin::symmetric(
+                    crate::tokens::S3,
+                    crate::tokens::S2,
+                ))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = crate::tokens::S2;
                         ui.label(
-                            RichText::new(format!("Overdue · {}", overdue.len()))
-                                .size(12.5)
+                            RichText::new("Overdue")
+                                .size(crate::tokens::TYPE_UI.size)
                                 .strong()
-                                .color(crate::theme::DANGER),
+                                .color(pal.text),
                         );
-                        egui::ScrollArea::horizontal()
-                            .id_salt("overdue_scroll")
-                            .auto_shrink([true, true])
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    for t in &overdue {
-                                        let label = match &t.due_date {
-                                            Some(d) => crate::board::due_label(d)
-                                                .map(|l| format!("{} · {}", t.title, l))
-                                                .unwrap_or_else(|| t.title.clone()),
-                                            None => t.title.clone(),
-                                        };
-                                        if components::chip_button(
-                                            ui,
-                                            &pal,
-                                            &label,
-                                            false,
-                                            Some(pal.surface),
-                                        )
-                                        .clicked()
-                                        {
-                                            open_task = Some(t.id.clone());
-                                        }
-                                    }
-                                });
-                            });
+                        let badge = crate::tokens::due_badge(
+                            crate::tokens::DueState::Overdue2Plus,
+                            pal.dark,
+                        );
+                        components::badge_pill(
+                            ui,
+                            badge.bg,
+                            badge.fg,
+                            &format!("{}", overdue.len()),
+                        );
                     });
+                    ui.add_space(crate::tokens::S2);
+                    let strip_w = ui.available_width();
+                    egui::ScrollArea::vertical()
+                        .id_salt("overdue_scroll")
+                        .max_height(2.0 * crate::tokens::CONTROL_H + crate::tokens::S2)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(
+                                    crate::tokens::S2,
+                                    crate::tokens::S2,
+                                );
+                                for t in &overdue {
+                                    let label = match &t.due_date {
+                                        Some(d) => crate::board::due_label(d)
+                                            .map(|l| format!("{} \u{00b7} {}", t.title, l))
+                                            .unwrap_or_else(|| t.title.clone()),
+                                        None => t.title.clone(),
+                                    };
+                                    if components::chip_button_capped(
+                                        ui,
+                                        &pal,
+                                        &label,
+                                        false,
+                                        Some(pal.surface),
+                                        strip_w,
+                                    )
+                                    .clicked()
+                                    {
+                                        open_task = Some(t.id.clone());
+                                    }
+                                }
+                            });
+                        });
                 });
             ui.add_space(12.0);
         }
@@ -523,8 +552,13 @@ impl SutraApp {
                         // One ROW_H row, hover fades in; the
                         // shared checkbox draws its tick and the
                         // title strikes through (200ms).
+                        // Reserve scrollbar room so the priority
+                        // dot at the right edge is never cut.
                         let (row_rect, row_resp) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+                            egui::vec2(
+                                ui.available_width() - crate::tokens::S3,
+                                crate::tokens::ROW_H,
+                            ),
                             egui::Sense::hover(),
                         );
                         let hover_t = crate::motion::hover_t(
@@ -554,8 +588,10 @@ impl SutraApp {
                                 ),
                                 egui::Sense::click(),
                             );
+                            // B11: optical centre of the title
+                            // line, ~2px above the row centre.
                             let box_rect = egui::Rect::from_center_size(
-                                hit.center(),
+                                egui::pos2(hit.center().x, hit.center().y - 2.0),
                                 egui::vec2(16.0, 16.0),
                             );
                             let check_t = components::paint_checkbox(
@@ -585,7 +621,7 @@ impl SutraApp {
                                     resp.rect.left()
                                         ..=(resp.rect.left()
                                             + resp.rect.width() * strike_t),
-                                    resp.rect.center().y,
+                                    resp.rect.center().y - 2.0,
                                     egui::Stroke::new(1.0_f32, pal.secondary),
                                 );
                             }

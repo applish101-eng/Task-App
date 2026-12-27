@@ -120,6 +120,47 @@ enum CalAction {
     CommitDrag { id: String, day_delta: i64, min_delta: i64 },
 }
 
+/// Scroll offset that puts the now-line about one third from
+/// the top of the time-grid viewport (B6), clamped to the
+/// scrollable range so the label is never cut at either end.
+/// `now_min` is minutes after midnight; the grid is 24*HOUR_H.
+pub fn now_scroll_offset(now_min: f32, viewport_h: f32) -> f32 {
+    let now_y = now_min / 60.0 * HOUR_H;
+    let max = (24.0 * HOUR_H - viewport_h).max(0.0);
+    (now_y - viewport_h / 3.0).clamp(0.0, max)
+}
+
+#[cfg(test)]
+mod now_scroll_tests {
+    use super::{now_scroll_offset, HOUR_H};
+
+    #[test]
+    fn now_sits_one_third_from_top() {
+        let viewport = 420.0;
+        for now_min in [360.0, 600.0, 780.0, 900.0] {
+            let off = now_scroll_offset(now_min, viewport);
+            let y_in_view = now_min / 60.0 * HOUR_H - off;
+            assert!(
+                (y_in_view - viewport / 3.0).abs() < 0.5,
+                "now {now_min}: y {y_in_view} vs {}",
+                viewport / 3.0
+            );
+        }
+    }
+
+    #[test]
+    fn early_and_late_now_never_cut_the_label() {
+        let viewport = 420.0;
+        // 00:30: cannot scroll above 0; label fully visible.
+        assert_eq!(now_scroll_offset(30.0, viewport), 0.0);
+        // 23:30: clamped to the bottom; label above the fold.
+        let off = now_scroll_offset(1410.0, viewport);
+        let y = 1410.0 / 60.0 * HOUR_H - off;
+        // Pill is 20 high centred on the line: fully inside.
+        assert!(y > 10.0 && y < viewport - 10.0, "y {y}");
+    }
+}
+
 impl SutraApp {
     fn week_days(&self) -> [AdDate; 7] {
         let start = add_days(self.cal_anchor, -(weekday_idx(self.cal_anchor) as i64));
@@ -296,7 +337,7 @@ impl SutraApp {
                     ui.label(
                         RichText::new(self.cal_secondary_line())
                             .size(tokens::TYPE_CAPTION.size)
-                            .color(color::meta_on_canvas(pal.dark)),
+                            .color(pal.meta),
                     );
                 }
             });
@@ -490,7 +531,7 @@ impl SutraApp {
             + tokens::TYPE_UI.line_height
             + tokens::TYPE_CAPTION.line_height
             + tokens::S1;
-        let meta = color::meta_on_canvas(pal.dark);
+        let meta = pal.meta;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             ui.allocate_exact_size(egui::vec2(GUTTER_W, header_h), egui::Sense::hover());
@@ -535,7 +576,7 @@ impl SutraApp {
                                 f.layout_no_wrap(
                                     month.to_string(),
                                     role.font_id(),
-                                    color::today_word(pal.dark),
+                                    pal.accent, // B12: palette-adjusted, not a fixed token
                                 )
                             }))
                         };
@@ -572,7 +613,7 @@ impl SutraApp {
                                 start_x + disc_d + tokens::S2,
                                 cy - g.size().y / 2.0,
                             );
-                            p.galley(mon_pos, g, color::today_word(pal.dark));
+                            p.galley(mon_pos, g, pal.accent);
                         }
                     } else {
                         let label = if month.is_empty() {
@@ -941,13 +982,13 @@ impl SutraApp {
                     p.hline(
                         (rect.left() + GUTTER_W)..=rect.right(),
                         y,
-                        egui::Stroke::new(1.0, blend(crate::theme::ACCENT, pal.workspace, 0.55)),
+                        egui::Stroke::new(1.0, pal.accent),
                     );
                     for (di, day) in days.iter().enumerate() {
                         if *day == today {
                             let x = rect.left() + GUTTER_W + di as f32 * col_w;
-                            p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, crate::theme::ACCENT));
-                            p.circle_filled(egui::pos2(x + 3.0, y), 3.0, crate::theme::ACCENT);
+                            p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, pal.accent));
+                            p.circle_filled(egui::pos2(x + 3.0, y), 3.0, pal.accent);
                         }
                     }
                     // Time pill in the gutter, today-disc colours
@@ -1081,8 +1122,17 @@ impl SutraApp {
                 }
             });
         if self.cal_scroll_pending {
+            // B6: on open, scroll so the now-line sits about
+            // one third from the top (was a fixed 6:30 offset,
+            // which left the now-label cut at the bottom later
+            // in the day).
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
             let mut state = out.state;
-            state.offset.y = 6.5 * HOUR_H;
+            state.offset.y = now_scroll_offset(now_min, out.inner_rect.height());
             state.store(ui.ctx(), out.id);
             self.cal_scroll_pending = false;
         }
@@ -1433,7 +1483,7 @@ impl SutraApp {
                         ui.label(
                             RichText::new(err.clone())
                                 .size(tokens::TYPE_CAPTION.size)
-                                .color(color::error_text(pal.dark)),
+                                .color(pal.error),
                         );
                     }
                     ui.add_space(tokens::S3);

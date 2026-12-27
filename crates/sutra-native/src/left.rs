@@ -425,7 +425,7 @@ impl SutraApp {
                                             "Vault folder missing:\n{path}\nUse the vault switcher below to open or create a vault."
                                         ))
                                         .size(12.0)
-                                        .color(crate::tokens::color::error_text(pal.dark)),
+                                        .color(pal.error),
                                     );
                                 } else {
                                     ui.label(

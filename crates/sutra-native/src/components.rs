@@ -28,7 +28,7 @@ pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.label(
         egui::RichText::new(text)
             .size(tokens::TYPE_CAPTION.size)
-            .color(tokens::color::meta_on_canvas(pal.dark))
+            .color(pal.meta)
             .strong(),
     );
     ui.add_space(tokens::S2);
@@ -147,6 +147,19 @@ struct ButtonTone {
 }
 
 fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>) -> Response {
+    painted_button_capped(ui, label, tone, width, f32::INFINITY)
+}
+
+/// `painted_button` with a hard outer-width cap: a long label
+/// truncates inside the cap instead of widening its container
+/// (B4/B7: chips must never push a card or strip wider).
+fn painted_button_capped(
+    ui: &mut Ui,
+    label: &str,
+    tone: ButtonTone,
+    width: Option<f32>,
+    max_w: f32,
+) -> Response {
     let font = tokens::TYPE_UI.font_id();
     let w = match width {
         Some(w) => w,
@@ -156,7 +169,8 @@ fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>
                 .x
                 + 2.0 * tokens::CONTROL_PAD_X
         }
-    };
+    }
+    .min(max_w);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
     let fill = motion::state_fill(
         ui,
@@ -279,7 +293,7 @@ pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
 /// never a raw egui button with its own metrics.
 pub fn danger_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     let mut tone = secondary_tone(pal);
-    tone.text = tokens::color::error_text(pal.dark);
+    tone.text = pal.error;
     painted_button(ui, label, tone, None)
 }
 
@@ -293,6 +307,19 @@ pub fn chip_button(
     label: &str,
     selected: bool,
     selected_fill: Option<Color32>,
+) -> Response {
+    chip_button_capped(ui, pal, label, selected, selected_fill, f32::INFINITY)
+}
+
+/// Chip-button that never exceeds `max_w` outer width; the label
+/// truncates with an ellipsis inside the cap (B7 overdue strip).
+pub fn chip_button_capped(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    selected: bool,
+    selected_fill: Option<Color32>,
+    max_w: f32,
 ) -> Response {
     let tone = if selected {
         ButtonTone {
@@ -313,7 +340,7 @@ pub fn chip_button(
             hover_text: Some(pal.text),
         }
     };
-    painted_button(ui, label, tone, None)
+    painted_button_capped(ui, label, tone, None, max_w)
 }
 
 /// The one shared single-line input (Final Phase 2): 32 high,
@@ -464,6 +491,25 @@ pub fn paint_checkbox(
     t
 }
 
+/// Optical centre of a text line, relative to its baseline:
+/// cap/x-height sits above the baseline, so the visual centre
+/// is about a third of the font size above it — not the line
+/// box centre, which includes descender space below (B11:
+/// boxes centred on the line box sat below the words).
+pub fn optical_centre_above_baseline(font_size: f32) -> f32 {
+    font_size * 0.35
+}
+
+/// First-line baseline of a laid-out galley (glyph pos.y is the
+/// baseline), or None for an empty galley.
+pub fn galley_baseline(galley: &egui::text::Galley) -> Option<f32> {
+    galley
+        .rows
+        .first()
+        .and_then(|r| r.glyphs.iter().find(|g| !g.chr.is_whitespace()))
+        .map(|g| g.pos.y)
+}
+
 /// The one shared checkbox row: CONTROL_H high, 16 box in a
 /// HIT_MIN hit area, S2 gap, TYPE_UI label. Returns true when
 /// clicked (the caller flips the value). Replaces every raw
@@ -476,8 +522,11 @@ pub fn checkbox(ui: &mut Ui, pal: &Palette, checked: bool, label: &str) -> bool 
         .x;
     let w = tokens::HIT_MIN + tokens::S2 + text_w;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
+    // B11: centre the box on the label's optical centre, which
+    // sits above the row centre (descender space is below the
+    // baseline); measured 2px at TYPE_UI.
     let box_rect = Rect::from_center_size(
-        egui::pos2(rect.left() + tokens::HIT_MIN / 2.0, rect.center().y),
+        egui::pos2(rect.left() + tokens::HIT_MIN / 2.0, rect.center().y - 2.0),
         egui::vec2(16.0, 16.0),
     );
     paint_checkbox(ui, pal, box_rect, checked, resp.hovered(), resp.id);
@@ -498,19 +547,42 @@ pub fn checkbox(ui: &mut Ui, pal: &Palette, checked: bool, label: &str) -> bool 
 /// padding, caption text centred on the pill. Count badges and
 /// due badges are this same pill with different colours.
 pub fn badge_pill(ui: &mut Ui, bg: Color32, fg: Color32, text: &str) {
+    badge_pill_capped(ui, bg, fg, text, ui.available_width())
+}
+
+/// Badge pill with a hard outer-width cap (B4): a long due-range
+/// label truncates inside the cap instead of widening its card.
+pub fn badge_pill_capped(ui: &mut Ui, bg: Color32, fg: Color32, text: &str, max_w: f32) {
     let font = FontId::proportional(tokens::TYPE_CAPTION.size);
-    let text_w = ui
-        .fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), fg))
-        .size()
-        .x;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(text_w + 2.0 * tokens::BADGE_PAD_X, tokens::BADGE_H),
-        Sense::hover(),
-    );
+    let measure = |ui: &Ui, t: &str| {
+        ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), fg))
+            .size()
+            .x
+    };
+    let cap = if max_w.is_finite() && max_w > 0.0 {
+        max_w
+    } else {
+        f32::INFINITY
+    };
+    let mut shown = text.to_string();
+    if measure(ui, &shown) + 2.0 * tokens::BADGE_PAD_X > cap {
+        // Ellipsis-truncate by characters until it fits the cap.
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            shown = chars.iter().collect::<String>() + "…";
+            if measure(ui, &shown) + 2.0 * tokens::BADGE_PAD_X <= cap {
+                break;
+            }
+        }
+    }
+    let text_w = measure(ui, &shown);
+    let w = (text_w + 2.0 * tokens::BADGE_PAD_X).min(cap);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, tokens::BADGE_H), Sense::hover());
     ui.painter()
         .rect_filled(rect, tokens::BADGE_H / 2.0, bg);
     ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, text, font, fg);
+        .text(rect.center(), Align2::CENTER_CENTER, shown, font, fg);
 }
 
 /// Count badge beside a column/group title: the shared pill in
@@ -710,68 +782,30 @@ pub fn task_row_due(
         false,
         ui.rect_contains_pointer(rect),
     );
-    // Checkbox: 16 visual, HIT_MIN hit, both centred on the row —
-    // the title's single line is centred too, so box and text
-    // share one optical centre (skill §2).
-    let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, rect.center().y);
-    let hit = Rect::from_center_size(cb_center, egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN));
-    // No second overlapping interact for the checkbox: two
-    // click senses over one rect resolved to the row in the
-    // centre lists (QA T3 — modal opened instead of ticking).
-    // The row response alone decides, by click position below.
-    let cb_hovered = ui.rect_contains_pointer(hit);
-    let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
-    let check_t = paint_checkbox(
-        ui,
-        pal,
-        box_rect,
-        done,
-        cb_hovered,
-        egui::Id::new(("task_check", id)),
-    );
-    if cb_hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    // Meta / due badge, right inset by s2.
+    // Meta width first (measure only): the title truncates
+    // before it, and the checkbox centres on the title's
+    // optical centre (B11), so the title galley comes before
+    // the box is painted.
     let mut meta_w = 0.0;
     if let Some(m) = meta {
         let font = FontId::proportional(tokens::TYPE_CAPTION.size);
         let text_w = ui
-            .fonts(|f| f.layout_no_wrap(m.to_string(), font.clone(), pal.text))
+            .fonts(|f| f.layout_no_wrap(m.to_string(), font, pal.text))
             .size()
             .x;
-        if let Some(state) = due_state {
-            // Same pill as count badges (badge_pill geometry),
-            // painted right-aligned in the row instead of flowed.
-            let badge = tokens::due_badge(state, pal.dark);
-            meta_w = text_w + 2.0 * tokens::BADGE_PAD_X;
-            let badge_rect = Rect::from_min_size(
-                egui::pos2(
-                    rect.right() - tokens::S2 - meta_w,
-                    rect.center().y - tokens::BADGE_H / 2.0,
-                ),
-                egui::vec2(meta_w, tokens::BADGE_H),
-            );
-            ui.painter()
-                .rect_filled(badge_rect, tokens::BADGE_H / 2.0, badge.bg);
-            ui.painter()
-                .text(badge_rect.center(), Align2::CENTER_CENTER, m, font, badge.fg);
+        meta_w = if due_state.is_some() {
+            text_w + 2.0 * tokens::BADGE_PAD_X
         } else {
-            meta_w = text_w;
-            ui.painter().text(
-                egui::pos2(rect.right() - tokens::S2, rect.center().y),
-                Align2::RIGHT_CENTER,
-                m,
-                font,
-                pal.secondary,
-            );
-        }
+            text_w
+        };
     }
     // Title: one line, truncated before the meta, vertically
     // centred on the row (line_height from the UI role). Colour
     // quiets as the tick draws; the strike-through sweeps in
     // the second half of the check progress.
-    let title_color = motion::lerp(pal.text, pal.secondary, check_t);
+    let check_id = egui::Id::new(("task_check", id));
+    let check_t_pre = motion::bool_t(ui.ctx(), check_id.with("check"), done, tokens::MOTION_CHECK_SECS);
+    let title_color = motion::lerp(pal.text, pal.secondary, check_t_pre);
     let title_x = rect.left() + tokens::S2 + 16.0 + tokens::S2;
     let reserve = if meta.is_some() {
         meta_w + 2.0 * tokens::S2
@@ -795,14 +829,62 @@ pub fn task_row_due(
     let galley = ui.fonts(|f| f.layout_job(job));
     let title_y = rect.center().y - galley.size().y / 2.0;
     let title_w = galley.size().x;
+    // B11: centre the box (and strike) on the first line's
+    // optical centre — baseline minus a third of the font
+    // size — not the row/line-box centre, which sat ~2px
+    // below the words (descender space under the baseline).
+    let optical_y = galley_baseline(&galley)
+        .map(|b| title_y + b - optical_centre_above_baseline(tokens::TYPE_UI.size))
+        .unwrap_or(rect.center().y);
+    let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, optical_y);
+    let hit = Rect::from_center_size(
+        egui::pos2(cb_center.x, rect.center().y),
+        egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+    );
+    // No second overlapping interact for the checkbox: two
+    // click senses over one rect resolved to the row in the
+    // centre lists (QA T3 — modal opened instead of ticking).
+    // The row response alone decides, by click position below.
+    let cb_hovered = ui.rect_contains_pointer(hit);
+    let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
+    let check_t = paint_checkbox(ui, pal, box_rect, done, cb_hovered, check_id);
+    if cb_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // Meta / due badge, right inset by s2, centred on the same
+    // optical line as the title.
+    if let Some(m) = meta {
+        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+        if let Some(state) = due_state {
+            let badge = tokens::due_badge(state, pal.dark);
+            let badge_rect = Rect::from_min_size(
+                egui::pos2(
+                    rect.right() - tokens::S2 - meta_w,
+                    optical_y - tokens::BADGE_H / 2.0,
+                ),
+                egui::vec2(meta_w, tokens::BADGE_H),
+            );
+            ui.painter()
+                .rect_filled(badge_rect, tokens::BADGE_H / 2.0, badge.bg);
+            ui.painter()
+                .text(badge_rect.center(), Align2::CENTER_CENTER, m, font, badge.fg);
+        } else {
+            ui.painter().text(
+                egui::pos2(rect.right() - tokens::S2, optical_y),
+                Align2::RIGHT_CENTER,
+                m,
+                font,
+                pal.secondary,
+            );
+        }
+    }
     ui.painter()
         .galley(egui::pos2(title_x, title_y), galley, title_color);
     let strike_t = ((check_t - 0.5) * 2.0).clamp(0.0, 1.0);
     if strike_t > 0.0 {
-        let y = rect.center().y;
         ui.painter().hline(
             title_x..=(title_x + title_w * strike_t),
-            y,
+            optical_y,
             Stroke::new(1.0_f32, pal.secondary),
         );
     }

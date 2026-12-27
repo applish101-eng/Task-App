@@ -1654,7 +1654,10 @@ impl SutraApp {
                 self.load_page(&id);
                 self.touch_recent(&id);
             }
-            TabView::Note(rel) => self.load_note(&rel),
+            TabView::Note(rel) => {
+                self.load_note(&rel);
+                self.touch_recent_note(&rel);
+            }
             _ => {}
         }
     }
@@ -1839,7 +1842,10 @@ impl SutraApp {
                 self.load_page(&id);
                 self.touch_recent(&id);
             }
-            TabView::Note(rel) => self.load_note(&rel),
+            TabView::Note(rel) => {
+                self.load_note(&rel);
+                self.touch_recent_note(&rel);
+            }
             _ => {}
         }
     }
@@ -1897,6 +1903,18 @@ impl SutraApp {
         self.recents.insert(0, page_id.to_string());
         self.recents.truncate(8);
         self.layout_dirty = true; // recents persist with the layout write
+    }
+
+    /// B9: recently opened vault notes, stored as `note:<rel>`
+    /// in the same recents list. Old entries are bare SQLite
+    /// page ids; Home filters those out, so the list becomes
+    /// vault-only as notes are opened.
+    fn touch_recent_note(&mut self, rel: &str) {
+        let key = format!("note:{rel}");
+        self.recents.retain(|r| r != &key);
+        self.recents.insert(0, key);
+        self.recents.truncate(8);
+        self.layout_dirty = true;
     }
 
     // ---------- page editor ----------
@@ -3393,7 +3411,7 @@ impl SutraApp {
                     self.sync_conflicts.len()
                 ))
                 .size(tokens::TYPE_CAPTION.size)
-                .color(tokens::color::error_text(pal.dark)),
+                .color(pal.error),
             );
         }
         ui.add_space(tokens::S2);
@@ -3684,7 +3702,20 @@ impl SutraApp {
             }
             if hits.len() < 8 {
                 for id in &self.recents {
-                    let key = format!("page:{id}");
+                    // B9: note recents are `note:<rel>`; older
+                    // entries are bare page ids.
+                    let (key, title) = if let Some(rel) = id.strip_prefix("note:") {
+                        (
+                            id.clone(),
+                            rel.rsplit('/')
+                                .next()
+                                .unwrap_or(rel)
+                                .trim_end_matches(".md")
+                                .to_string(),
+                        )
+                    } else {
+                        (format!("page:{id}"), self.page_title(id))
+                    };
                     if seen.contains(&key) {
                         continue;
                     }
@@ -3692,7 +3723,7 @@ impl SutraApp {
                     hits.push(Hit {
                         kind: "Recent",
                         id: key,
-                        title: self.page_title(id),
+                        title,
                         detail: "Recent".to_string(),
                     });
                     if hits.len() >= 8 {

@@ -161,6 +161,64 @@ pub fn column_tint(pal: &Palette, name: &str, index: usize) -> (Color32, Color32
     (dot, pal.faint)
 }
 
+/// Wrap chip widths into rows inside `max_w` (B4): greedy,
+/// `gap` between chips, a chip wider than the row gets its own
+/// row at the cap. Returns rows of item indices. Pure so the
+/// card-width maths is unit-tested without egui.
+pub fn wrap_chip_rows(widths: &[f32], max_w: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut row_w = 0.0f32;
+    for (i, w) in widths.iter().enumerate() {
+        let w = (*w).min(max_w);
+        let needed = if row.is_empty() { w } else { row_w + gap + w };
+        if !row.is_empty() && needed > max_w {
+            rows.push(std::mem::take(&mut row));
+            row_w = 0.0;
+        }
+        row_w = if row.is_empty() { w } else { row_w + gap + w };
+        row.push(i);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// Outer width of a Kanban card: exactly the column width
+/// (B4). The content width handed to the card face is this
+/// minus the card's s3 padding on both sides.
+pub fn card_outer_width(column_w: f32) -> f32 {
+    column_w
+}
+pub fn card_content_width(column_w: f32) -> f32 {
+    (card_outer_width(column_w) - 2.0 * tokens::S3).max(0.0)
+}
+
+#[cfg(test)]
+mod chip_wrap_tests {
+    use super::{card_content_width, card_outer_width, wrap_chip_rows, COL_W};
+
+    #[test]
+    fn chips_wrap_instead_of_widening_the_card() {
+        // Urgent + due badge + Notes in a 248 column (224 content):
+        // the third chip wraps to its own row.
+        let rows = wrap_chip_rows(&[62.0, 118.0, 58.0], card_content_width(COL_W), 8.0);
+        assert_eq!(rows, vec![vec![0, 1], vec![2]]);
+        // Everything fits: one row.
+        assert_eq!(wrap_chip_rows(&[50.0, 60.0], 224.0, 8.0), vec![vec![0, 1]]);
+        // A single over-wide chip is capped to its own row.
+        assert_eq!(wrap_chip_rows(&[400.0, 50.0], 224.0, 8.0), vec![vec![0], vec![1]]);
+        assert!(wrap_chip_rows(&[], 224.0, 8.0).is_empty());
+    }
+
+    #[test]
+    fn card_is_exactly_the_column_width() {
+        assert_eq!(card_outer_width(COL_W), COL_W);
+        assert_eq!(card_content_width(COL_W), COL_W - 24.0);
+    }
+}
+
 /// The scanning face shared by board and schedule cards. `width`
 /// is the content width; the card's outer width is `width` plus
 /// s3 padding on both sides, so callers pass column width minus
@@ -232,7 +290,9 @@ pub fn task_card_face_lifted(
             // never sized by its own content.
             ui.set_width(width);
             ui.set_min_width(width);
-            // Title, at most two lines.
+            // Title, at most two lines, allocated at exactly the
+            // content width so the frame is exactly the column
+            // inner width whatever the title length (B4).
             let mut job = egui::text::LayoutJob::default();
             job.append(
                 title,
@@ -254,107 +314,163 @@ pub fn task_card_face_lifted(
             job.wrap.max_width = width;
             job.wrap.max_rows = 2;
             let galley = ui.fonts(|f| f.layout_job(job));
-            let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
             ui.painter().galley(rect.min, galley, pal.text);
 
-            let has_meta = priority != "none" || due.is_some() || has_notes;
-            if has_meta {
-                ui.add_space(tokens::S2);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(tokens::S2, tokens::S2);
-                    if priority != "none" {
-                        // Dot + text-2 label, no chip fill: the faint
-                        // tint carried no information the dot and
-                        // word don't (label on card: 6.29:1 dark,
-                        // 6.59:1 light).
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = tokens::S1;
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(tokens::S2, tokens::S2),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter()
-                                .circle_filled(rect.center(), tokens::S2 / 2.0, priority_dot(priority));
-                            ui.label(
-                                RichText::new(priority_label(priority))
-                                    .size(tokens::TYPE_CAPTION.size)
-                                    .color(tokens::priority_label(pal.dark)),
-                            );
-                        });
-                    }
-                    if let Some(iso) = due {
-                        if let Some(label) = due_label(iso) {
-                            // Due-badge states: done, overdue by
-                            // 2+ days (dark clay tint), overdue by
-                            // one day (strongest clay), due today/
-                            // tomorrow, otherwise neutral. Colours
-                            // come from tokens, where every pair is
-                            // measured at 4.5:1 or better — the old
-                            // danger-on-pink-tint overdue badge
-                            // measured 2.74:1.
-                            let today = crate::calendar::today_ad();
-                            let t_days = crate::schedule::days_from_civil(
-                                today.year, today.month, today.day);
-                            let d_days = parse_ad(iso).map(|d| {
-                                crate::schedule::days_from_civil(d.year, d.month, d.day)
-                            });
-                            let state = if done {
-                                DueState::Done
-                            } else {
-                                match d_days {
-                                    Some(d) if d < t_days && t_days - d >= 2 => {
-                                        DueState::Overdue2Plus
-                                    }
-                                    Some(d) if d < t_days => DueState::Overdue1,
-                                    Some(d) if d - t_days <= 1 => DueState::TodaySoon,
-                                    _ => DueState::Neutral,
-                                }
-                            };
-                            let badge = tokens::due_badge(state, pal.dark);
-                            let (fill, fg) = (badge.bg, badge.fg);
-                            // A range in one BS month reads short:
-                            // "17 → 19 Mangsir 2083", never the month twice.
-                            let text = match start {
-                                Some(s) if Some(s) != due => {
-                                    let short = (|| {
-                                        let sad = parse_ad(s)?;
-                                        let dad = parse_ad(iso)?;
-                                        let sbs = ad_to_bs(sad).ok()?;
-                                        let dbs = ad_to_bs(dad).ok()?;
-                                        if sbs.year == dbs.year && sbs.month == dbs.month {
-                                            Some(format!("{} → {label}", sbs.day))
-                                        } else {
-                                            None
-                                        }
-                                    })();
-                                    match short.or_else(|| {
-                                        due_label(s).map(|sl| format!("{sl} → {label}"))
-                                    }) {
-                                        Some(t) => t,
-                                        None => label.clone(),
-                                    }
-                                }
-                                _ => label,
-                            };
-                            components::badge_pill(ui, fill, fg, &text);
+            // Meta chips, laid out manually (B4): egui's
+            // horizontal_wrapped saw the parent column width,
+            // not the card content width, so chips overflowed
+            // and widened the card. Measure each chip, wrap
+            // with wrap_chip_rows, paint each in its own rect.
+            #[derive(Clone)]
+            enum MetaChip {
+                Priority,
+                Due(String, Color32, Color32),
+                Notes,
+            }
+            let mut chips: Vec<(MetaChip, f32)> = Vec::new();
+            let caption = tokens::TYPE_CAPTION.size;
+            let measure = |ui: &egui::Ui, t: &str| {
+                ui.fonts(|f| {
+                    f.layout_no_wrap(
+                        t.to_string(),
+                        egui::FontId::proportional(caption),
+                        pal.text,
+                    )
+                })
+                .size()
+                .x
+            };
+            if priority != "none" {
+                let w = tokens::S2 + tokens::S1 + measure(ui, priority_label(priority));
+                chips.push((MetaChip::Priority, w));
+            }
+            if let Some(iso) = due {
+                if let Some(label) = due_label(iso) {
+                    let today = crate::calendar::today_ad();
+                    let t_days =
+                        crate::schedule::days_from_civil(today.year, today.month, today.day);
+                    let d_days =
+                        parse_ad(iso).map(|d| crate::schedule::days_from_civil(d.year, d.month, d.day));
+                    let state = if done {
+                        DueState::Done
+                    } else {
+                        match d_days {
+                            Some(d) if d < t_days && t_days - d >= 2 => DueState::Overdue2Plus,
+                            Some(d) if d < t_days => DueState::Overdue1,
+                            Some(d) if d - t_days <= 1 => DueState::TodaySoon,
+                            _ => DueState::Neutral,
                         }
+                    };
+                    let badge = tokens::due_badge(state, pal.dark);
+                    // A range in one BS month reads short:
+                    // "17 -> 19 Mangsir 2083", never the month twice.
+                    let text = match start {
+                        Some(st) if Some(st) != due => {
+                            let short = (|| {
+                                let sad = parse_ad(st)?;
+                                let dad = parse_ad(iso)?;
+                                let sbs = ad_to_bs(sad).ok()?;
+                                let dbs = ad_to_bs(dad).ok()?;
+                                if sbs.year == dbs.year && sbs.month == dbs.month {
+                                    Some(format!("{} \u{2192} {label}", sbs.day))
+                                } else {
+                                    None
+                                }
+                            })();
+                            match short.or_else(|| {
+                                due_label(st).map(|sl| format!("{sl} \u{2192} {label}"))
+                            }) {
+                                Some(t) => t,
+                                None => label.clone(),
+                            }
+                        }
+                        _ => label,
+                    };
+                    let w = (measure(ui, &text) + 2.0 * tokens::BADGE_PAD_X).min(width);
+                    chips.push((MetaChip::Due(text, badge.bg, badge.fg), w));
+                }
+            }
+            if has_notes {
+                let w = tokens::ICON_SM + tokens::S1 + measure(ui, "Notes");
+                chips.push((MetaChip::Notes, w));
+            }
+            if !chips.is_empty() {
+                ui.add_space(tokens::S2);
+                let widths: Vec<f32> = chips.iter().map(|c| c.1).collect();
+                let rows = wrap_chip_rows(&widths, width, tokens::S2);
+                for (ri, row) in rows.iter().enumerate() {
+                    if ri > 0 {
+                        ui.add_space(tokens::S2);
                     }
-                    if has_notes {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = tokens::S1;
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
-                                egui::Sense::hover(),
-                            );
-                            crate::icons::paint(ui.painter(), Icon::Page, rect, pal.secondary);
-                            ui.label(
-                                RichText::new("Notes")
-                                    .size(tokens::TYPE_CAPTION.size)
-                                    .color(pal.secondary),
-                            );
-                        });
+                    let (row_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(width, tokens::BADGE_H),
+                        egui::Sense::hover(),
+                    );
+                    let mut x = row_rect.left();
+                    for &ci in row {
+                        let (chip, w) = &chips[ci];
+                        let w = (*w).min(width);
+                        let cell = egui::Rect::from_min_size(
+                            egui::pos2(x, row_rect.top()),
+                            egui::vec2(w, tokens::BADGE_H),
+                        );
+                        match chip {
+                            MetaChip::Priority => {
+                                ui.painter().circle_filled(
+                                    egui::pos2(
+                                        cell.left() + tokens::S2 / 2.0,
+                                        cell.center().y,
+                                    ),
+                                    tokens::S2 / 2.0,
+                                    priority_dot(priority),
+                                );
+                                ui.painter().text(
+                                    egui::pos2(
+                                        cell.left() + tokens::S2 + tokens::S1,
+                                        cell.center().y,
+                                    ),
+                                    egui::Align2::LEFT_CENTER,
+                                    priority_label(priority),
+                                    egui::FontId::proportional(caption),
+                                    tokens::priority_label(pal.dark),
+                                );
+                            }
+                            MetaChip::Due(text, bg, fg) => {
+                                ui.allocate_ui_at_rect(cell, |ui| {
+                                    components::badge_pill_capped(ui, *bg, *fg, text, w);
+                                });
+                            }
+                            MetaChip::Notes => {
+                                let icon_rect = egui::Rect::from_center_size(
+                                    egui::pos2(
+                                        cell.left() + tokens::ICON_SM / 2.0,
+                                        cell.center().y,
+                                    ),
+                                    egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                                );
+                                crate::icons::paint(
+                                    ui.painter(),
+                                    Icon::Page,
+                                    icon_rect,
+                                    pal.secondary,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(
+                                        cell.left() + tokens::ICON_SM + tokens::S1,
+                                        cell.center().y,
+                                    ),
+                                    egui::Align2::LEFT_CENTER,
+                                    "Notes",
+                                    egui::FontId::proportional(caption),
+                                    pal.secondary,
+                                );
+                            }
+                        }
+                        x += w + tokens::S2;
                     }
-                });
+                }
             }
         });
 }
@@ -468,7 +584,7 @@ impl SutraApp {
                         self.board_columns.len()
                     ))
                     .size(tokens::TYPE_CAPTION.size)
-                    .color(color::meta_on_canvas(pal.dark)),
+                    .color(pal.meta),
                 );
             });
             if self.board_mode == 0 && (!self.adding_column || adding_wide) {
@@ -1059,14 +1175,21 @@ impl SutraApp {
                         egui::ScrollArea::vertical()
                             .id_salt(format!("col_scroll_{}", col.id))
                             .max_height(scroll_max)
-                            .auto_shrink([false, false])
+                            // B3: shrink to the cards so
+                            // "Add a card..." sits 8px under the
+                            // last card, not on the bottom edge.
+                            // Long columns still scroll inside
+                            // at scroll_max.
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 // Every card spans the full available
                                 // column width (whatever the scrollbar
                                 // leaves), never sized by its content.
-                                let card_content_w =
-                                    ui.available_width() - 2.0 * tokens::S3;
+                                // B4: exactly the column inner
+                                // width in every column, whether
+                                // or not it scrolls.
+                                let card_content_w = card_content_width(COL_W);
                                 if cards.is_empty() {
                                     ui.label(
                                         RichText::new(if filtering {
@@ -1075,7 +1198,7 @@ impl SutraApp {
                                             "No cards yet. Add one below, or drop a card here."
                                         })
                                         .size(tokens::TYPE_CAPTION.size)
-                                        .color(color::meta_on_canvas(pal.dark)),
+                                        .color(pal.meta),
                                     );
                                     ui.add_space(tokens::S1);
                                 }
@@ -1273,7 +1396,13 @@ impl SutraApp {
                     }
                 }
 
-                ui.add_space(tokens::S2);
+                // B3: 8px under the last card. Each card already
+                // adds its trailing S2 gap inside the scroll
+                // area; an empty column's message adds S1, so it
+                // needs one more S1 to reach 8.
+                if cards.is_empty() {
+                    ui.add_space(tokens::S1);
+                }
                 // ---- quick add ----
                 let text = self.new_card_text.entry(col.id.clone()).or_default();
                 let resp = components::text_input(ui, pal, text, "Add a card…", COL_W);
@@ -1314,6 +1443,24 @@ impl SutraApp {
         let mut do_delete = false;
         let mut do_close = false;
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("card_detail"));
+        // B8: dim the app behind the detail modal (skill §7
+        // level 3 scrim), fading with the modal.
+        {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("card_detail_scrim"))
+                .order(egui::Order::Middle)
+                .fixed_pos(screen.min)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect,
+                        0.0,
+                        egui::Color32::from_black_alpha((128.0 * fade) as u8),
+                    );
+                });
+        }
         egui::Window::new("")
             .id(egui::Id::new("card_detail"))
             .title_bar(false)
@@ -1398,7 +1545,7 @@ impl SutraApp {
                             &pal,
                             &mut self.card_start_buf,
                             "YYYY-MM-DD",
-                            120.0,
+                            152.0,
                         );
                         if let Some(label) = due_label(&self.card_start_buf) {
                             ui.label(
@@ -1416,7 +1563,7 @@ impl SutraApp {
                             &pal,
                             &mut self.card_due_buf,
                             "YYYY-MM-DD",
-                            120.0,
+                            152.0,
                         );
                         if let Some(label) = due_label(&self.card_due_buf) {
                             ui.label(
@@ -1428,7 +1575,7 @@ impl SutraApp {
                             ui.label(
                                 RichText::new("Use YYYY-MM-DD")
                                     .size(tokens::TYPE_CAPTION.size)
-                                    .color(color::error_text(pal.dark)),
+                                    .color(pal.error),
                             );
                         }
                     });
@@ -1448,7 +1595,7 @@ impl SutraApp {
                     ui.label(
                         RichText::new(err)
                             .size(tokens::TYPE_CAPTION.size)
-                            .color(color::error_text(pal.dark)),
+                            .color(pal.error),
                     );
                 }
                 ui.add_space(tokens::S4);

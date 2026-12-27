@@ -150,17 +150,29 @@ pub fn readability(stats: &BgStats, user_dim_pct: f32) -> Readability {
     }
 }
 
-/// Blend `c` toward `toward` until it measures `min` against `bg`
-/// (secondary/muted/accent over a custom background).
-fn ensure_contrast(c: Color32, bg: Color32, toward: Color32, min: f32) -> Color32 {
+/// Blend `c` toward `toward` until it measures `min` against
+/// every background in `bgs` (B12: text sits not only on the
+/// dimmed background but on cards, wells and translucent hover
+/// washes composited over it — adjusting against the worst
+/// background alone left muted text at 3.8:1 on cards and the
+/// Today button's hover wash fading into bright colours).
+fn ensure_contrast(c: Color32, bgs: &[Color32], toward: Color32, min: f32) -> Color32 {
     let mut t = 0.0f32;
     loop {
         let mixed = blend([c.r(), c.g(), c.b()], [toward.r(), toward.g(), toward.b()], t);
-        if tokens::contrast_ratio(mixed, bg) >= min || t >= 1.0 {
+        if bgs.iter().all(|bg| tokens::contrast_ratio(mixed, *bg) >= min) || t >= 1.0 {
             return mixed;
         }
-        t += 0.05;
+        t += 0.02;
     }
+}
+
+/// Composite a translucent colour over an opaque background,
+/// as the renderer does, so contrast can be measured on the
+/// colour actually seen.
+fn composite(fg: Color32, bg: Color32) -> Color32 {
+    let a = fg.a() as f32 / 255.0;
+    blend([bg.r(), bg.g(), bg.b()], [fg.r(), fg.g(), fg.b()], a)
 }
 
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
@@ -478,18 +490,48 @@ impl BgState {
         pal.workspace = Color32::TRANSPARENT;
         pal.dark = read.light_text;
         pal.glass = false;
+        // Hover/selected/faint step away from the text colour
+        // from the worst-case background (B12): translucent
+        // surface washes composited over a saturated colour
+        // moved the background toward the text and broke 4.5:1
+        // for the primary text itself (cream on the hover wash
+        // over pure red measured 4.12:1). Opaque steps toward
+        // black (cream text) or white (ink text) can only
+        // improve the measured ratio.
+        let extreme = if read.light_text { [0, 0, 0] } else { [255, 255, 255] };
+        let worst = [read.worst_bg.r(), read.worst_bg.g(), read.worst_bg.b()];
+        pal.faint = blend(worst, extreme, 0.10);
+        pal.hover = blend(worst, extreme, 0.18);
+        pal.accent_bg = blend(worst, extreme, 0.28);
+        // B12: every text role measures >= 4.5:1 on every
+        // background it can sit on — the dimmed worst-case
+        // background, opaque card/popover/well surfaces, the
+        // translucent washes composited over the background
+        // (Today button hover, segmented track, selected row),
+        // and the category tints composited likewise. Roles
+        // blend toward the primary text colour only as far as
+        // needed, so hierarchy survives where it can.
+        let bgs = [
+            read.worst_bg,
+            pal.surface,
+            pal.elevated,
+            pal.well,
+            composite(pal.hover, read.worst_bg),
+            composite(pal.accent_bg, read.worst_bg),
+            composite(pal.faint, read.worst_bg),
+            composite(pal.aqua, read.worst_bg),
+            composite(pal.mint, read.worst_bg),
+            composite(pal.peach, read.worst_bg),
+            composite(pal.yellow, read.worst_bg),
+            composite(pal.pink, read.worst_bg),
+            composite(pal.sky, read.worst_bg),
+        ];
         let text = pal.text;
-        pal.secondary = ensure_contrast(pal.secondary, read.worst_bg, text, 4.5);
-        pal.muted = ensure_contrast(pal.muted, read.worst_bg, text, 4.5);
-        pal.accent = ensure_contrast(pal.accent, read.worst_bg, text, 4.5);
-        // Hover/selected/faint become translucent washes of the
-        // opaque surface so rows still answer the pointer.
-        let wash = |c: Color32, a: u8| {
-            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
-        };
-        pal.hover = wash(pal.surface, 140);
-        pal.accent_bg = wash(pal.surface, 190);
-        pal.faint = wash(pal.surface, 90);
+        pal.secondary = ensure_contrast(pal.secondary, &bgs, text, 4.5);
+        pal.muted = ensure_contrast(pal.muted, &bgs, text, 4.5);
+        pal.meta = ensure_contrast(pal.meta, &bgs, text, 4.5);
+        pal.accent = ensure_contrast(pal.accent, &bgs, text, 4.5);
+        pal.error = ensure_contrast(pal.error, &bgs, text, 4.5);
         pal
     }
 
@@ -580,6 +622,80 @@ mod tests {
         assert!(r.light_text);
         assert!((r.effective_dim - 0.70).abs() < 0.001);
         assert!(!r.raised);
+    }
+
+    #[test]
+    fn custom_solid_colour_text_meets_4_5_across_a_sweep() {
+        // B12: bright, dark and saturated colours, dim off and
+        // at the default — every text role >= 4.5:1 on the
+        // dimmed background, opaque surfaces and washes.
+        let mut colours: Vec<[u8; 3]> = Vec::new();
+        for r in [0u8, 64, 128, 192, 255] {
+            for g in [0u8, 64, 128, 192, 255] {
+                for b in [0u8, 64, 128, 192, 255] {
+                    colours.push([r, g, b]);
+                }
+            }
+        }
+        colours.extend([
+            [0xd9, 0x77, 0x57], // clay
+            [0xff, 0xd4, 0x00], // saturated yellow
+            [0x00, 0xc8, 0xff], // saturated cyan
+            [0xff, 0x00, 0x7f], // saturated pink
+            [0x7f, 0x7f, 0x7f], // mid grey (hardest)
+            [0xeb, 0xc9, 0xb7], // peach preset
+            [0xfa, 0xf9, 0xf5], // ivory preset
+        ]);
+        for rgb in colours {
+            for dim in [0.0f32, 30.0, 70.0] {
+                let mut bg = BgState::default();
+                bg.kind = BgKind::Solid;
+                bg.solid = rgb;
+                bg.dim = dim;
+                let read = bg.readability().unwrap();
+                let pal = bg.palette(Appearance::Dark);
+                let bgs = [
+                    read.worst_bg,
+                    pal.surface,
+                    pal.elevated,
+                    pal.well,
+                    composite(pal.hover, read.worst_bg),
+                    composite(pal.accent_bg, read.worst_bg),
+                    composite(pal.faint, read.worst_bg),
+                    composite(pal.aqua, read.worst_bg),
+                    composite(pal.mint, read.worst_bg),
+                    composite(pal.peach, read.worst_bg),
+                    composite(pal.yellow, read.worst_bg),
+                    composite(pal.pink, read.worst_bg),
+                    composite(pal.sky, read.worst_bg),
+                ];
+                for (role, fg) in [
+                    ("text", pal.text),
+                    ("secondary", pal.secondary),
+                    ("muted", pal.muted),
+                    ("meta", pal.meta),
+                    ("accent", pal.accent),
+                    ("error", pal.error),
+                ] {
+                    for bgc in bgs {
+                        let ratio = tokens::contrast_ratio(fg, bgc);
+                        assert!(
+                            ratio >= 4.5,
+                            "{role} on {bgc:?} for colour {rgb:02x?} dim {dim}: {ratio:.2}:1"
+                        );
+                    }
+                }
+                // Today button: secondary button text (pal.text)
+                // on its surface / hover / press fills, and the
+                // primary button pair.
+                for fill in [pal.surface, composite(pal.hover, read.worst_bg)] {
+                    assert!(tokens::contrast_ratio(pal.text, fill) >= 4.5);
+                }
+                assert!(tokens::contrast_ratio(pal.on_primary, pal.primary) >= 4.5);
+                assert!(tokens::contrast_ratio(pal.on_primary, pal.primary_hover) >= 4.5);
+                assert!(tokens::contrast_ratio(pal.on_primary, pal.primary_press) >= 4.5);
+            }
+        }
     }
 
     #[test]

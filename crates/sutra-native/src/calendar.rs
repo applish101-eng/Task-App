@@ -175,7 +175,7 @@ pub fn show(
         ui.label(
             egui::RichText::new(ad_range)
                 .size(tokens::TYPE_UI.size)
-                .color(color::meta_on_canvas(pal.dark)),
+                .color(pal.meta),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::components::secondary_button(ui, &pal, "Today").clicked() {
@@ -215,7 +215,7 @@ pub fn show(
     // Then reserve only the weekday header (s6) in the height budget.
     ui.spacing_mut().item_spacing.y = 0.0;
     let cell_h = ((ui.available_height() - tokens::S6) / weeks as f32).clamp(52.0, 160.0);
-    let meta = color::meta_on_canvas(pal.dark);
+    let meta = pal.meta;
 
     // Weekday header
     ui.horizontal(|ui| {
@@ -398,7 +398,7 @@ pub fn compact(
     let ad_mode = display == 1;
     let full_mode = display == 2;
 
-    let meta = color::meta_on_canvas(pal.dark);
+    let meta = pal.meta;
     // ---- header: prev / month name / next / Today ----
     // One row of 32px controls (Phase 5); Today drops to its
     // own right-aligned row when the panel is too narrow for

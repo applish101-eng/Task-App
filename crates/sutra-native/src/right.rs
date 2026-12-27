@@ -95,6 +95,41 @@ fn panel_todo_row(
     }
 }
 
+/// Height the pinned Focus Timer panel occupies in the right
+/// stack (B1): card frame margins + header + segmented control
+/// + time/Start/Reset row + progress bar, plus the optional
+/// note / session-count lines. The scrolling panels above get
+/// whatever height is left, so the timer's time, Start and
+/// Reset are always fully visible at 768px with all three
+/// panels open and a long to-do list. (The full three-zone
+/// right column is Round 3 step 2; this is the step-1 pin.)
+pub fn timer_panel_reserve(has_note: bool, has_count: bool) -> f32 {
+    let mut h = 2.0 * tokens::S1 // card frame top+bottom
+        + tokens::CONTROL_H // header
+        + tokens::S2 // header to body
+        + tokens::CONTROL_H // segmented control
+        + tokens::S2
+        + tokens::CONTROL_H // time + Start + Reset row
+        + tokens::S2
+        + 6.0 // progress bar
+        + 9.0 * tokens::S1; // egui item_spacing between the rows + bottom breathing room
+    if has_note {
+        h += tokens::S1 + tokens::TYPE_CAPTION.line_height;
+    }
+    if has_count {
+        h += tokens::S1 + tokens::TYPE_CAPTION.line_height;
+    }
+    h
+}
+
+/// Height left for the scrolling part of the right stack once
+/// the icon row and the pinned timer reserve are taken out.
+/// Never negative; a very short window squeezes the scroll
+/// area, never the timer.
+pub fn stack_scroll_height(available: f32, timer_reserve: f32) -> f32 {
+    (available - timer_reserve).max(0.0)
+}
+
 impl SutraApp {
     fn panel_data(&self) -> PanelData {
         let selected_iso = self.selected_ad_iso();
@@ -272,10 +307,32 @@ impl SutraApp {
                 }
                 ui.add_space(8.0);
 
+                // B1: the Focus Timer is pinned below the
+                // scrolling stack (when it is in the stack, not
+                // detached), so a long to-do list can never push
+                // its time/Start/Reset off the bottom. The other
+                // panels scroll in the height that remains.
+                let timer_pinned = stack.contains(&SidePanelKind::Timer)
+                    || self
+                        .panel_closing
+                        .iter()
+                        .any(|(k, _)| *k == SidePanelKind::Timer);
+                let timer_reserve = if timer_pinned {
+                    tokens::S5
+                        + timer_panel_reserve(
+                            self.pomodoro.note.is_some(),
+                            self.pomodoro.focus_count > 0,
+                        )
+                } else {
+                    0.0
+                };
+                let scroll_h = stack_scroll_height(ui.available_height(), timer_reserve);
                 egui::ScrollArea::vertical()
+                    .id_salt("right_stack_scroll")
+                    .max_height(scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                    if stack.is_empty() {
+                    if stack.is_empty() && !timer_pinned {
                         ui.label(
                             RichText::new(
                                 "No panels stacked. Use the icons above to add one.",
@@ -286,10 +343,13 @@ impl SutraApp {
                     }
                     // Render list: open panels plus any still
                     // gliding shut, at their old stack index.
-                    let mut render_list: Vec<(SidePanelKind, bool)> =
-                        stack.iter().map(|k| (*k, true)).collect();
+                    let mut render_list: Vec<(SidePanelKind, bool)> = stack
+                        .iter()
+                        .filter(|k| **k != SidePanelKind::Timer)
+                        .map(|k| (*k, true))
+                        .collect();
                     for (kind, idx) in &self.panel_closing {
-                        if !stack.contains(kind) {
+                        if *kind != SidePanelKind::Timer && !stack.contains(kind) {
                             let at = (*idx).min(render_list.len());
                             render_list.insert(at, (*kind, false));
                         }
@@ -362,6 +422,29 @@ impl SutraApp {
                         }
                     }
                 });
+                if timer_pinned {
+                    ui.add_space(tokens::S5);
+                    let timer_open = stack.contains(&SidePanelKind::Timer);
+                    let visible = crate::motion::collapsible(
+                        ui,
+                        egui::Id::new(("side_panel", SidePanelKind::Timer.id())),
+                        timer_open,
+                        |ui| {
+                            self.panel_card(
+                                ui,
+                                &pal,
+                                SidePanelKind::Timer,
+                                &data,
+                                &mut it,
+                                false,
+                            );
+                        },
+                    );
+                    if !timer_open && !visible {
+                        self.panel_closing
+                            .retain(|(k, _)| *k != SidePanelKind::Timer);
+                    }
+                }
             });
 
         self.show_detached_panels(ctx, &pal, &data, &mut it);
@@ -498,11 +581,11 @@ impl SutraApp {
                     if resp.dragged() {
                         it.move_detached = Some((kind, resp.drag_delta()));
                     }
-                    if kind == SidePanelKind::Calendar && resp.double_clicked() {
+                    if kind == SidePanelKind::Calendar && resp.clicked() {
                         it.go = Some(TabView::Calendar);
                     }
                     resp.on_hover_text(if kind == SidePanelKind::Calendar {
-                        "Drag to move panel · double-click opens Calendar"
+                        "Drag to move panel · click title opens Calendar"
                     } else {
                         "Drag to move panel"
                     });
@@ -541,11 +624,11 @@ impl SutraApp {
                             },
                         )
                         .response;
-                    if kind == SidePanelKind::Calendar && header_resp.double_clicked() {
+                    if kind == SidePanelKind::Calendar && header_resp.clicked() {
                         it.go = Some(TabView::Calendar);
                     }
                     header_resp.on_hover_text(if kind == SidePanelKind::Calendar {
-                        "Drag to reorder panels · double-click opens Calendar"
+                        "Drag to reorder panels · click title opens Calendar"
                     } else {
                         "Drag to reorder panels"
                     });
@@ -584,17 +667,10 @@ impl SutraApp {
                         it.detach_panel = Some(kind);
                     }
                     // Per-panel header extras, left of detach/close.
-                    if kind == SidePanelKind::Calendar
-                        && components::icon_button(
-                            ui,
-                            pal,
-                            Icon::Detach,
-                            "Open Calendar workspace",
-                        )
-                        .clicked()
-                    {
-                        it.go = Some(TabView::Calendar);
-                    }
+                    // (B5: Calendar used to add a second, identical
+                    // detach icon here to open the workspace; the
+                    // panel title click does that now, leaving one
+                    // detach icon with one meaning.)
                     match kind {
                         SidePanelKind::Today => {
                             if components::icon_button(
@@ -1086,5 +1162,31 @@ impl SutraApp {
             self.layout_dirty = true;
         }
         self.apply_panel_intents(it, &data.selected_iso);
+    }
+}
+
+#[cfg(test)]
+mod timer_pin_tests {
+    use super::{stack_scroll_height, timer_panel_reserve};
+
+    #[test]
+    fn timer_reserve_covers_time_start_reset() {
+        // Header + segmented + time row + progress + margins.
+        let base = timer_panel_reserve(false, false);
+        assert!(base >= 160.0 && base <= 190.0, "reserve {base}");
+        assert!(timer_panel_reserve(true, true) > base);
+    }
+
+    #[test]
+    fn scroll_height_leaves_timer_fully_visible_at_768() {
+        // 768 window: side panel inner margin 8+8, icon row
+        // 4+32+8, leaving ~708 for stack + pinned timer.
+        let avail = 768.0 - 16.0 - 44.0;
+        let reserve = crate::tokens::S5 + timer_panel_reserve(true, true);
+        let scroll = stack_scroll_height(avail, reserve);
+        assert!(scroll > 300.0, "calendar+todo still get room: {scroll}");
+        assert!(scroll + reserve <= avail);
+        // A very short window squeezes scroll, never the timer.
+        assert_eq!(stack_scroll_height(100.0, reserve), 0.0);
     }
 }

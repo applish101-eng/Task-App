@@ -128,7 +128,7 @@ fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count: usize) {
         ui.label(
             RichText::new(count.to_string())
                 .size(tokens::TYPE_CAPTION.size)
-                .color(tokens::color::meta_on_canvas(pal.dark)),
+                .color(pal.meta),
         );
     });
     ui.add_space(tokens::S2);
@@ -260,7 +260,9 @@ pub struct OutlineState {
 
 const OUTLINE_ID: &str = "lifeos_outline";
 /// Gutter reserved right of the editor for the resting rail.
-const OUTLINE_GUTTER: f32 = 48.0;
+/// B2: the outline dashes own a 40px gutter; note text
+/// never runs under them at any width.
+const OUTLINE_GUTTER: f32 = 40.0;
 const OUTLINE_POPOVER_W: f32 = 240.0;
 
 /// Ctrl+Shift+O (main.rs): toggle the outline popover.
@@ -497,7 +499,7 @@ impl SutraApp {
                     tokens::TYPE_BODY.size,
                     egui::FontFamily::Name("Paragraph-Italic".into()),
                 ),
-                tokens::color::meta_on_canvas(pal.dark),
+                pal.meta,
             );
             if let Some(pos) = clicked_pos {
                 if rect.contains(pos) || clip.contains(pos) {
@@ -813,7 +815,7 @@ impl SutraApp {
             Some(_) => tokens::TYPE_H3,
             None => tokens::TYPE_BODY,
         };
-        let symbol_color = tokens::color::meta_on_canvas(pal.dark);
+        let symbol_color = pal.meta;
         let text_color = pal.text;
         let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
@@ -1331,20 +1333,16 @@ impl SutraApp {
                 outline.popup.close();
             }
         }
-        // Gutter: reserve a rail right of the editor when it fits
-        // without squeezing the text (Split needs 360px panes);
-        // otherwise a single outline button is shown instead.
+        // B2: the outline owns a 40px gutter at the editor's
+        // right edge at every width. The old code called
+        // set_max_width(editor - gutter), but egui unions the
+        // new max rect with the already-allocated title width,
+        // so the text column never actually narrowed and the
+        // dashes sat on top of the words. Now the editor body
+        // is allocated inside an exact-width region that ends
+        // where the gutter begins (below).
         let editor_rect = ui.available_rect_before_wrap();
-        let gutter_fits = has_outline
-            && match mode {
-                EditorMode::Split => {
-                    editor_rect.width() >= 2.0 * SPLIT_PANE_MIN + tokens::S6 + OUTLINE_GUTTER
-                }
-                _ => editor_rect.width() >= 520.0,
-            };
-        if gutter_fits {
-            ui.set_max_width(editor_rect.width() - OUTLINE_GUTTER);
-        }
+        let gutter_fits = has_outline;
         // Pending jump targets. With animations on, the editor
         // glides to the heading over at most 250ms (Phase 5);
         // off, it lands instantly as before.
@@ -1385,6 +1383,18 @@ impl SutraApp {
         let mut cap_off = 0.0f32;
         let mut cap_pos: Vec<(u8, f32)> = Vec::new();
 
+        // Exact-width editor region: full width, or full minus
+        // the outline gutter. allocate_ui_with_layout pins the
+        // max rect, unlike set_max_width (see above).
+        let body_w = if gutter_fits {
+            (editor_rect.width() - OUTLINE_GUTTER).max(0.0)
+        } else {
+            editor_rect.width()
+        };
+        ui.allocate_ui_with_layout(
+            egui::vec2(body_w, avail_h),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
         match mode {
             EditorMode::Rendered => {
                 let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
@@ -1479,6 +1489,8 @@ impl SutraApp {
                 });
             }
         }
+            },
+        );
         if !cap_pos.is_empty() {
             outline.rnd_pos = cap_pos;
         }
@@ -1592,7 +1604,7 @@ impl SutraApp {
                 } else if trigger_resp.hovered() || outline.popup.open {
                     pal.secondary
                 } else {
-                    tokens::color::meta_on_canvas(pal.dark)
+                    pal.meta
                 };
                 ui.painter().hline(
                     (rail.right() - tokens::S2 - w)..=(rail.right() - tokens::S2),
@@ -1970,7 +1982,7 @@ impl SutraApp {
     /// editing, autosave and conflict handling are unchanged.
     fn source_edit(&mut self, ui: &mut egui::Ui, avail_h: f32) {
         let pal = self.pal();
-        let symbol_color = tokens::color::meta_on_canvas(pal.dark);
+        let symbol_color = pal.meta;
         let text_color = pal.text;
         let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
@@ -2087,10 +2099,32 @@ impl SutraApp {
             })
             .collect();
         due_today.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
+        // B9: Recently opened lists vault notes only. Recents
+        // entries are `note:<rel>`; bare ids are old SQLite
+        // pages (not in the vault tree) and are filtered out,
+        // as are notes that no longer exist in the vault.
+        fn vault_has_note(entries: &[crate::vault::VaultEntry], rel: &str) -> bool {
+            entries.iter().any(|e| match e {
+                crate::vault::VaultEntry::Note { rel_path, .. } => rel_path == rel,
+                crate::vault::VaultEntry::Folder { children, .. } => {
+                    vault_has_note(children, rel)
+                }
+            })
+        }
         let recents: Vec<(String, String)> = self
             .recents
             .iter()
-            .map(|id| (id.clone(), self.page_title(id)))
+            .filter_map(|id| id.strip_prefix("note:"))
+            .filter(|rel| vault_has_note(&self.vault_tree, rel))
+            .map(|rel| {
+                let stem = rel
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(rel)
+                    .trim_end_matches(".md")
+                    .to_string();
+                (rel.to_string(), stem)
+            })
             .collect();
 
         #[derive(PartialEq)]
@@ -2100,7 +2134,7 @@ impl SutraApp {
             Tasks,
             Calendar,
             NewNote,
-            OpenPage(String),
+            OpenNote(String),
         }
         let mut act = Act::None;
         let mut toggles: Vec<(String, bool)> = Vec::new();
@@ -2343,7 +2377,7 @@ impl SutraApp {
                                 if components::nav_row(ui, &pal, Icon::Page, title, false)
                                     .clicked()
                                 {
-                                    act = Act::OpenPage(id.clone());
+                                    act = Act::OpenNote(id.clone());
                                 }
                             }
 
@@ -2384,7 +2418,7 @@ impl SutraApp {
             Act::Tasks => self.open_view(TabView::Tasks),
             Act::Calendar => self.open_view(TabView::Calendar),
             Act::NewNote => self.new_note(),
-            Act::OpenPage(id) => self.open_view(TabView::Page(id)),
+            Act::OpenNote(rel) => self.open_view(TabView::Note(rel)),
         }
     }
 
@@ -2461,7 +2495,7 @@ impl SutraApp {
                     ui.label(
                         RichText::new("Changed on disk — reload to see the other version")
                             .size(tokens::TYPE_CAPTION.size)
-                            .color(tokens::color::error_text(pal.dark)),
+                            .color(pal.error),
                     );
                     if components::secondary_button(ui, &pal, "Reload").clicked() {
                         reload = true;
@@ -2570,9 +2604,7 @@ impl SutraApp {
                                                 "{open_n} open · {total_n} total"
                                             ))
                                             .size(tokens::TYPE_CAPTION.size)
-                                            .color(tokens::color::meta_on_canvas(
-                                                pal.dark,
-                                            )),
+                                            .color(pal.meta),
                                         );
                                     },
                                 );
@@ -2755,7 +2787,7 @@ impl SutraApp {
                                         egui::Align2::LEFT_CENTER,
                                         group_rows.len().to_string(),
                                         tokens::TYPE_CAPTION.font_id(),
-                                        tokens::color::meta_on_canvas(pal.dark),
+                                        pal.meta,
                                     );
                                     if resp.clicked() && self.task_filter != 2 {
                                         completed_open = !completed_open;
