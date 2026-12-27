@@ -41,6 +41,8 @@ impl eframe::App for SutraApp {
         if self.dirty {
             self.save_current();
         }
+        // Drawer edits flush on exit too (§2.5 autosave safety).
+        let _ = self.flush_card_drawer();
         if self.layout_dirty {
             self.save_layout();
         }
@@ -168,6 +170,9 @@ impl eframe::App for SutraApp {
         if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
             self.save_current();
         }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let _ = self.flush_card_drawer();
+        }
 
         // Pomodoro runs on wall-clock time; just keep the UI fresh.
         if self.pomodoro.tick() {
@@ -258,11 +263,11 @@ impl eframe::App for SutraApp {
         self.window_resize_handles(ctx);
         self.settings_window(ctx);
         self.search_overlay(ctx);
-        // To-do detail editor + delete confirmations: global, so
+        // To-do drawer + delete confirmations: global, so
         // opening a to-do from Calendar, search, Home, Schedule or
         // the right panel shows the same editor as Kanban
         // (Final Phase 4 — it used to render only in the board tab).
-        self.card_detail_window(ctx);
+        self.todo_drawer(ctx);
         self.todo_delete_dialog(ctx);
         self.column_delete_dialog(ctx);
 

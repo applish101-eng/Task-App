@@ -168,6 +168,39 @@ pub fn popup_t(ctx: &egui::Context, id: Id) -> (f32, f32) {
     (e, (1.0 - e) * tokens::POPUP_RISE)
 }
 
+/// Slide-in progress (0..1, ease-out) for the to-do drawer
+/// (Round 3 §2.5), over the panel duration. Same fresh-open
+/// detection as `popup_t`: a gap of more than one frame since
+/// the last call means it was closed, so the next open slides
+/// again; switching to-dos while open does not re-slide.
+/// Off = 1 instantly.
+pub fn drawer_t(ctx: &egui::Context, id: Id) -> f32 {
+    if !enabled(ctx) {
+        return 1.0;
+    }
+    let now = ctx.input(|i| i.time);
+    let frame = frame_nr(ctx);
+    let state = ctx.data_mut(|d| {
+        let mut st = d
+            .get_temp::<PopupAnim>(id.with("drawer"))
+            .unwrap_or(PopupAnim {
+                start: now,
+                last_frame: frame,
+            });
+        if frame > st.last_frame + 1 {
+            st.start = now;
+        }
+        st.last_frame = frame;
+        d.insert_temp(id.with("drawer"), st);
+        st
+    });
+    let t = ((now - state.start) as f32 / tokens::MOTION_PANEL_SECS).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    ease_out(t)
+}
+
 #[derive(Clone, Copy, Default)]
 struct CollapseAnim {
     /// Last measured full height of the body.

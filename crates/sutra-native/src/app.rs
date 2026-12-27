@@ -333,6 +333,97 @@ mod tab_move_tests {
     }
 }
 
+/// Settings sections (Round 3 §2.6): left-hand list, one
+/// section in the right pane at a time — no single long scroll.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsSection {
+    Editor,
+    Calendar,
+    Appearance,
+    Fonts,
+    Sync,
+    Shortcuts,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 6] = [
+        SettingsSection::Editor,
+        SettingsSection::Calendar,
+        SettingsSection::Appearance,
+        SettingsSection::Fonts,
+        SettingsSection::Sync,
+        SettingsSection::Shortcuts,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Editor => "Editor",
+            SettingsSection::Calendar => "Calendar",
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Fonts => "Fonts",
+            SettingsSection::Sync => "Sync",
+            SettingsSection::Shortcuts => "Shortcuts",
+        }
+    }
+    /// QA hook value (SUTRA_OPEN_SETTINGS=<name>).
+    pub fn from_qa(name: &str) -> Option<SettingsSection> {
+        match name {
+            "editor" => Some(SettingsSection::Editor),
+            "calendar" => Some(SettingsSection::Calendar),
+            // The old scroll hooks land on Appearance, where the
+            // background controls live.
+            "appearance" | "background" => Some(SettingsSection::Appearance),
+            "fonts" => Some(SettingsSection::Fonts),
+            "sync" => Some(SettingsSection::Sync),
+            "shortcuts" | "help" => Some(SettingsSection::Shortcuts),
+            _ => None,
+        }
+    }
+}
+
+/// One to-do's editable state, as the drawer buffers hold it
+/// (Round 3 §2.5). The saved snapshot is what the database
+/// holds; a differing buffer snapshot is an unsaved edit.
+/// Dates are ISO AD strings ("" = none in buffers, None here).
+#[derive(Clone, PartialEq, Debug)]
+pub struct TodoSnapshot {
+    pub title: String,
+    pub notes: String,
+    pub priority: String,
+    pub start: Option<String>,
+    pub due: Option<String>,
+    pub done: bool,
+    pub column_id: String,
+}
+
+/// One undoable drawer change (§2.5): restoring `snapshot`
+/// undoes it. `task_id` None means the to-do was deleted, so
+/// undo recreates it (a new id; every view reads the same
+/// record again once it exists).
+#[derive(Clone, Debug)]
+pub struct TodoUndo {
+    pub task_id: Option<String>,
+    pub snapshot: TodoSnapshot,
+    pub label: String,
+}
+
+/// Which drawer date field the picker is editing (§2.5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DateField {
+    Start,
+    Due,
+}
+
+/// Date-picker popover state: the field it edits and the AD
+/// month on show (each cell also shows its BS day).
+#[derive(Clone, Copy, Debug)]
+pub struct DatePicker {
+    pub field: DateField,
+    pub year: i32,
+    pub month: u32,
+    /// Screen rect of the field row the popover anchors under.
+    pub anchor: Rect,
+}
+
 pub struct SutraApp {
     pub db: Option<std::sync::Arc<Db>>,
     pub db_error: Option<String>,
@@ -379,12 +470,15 @@ pub struct SutraApp {
     /// Rebuild egui font definitions next frame (startup + change).
     pub fonts_dirty: bool,
     pub settings_open: bool,
-    /// QA: SUTRA_OPEN_SETTINGS=background scrolls Settings to the
-    /// Background section on first open.
-    pub settings_scroll_bg: bool,
-    /// QA: SUTRA_OPEN_SETTINGS=appearance scrolls Settings to the
-    /// Appearance section (hide-title-bar toggle) on first open.
-    pub settings_scroll_appearance: bool,
+    /// Section on show in Settings (§2.6). QA:
+    /// SUTRA_OPEN_SETTINGS=editor|calendar|appearance|fonts|
+    /// sync|shortcuts (background/help still accepted) opens
+    /// Settings on that section.
+    pub settings_section: SettingsSection,
+    /// Home quick-add to-do input (§2.4; creates due today).
+    pub home_quick_task: String,
+    /// Home Overdue "Show all" expanded past the 5 cap (§2.4).
+    pub home_show_all_overdue: bool,
     /// Vault switcher popup (bottom of sidebar): hover opens,
     /// click pins, Esc/outside click closes (Final Phase 2).
     pub vault_popup: crate::components::HoverPopup,
@@ -549,6 +643,23 @@ pub struct SutraApp {
     pub card_err: Option<String>,
     pub card_delete_armed: bool,
     pub card_env_done: bool,
+    // To-do drawer autosave + undo (Round 3 §2.5). The saved
+    // snapshot mirrors the database; edits debounce ~600ms
+    // like notes, flush on close/switch/exit, and each save
+    // pushes the previous snapshot for Undo.
+    pub card_saved: Option<TodoSnapshot>,
+    pub card_last_edit: Option<Instant>,
+    /// Buffer fingerprint last frame, to spot a fresh edit and
+    /// restart the debounce (typing never saves mid-word).
+    pub card_prev_buffers: Option<String>,
+    pub card_undo: Vec<TodoUndo>,
+    /// "Saved" is claimed only after a write landed (§12.1):
+    /// set on autosave, cleared on the next edit.
+    pub card_just_saved: bool,
+    pub card_picker: Option<DatePicker>,
+    /// Undo offer after a delete (label, when it appeared);
+    /// the toast expires on its own, the stack entry stays.
+    pub card_undo_toast: Option<(String, Instant)>,
     /// To-do awaiting delete confirmation (id, title) — one shared
     /// confirmation for every view that deletes (Final Phase 4).
     pub pending_delete_todo: Option<(String, String)>,
@@ -658,10 +769,12 @@ impl SutraApp {
             font_choices: crate::fonts::FontChoices::default(),
             fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
-            settings_scroll_bg: std::env::var("SUTRA_OPEN_SETTINGS")
-                .is_ok_and(|v| v == "background"),
-            settings_scroll_appearance: std::env::var("SUTRA_OPEN_SETTINGS")
-                .is_ok_and(|v| v == "appearance"),
+            settings_section: std::env::var("SUTRA_OPEN_SETTINGS")
+                .ok()
+                .and_then(|v| SettingsSection::from_qa(&v))
+                .unwrap_or(SettingsSection::Editor),
+            home_quick_task: String::new(),
+            home_show_all_overdue: false,
             // QA hook: SUTRA_OPEN_VAULT_MENU=1 pins it open.
             vault_popup: {
                 let mut popup = crate::components::HoverPopup::default();
@@ -828,6 +941,13 @@ impl SutraApp {
             card_err: None,
             card_delete_armed: false,
             card_env_done: false,
+            card_saved: None,
+            card_last_edit: None,
+            card_prev_buffers: None,
+            card_undo: Vec::new(),
+            card_just_saved: false,
+            card_picker: None,
+            card_undo_toast: None,
             pending_delete_todo: None,
             pending_delete_column: None,
             pomodoro: Pomodoro::new(),
@@ -1857,6 +1977,18 @@ impl SutraApp {
     /// Open the card detail editor for any task — placed on the board or
     /// not (calendar and schedule tasks may have no placement yet).
     pub fn open_card_detail(&mut self, task_id: &str) {
+        // Already editing this one: keep the buffers (and any
+        // unsaved keystrokes) exactly as they are.
+        if self.open_card.as_deref() == Some(task_id) && self.creating_card.is_none() {
+            return;
+        }
+        // Switching to-dos flushes the drawer first (§2.5
+        // autosave safety); an invalid buffer (empty title,
+        // bad date) keeps the drawer on the current to-do
+        // rather than silently dropping the edit.
+        if !self.flush_card_drawer() {
+            return;
+        }
         self.creating_card = None;
         if let Some(card) = self.board_cards.iter().find(|c| c.task_id == task_id) {
             self.card_title_buf = card.title.clone();
@@ -1869,6 +2001,11 @@ impl SutraApp {
             self.card_delete_armed = false;
             self.card_err = None;
             self.open_card = Some(task_id.to_string());
+            self.card_saved = self.buffer_snapshot().ok();
+            self.card_prev_buffers = Some(self.buffer_fingerprint());
+            self.card_last_edit = None;
+            self.card_just_saved = false;
+            self.card_picker = None;
         } else if let Some(task) = self.tasks.iter().find(|t| t.id == task_id) {
             self.card_title_buf = task.title.clone();
             self.card_notes_buf = task.description.clone();
@@ -1880,6 +2017,11 @@ impl SutraApp {
             self.card_delete_armed = false;
             self.card_err = None;
             self.open_card = Some(task_id.to_string());
+            self.card_saved = self.buffer_snapshot().ok();
+            self.card_prev_buffers = Some(self.buffer_fingerprint());
+            self.card_last_edit = None;
+            self.card_just_saved = false;
+            self.card_picker = None;
         }
     }
 
@@ -1894,6 +2036,9 @@ impl SutraApp {
 
     /// Open the detail editor in create mode, preselecting a column.
     pub fn open_card_create(&mut self, column_id: &str) {
+        if !self.flush_card_drawer() {
+            return;
+        }
         self.open_card = None;
         self.creating_card = Some(column_id.to_string());
         self.card_title_buf = String::new();
@@ -1905,6 +2050,13 @@ impl SutraApp {
         self.card_done = false;
         self.card_delete_armed = false;
         self.card_err = None;
+        // Create mode autosaves once a title exists (§2.5);
+        // until then there is no saved snapshot.
+        self.card_saved = None;
+        self.card_prev_buffers = Some(self.buffer_fingerprint());
+        self.card_last_edit = None;
+        self.card_just_saved = false;
+        self.card_picker = None;
     }
 
     pub fn card_of(&self, task_id: &str) -> Option<&BoardCard> {
@@ -2906,35 +3058,17 @@ pub fn ad_iso(ad: AdDate) -> String {
 /// 50% black scrim behind a modal/palette (skill §7 level 3).
 /// Non-interactive: outside-press handling stays with the caller.
 fn scrim(ctx: &egui::Context, id: &str, alpha: u8) {
+    // Painted directly on the Middle layer: an Area's clip
+    // rect stops at the centre panel, leaving the right
+    // column undimmed (§2.6 wants the whole app dimmed).
+    // The modal window is created after this in the same
+    // layer, so it stays above the scrim.
     let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new(id))
-        .order(egui::Order::Background)
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(screen.size(), Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                egui::Color32::from_black_alpha(alpha),
-            );
-        });
-}
-
-/// Settings section heading on the raised modal surface: clear
-/// 13px bold text (muted caption would fail contrast here).
-fn settings_heading(ui: &mut egui::Ui, pal: &Palette, text: &str, first: bool) {
-    if !first {
-        ui.add_space(tokens::S5);
-    }
-    ui.label(
-        RichText::new(text)
-            .size(tokens::TYPE_UI.size)
-            .strong()
-            .color(pal.text),
-    );
-    ui.add_space(tokens::S2);
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::new(id),
+    ))
+    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(alpha));
 }
 
 /// Helper text under a control: text-2 on raised (skill §6),
@@ -3004,9 +3138,12 @@ fn settings_slider(
 }
 
 impl SutraApp {
-    /// Settings modal (skill §9): 560 wide, padding 24, max height
-    /// 80% with scroll, 16px bold left header, 50% scrim, Esc
-    /// closes. Single scroll with clear section headings.
+    /// Settings window (Round 3 §2.6): 720x560, section list
+    /// on the left (Editor / Calendar / Appearance / Fonts /
+    /// Sync / Shortcuts), one section at a time in the right
+    /// pane — no single long scroll; a tall section scrolls
+    /// within its pane only. 24px padding, app dimmed behind,
+    /// Esc / outside click closes.
     pub fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -3025,15 +3162,8 @@ impl SutraApp {
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("settings_window"));
         scrim(ctx, "settings_scrim", (128.0 * fade) as u8);
         let screen = ctx.screen_rect();
-        let width = MODAL_W.min(screen.width() - tokens::S8);
-        let max_h = screen.height() * 0.8;
-        // Header (H3 line) + gap + top/bottom padding come off the
-        // scroll budget so the whole modal stays within 80%.
-        let scroll_h = (max_h
-            - tokens::TYPE_H3.line_height
-            - tokens::S4
-            - tokens::S6 * 2.0)
-            .max(160.0);
+        let width = tokens::SETTINGS_W.min(screen.width() - tokens::S8);
+        let height = tokens::SETTINGS_H.min(screen.height() - tokens::S8);
         let mut close = false;
         let resp = egui::Window::new("Settings")
             .title_bar(false)
@@ -3041,7 +3171,7 @@ impl SutraApp {
             .resizable(false)
             .fixed_pos(egui::pos2(
                 screen.center().x - width / 2.0,
-                screen.top() + screen.height() * 0.1 + rise,
+                screen.center().y - height / 2.0 + rise,
             ))
             .frame(
                 egui::Frame::none()
@@ -3059,51 +3189,125 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
                 ui.set_width(width - tokens::S6 * 2.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Settings")
-                            .size(tokens::TYPE_H3.size)
-                            .strong()
-                            .color(pal.text),
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if components::icon_button(ui, &pal, Icon::X, "Close settings (Esc)")
-                                .clicked()
-                            {
-                                close = true;
+                ui.set_height(height - tokens::S6 * 2.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S6;
+                    // ---- section list ----
+                    ui.vertical(|ui| {
+                        ui.set_width(tokens::SETTINGS_NAV_W);
+                        ui.label(
+                            RichText::new("Settings")
+                                .size(tokens::TYPE_H3.size)
+                                .strong()
+                                .color(pal.text),
+                        );
+                        ui.add_space(tokens::S4);
+                        for section in SettingsSection::ALL {
+                            let selected = self.settings_section == section;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(tokens::SETTINGS_NAV_W, tokens::ROW_H),
+                                Sense::click(),
+                            );
+                            let fill = crate::motion::state_fill(
+                                ui,
+                                resp.id,
+                                if selected {
+                                    pal.accent_bg
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                },
+                                pal.hover,
+                                pal.accent_bg,
+                                resp.hovered(),
+                                resp.is_pointer_button_down_on(),
+                            );
+                            ui.painter()
+                                .rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+                            ui.painter().text(
+                                egui::pos2(rect.left() + tokens::S3, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                section.label(),
+                                tokens::TYPE_UI.font_id(),
+                                if selected { pal.text } else { pal.secondary },
+                            );
+                            if resp.hovered() {
+                                ui.ctx()
+                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                        },
-                    );
-                });
-                ui.add_space(tokens::S4);
-                let scroll = egui::ScrollArea::vertical().max_height(scroll_h);
-                let scroll = if self.settings_scroll_bg {
-                    self.settings_scroll_bg = false;
-                    scroll.vertical_scroll_offset(560.0)
-                } else if self.settings_scroll_appearance {
-                    self.settings_scroll_appearance = false;
-                    scroll.vertical_scroll_offset(440.0)
-                } else {
-                    scroll
-                };
-                scroll
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        // 16px between content and scrollbar (§3):
-                        // slider values/track never touch it.
-                        egui::Frame::none()
-                            .inner_margin(egui::Margin {
-                                left: 0.0,
-                                right: tokens::S4,
-                                top: 0.0,
-                                bottom: tokens::S6,
-                            })
+                            if resp.clicked() {
+                                self.settings_section = section;
+                            }
+                        }
+                    });
+                    // ---- section pane ----
+                    ui.vertical(|ui| {
+                        let pane_w = width
+                            - tokens::S6 * 2.0
+                            - tokens::SETTINGS_NAV_W
+                            - tokens::S6;
+                        ui.set_width(pane_w);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(self.settings_section.label())
+                                    .size(tokens::TYPE_H3.size)
+                                    .strong()
+                                    .color(pal.text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::icon_button(
+                                        ui,
+                                        &pal,
+                                        Icon::X,
+                                        "Close settings (Esc)",
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(tokens::S4);
+                        let scroll_h = ui.available_height();
+                        egui::ScrollArea::vertical()
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                self.settings_sections(ui, &pal);
+                                // 16px between content and
+                                // scrollbar (§3): slider values
+                                // and tracks never touch it.
+                                egui::Frame::none()
+                                    .inner_margin(egui::Margin {
+                                        left: 0.0,
+                                        right: tokens::S4,
+                                        top: 0.0,
+                                        bottom: tokens::S6,
+                                    })
+                                    .show(ui, |ui| match self.settings_section {
+                                        SettingsSection::Editor => {
+                                            self.settings_editor(ui, &pal)
+                                        }
+                                        SettingsSection::Calendar => {
+                                            self.settings_calendar(ui, &pal)
+                                        }
+                                        SettingsSection::Appearance => {
+                                            self.settings_appearance(ui, &pal)
+                                        }
+                                        SettingsSection::Fonts => {
+                                            self.settings_fonts(ui, &pal)
+                                        }
+                                        SettingsSection::Sync => {
+                                            self.settings_sync(ui, &pal)
+                                        }
+                                        SettingsSection::Shortcuts => {
+                                            self.settings_shortcuts(ui, &pal)
+                                        }
+                                    });
                             });
                     });
+                });
             });
         // Click on the scrim closes — but not clicks into a font
         // ComboBox popup, which also lands outside the window rect.
@@ -3119,9 +3323,8 @@ impl SutraApp {
         }
     }
 
-    fn settings_sections(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn settings_editor(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Editor ----
-        settings_heading(ui, pal, "Editor", true);
         if let Some(w) = settings_slider(
             ui, pal, "Editor width", self.editor_width, 560.0, 1000.0, 10.0, "px",
         ) {
@@ -3168,9 +3371,10 @@ impl SutraApp {
             pal,
             "How notes open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.",
         );
+    }
 
+    fn settings_calendar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Calendar ----
-        settings_heading(ui, pal, "Calendar", false);
         ui.label(
             RichText::new("Calendar dates")
                 .size(tokens::TYPE_UI.size)
@@ -3192,9 +3396,10 @@ impl SutraApp {
             pal,
             "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both.",
         );
+    }
 
+    fn settings_appearance(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Appearance ----
-        settings_heading(ui, pal, "Appearance", false);
         let current_idx = if self.follow_system {
             0
         } else {
@@ -3424,9 +3629,10 @@ impl SutraApp {
                 self.layout_dirty = true;
             }
         }
+    }
 
+    fn settings_fonts(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Fonts: one picker per role, system families ----
-        settings_heading(ui, pal, "Fonts", false);
         ui.label(
             RichText::new("Inter everywhere by default. Pick any font installed on this system per role; Newsreader (serif) is bundled.")
                 .size(tokens::TYPE_CAPTION.size)
@@ -3479,9 +3685,10 @@ impl SutraApp {
             self.fonts_dirty = true;
             self.layout_dirty = true;
         }
+    }
 
+    fn settings_sync(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Sync (moved here from the sidebar) ----
-        settings_heading(ui, pal, "Sync", false);
         let (shape, dot_color, dot_tip) = self.status_dot();
         ui.horizontal(|ui| {
             let (dot_rect, _) =
@@ -3540,9 +3747,10 @@ impl SutraApp {
             self.sync_open = true;
             self.refresh_sync_lists();
         }
+    }
 
+    fn settings_shortcuts(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         // ---- Help (moved here from the sidebar "?") ----
-        settings_heading(ui, pal, "Help", false);
         let rows = [
             ("Ctrl+H", "Home / dashboard"),
             ("Ctrl+K", "Search notes and to-dos"),

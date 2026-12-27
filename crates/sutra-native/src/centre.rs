@@ -161,45 +161,93 @@ fn page_title(ui: &mut egui::Ui, pal: &Palette, text: &str, width: f32) {
     ui.painter().galley(rect.min, galley, pal.text);
 }
 
-/// Clickable stat tile (Home): value + label, navigates on click.
-fn stat_tile(
+/// Home Overdue cap (Round 3 §2.4): at most 5 rows, then
+/// "Show all". Pure so the cap is unit-tested.
+pub fn home_overdue_shown(total: usize, show_all: bool) -> usize {
+    if show_all {
+        total
+    } else {
+        total.min(5)
+    }
+}
+
+#[cfg(test)]
+mod home_overdue_tests {
+    use super::home_overdue_shown;
+
+    #[test]
+    fn overdue_caps_at_five_until_show_all() {
+        assert_eq!(home_overdue_shown(0, false), 0);
+        assert_eq!(home_overdue_shown(3, false), 3);
+        assert_eq!(home_overdue_shown(5, false), 5);
+        assert_eq!(home_overdue_shown(9, false), 5);
+        assert_eq!(home_overdue_shown(9, true), 9);
+    }
+}
+
+/// One segment of Home's compact stats line (§2.4): bold count
+/// + label, hover fill, click goes to the relevant place.
+/// Replaces the three large tiles.
+fn stat_segment(
     ui: &mut egui::Ui,
     pal: &Palette,
-    width: f32,
     value: &str,
     label: &str,
     tooltip: &str,
 ) -> egui::Response {
+    let text = format!("{value} {label}");
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(
+            text.clone(),
+            tokens::TYPE_UI.font_id(),
+            pal.text,
+        )
+    });
+    let w = galley.size().x + tokens::S3 * 2.0;
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(width, tokens::S8 * 2.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(w, tokens::ROW_H), Sense::click());
     let fill = crate::motion::state_fill(
         ui,
         resp.id,
-        pal.faint,
+        egui::Color32::TRANSPARENT,
         pal.hover,
         pal.accent_bg,
         resp.hovered(),
         resp.is_pointer_button_down_on(),
     );
     ui.painter()
-        .rect_filled(rect, tokens::RADIUS_CARD, fill);
-    ui.painter().text(
-        rect.min + egui::vec2(tokens::S3, tokens::S3),
-        egui::Align2::LEFT_TOP,
+        .rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+    // Count bold, label regular, one baseline.
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
         value,
-        egui::FontId::new(
-            tokens::TYPE_H2.size,
-            egui::FontFamily::Name("Title-Bold".into()),
-        ),
-        pal.text,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(
+                tokens::TYPE_UI.size,
+                egui::FontFamily::Name("Title-Bold".into()),
+            ),
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: pal.text,
+            ..Default::default()
+        },
     );
-    ui.painter().text(
-        rect.min + egui::vec2(tokens::S3, tokens::S3 + tokens::TYPE_H2.line_height),
-        egui::Align2::LEFT_TOP,
-        label,
-        tokens::TYPE_CAPTION.font_id(),
-        pal.secondary,
+    job.append(
+        &format!(" {label}"),
+        0.0,
+        egui::TextFormat {
+            font_id: tokens::TYPE_UI.font_id(),
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: pal.secondary,
+            ..Default::default()
+        },
     );
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let pos = egui::pos2(
+        rect.left() + tokens::S3,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(pos, galley, pal.text);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2240,7 +2288,9 @@ impl SutraApp {
             .collect();
         overdue.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
         let overdue_total = overdue.len();
-        overdue.truncate(5);
+        // §2.4: at most 5 overdue rows, then "Show all".
+        let overdue_shown =
+            home_overdue_shown(overdue_total, self.home_show_all_overdue);
         let mut due_today: Vec<(String, String, bool, Option<String>)> = self
             .tasks
             .iter()
@@ -2291,6 +2341,8 @@ impl SutraApp {
             Calendar,
             NewNote,
             OpenNote(String),
+            ToggleOverdue,
+            QuickAdd,
         }
         let mut act = Act::None;
         let mut toggles: Vec<(String, bool)> = Vec::new();
@@ -2311,13 +2363,12 @@ impl SutraApp {
                         components::canvas(ui, LIST_COL_W, |ui| {
                             ui.add_space(tokens::S4);
                             page_title(ui, &pal, "My Workspace", ui.available_width());
+                            // §2.4 order: date, quick-add, Overdue,
+                            // Today, Recent notes. The three tiles
+                            // are one compact clickable line under
+                            // the date; each segment goes to its
+                            // place (notes search / To Do / Calendar).
                             ui.add_space(tokens::S1);
-                            ui.label(
-                                RichText::new("Your notes, projects and work")
-                                    .size(tokens::TYPE_UI.size)
-                                    .color(pal.secondary),
-                            );
-                            ui.add_space(tokens::S4);
                             let bs = ad_to_bs(today).ok();
                             ui.label(
                                 RichText::new(format!(
@@ -2330,46 +2381,49 @@ impl SutraApp {
                                 .size(tokens::TYPE_UI.size)
                                 .color(pal.secondary),
                             );
-                            ui.add_space(tokens::S6);
-                            // Clickable stats; the event tile counts
-                            // today's events and says so.
-                            let tile_w =
-                                (ui.available_width() - 2.0 * tokens::S3) / 3.0;
+                            ui.add_space(tokens::S2);
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = tokens::S3;
-                                if stat_tile(
+                                ui.spacing_mut().item_spacing.x = tokens::S1;
+                                if stat_segment(
                                     ui,
                                     &pal,
-                                    tile_w,
                                     &notes_n.to_string(),
-                                    &plural(notes_n, "Note", "Notes"),
+                                    &plural(notes_n, "note", "notes"),
                                     "Search notes (Ctrl+K)",
                                 )
                                 .clicked()
                                 {
                                     act = Act::SearchNotes;
                                 }
-                                if stat_tile(
+                                ui.label(
+                                    RichText::new("·")
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(pal.meta),
+                                );
+                                if stat_segment(
                                     ui,
                                     &pal,
-                                    tile_w,
                                     &open_n.to_string(),
-                                    &plural(open_n, "Open to-do", "Open to-dos"),
+                                    &plural(open_n, "open to-do", "open to-dos"),
                                     "Open To Do",
                                 )
                                 .clicked()
                                 {
                                     act = Act::Tasks;
                                 }
-                                if stat_tile(
+                                ui.label(
+                                    RichText::new("·")
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(pal.meta),
+                                );
+                                if stat_segment(
                                     ui,
                                     &pal,
-                                    tile_w,
                                     &events_today.len().to_string(),
                                     &plural(
                                         events_today.len(),
-                                        "Event today",
-                                        "Events today",
+                                        "event today",
+                                        "events today",
                                     ),
                                     "Open Calendar",
                                 )
@@ -2378,6 +2432,25 @@ impl SutraApp {
                                     act = Act::Calendar;
                                 }
                             });
+                            ui.add_space(tokens::S3);
+                            // Quick-add (§2.4): Enter creates a
+                            // to-do due today, so it lands in the
+                            // Today list below (and everywhere
+                            // else — one dataset).
+                            let quick_resp = components::text_input(
+                                ui,
+                                &pal,
+                                &mut self.home_quick_task,
+                                "Add a to-do for today…",
+                                f32::INFINITY,
+                            );
+                            if quick_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && !self.home_quick_task.trim().is_empty()
+                            {
+                                act = Act::QuickAdd;
+                                quick_resp.request_focus();
+                            }
 
                             // Overdue first: it is the work that
                             // needs attention, and "nothing
@@ -2385,7 +2458,9 @@ impl SutraApp {
                             if overdue_total > 0 {
                                 ui.add_space(tokens::S6);
                                 group_header(ui, &pal, "Overdue", overdue_total);
-                                for (id, title, due) in &overdue {
+                                for (id, title, due) in
+                                    overdue.iter().take(overdue_shown)
+                                {
                                     let meta = due.as_deref().and_then(due_label);
                                     let action = components::task_row_due(
                                         ui,
@@ -2406,11 +2481,15 @@ impl SutraApp {
                                         deletes.push((id.clone(), title.clone()));
                                     }
                                 }
-                                if overdue_total > overdue.len() {
-                                    let label = format!(
-                                        "+{} more overdue",
-                                        overdue_total - overdue.len()
-                                    );
+                                if overdue_total > 5 {
+                                    let label = if self.home_show_all_overdue {
+                                        "Show less".to_string()
+                                    } else {
+                                        format!(
+                                            "Show all {} overdue",
+                                            overdue_total
+                                        )
+                                    };
                                     let (rect, resp) = ui.allocate_exact_size(
                                         egui::vec2(ui.available_width(), tokens::ROW_H),
                                         Sense::click(),
@@ -2447,7 +2526,7 @@ impl SutraApp {
                                         pal.secondary,
                                     );
                                     if resp.clicked() {
-                                        act = Act::Tasks;
+                                        act = Act::ToggleOverdue;
                                     }
                                 }
                             }
@@ -2516,7 +2595,7 @@ impl SutraApp {
                             }
 
                             ui.add_space(tokens::S6);
-                            group_header(ui, &pal, "Recently opened", recents.len());
+                            group_header(ui, &pal, "Recent notes", recents.len());
                             if recents.is_empty() {
                                 ui.horizontal(|ui| {
                                     ui.add_space(tokens::S2);
@@ -2575,6 +2654,16 @@ impl SutraApp {
             Act::Calendar => self.open_view(TabView::Calendar),
             Act::NewNote => self.new_note(),
             Act::OpenNote(rel) => self.open_view(TabView::Note(rel)),
+            Act::ToggleOverdue => {
+                self.home_show_all_overdue = !self.home_show_all_overdue;
+            }
+            Act::QuickAdd => {
+                let title = self.home_quick_task.trim().to_string();
+                self.home_quick_task.clear();
+                if !title.is_empty() {
+                    self.create_todo_everywhere(&title, Some(&today_iso));
+                }
+            }
         }
     }
 

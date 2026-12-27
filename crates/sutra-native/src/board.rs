@@ -1447,336 +1447,1299 @@ impl SutraApp {
 }
 
 // ---------------------------------------------------------------------------
-// Card / task detail editor (shared by Board, Schedule, List and Calendar)
+// To-do drawer (Round 3 §2.5): replaces the centre modal. 420px,
+// slides in from the right edge over the right column, list stays
+// visible. Autosaves debounced like notes, flushes on close /
+// switch / exit, and every save (and delete) can be undone.
+// Shared by Kanban, Schedule, List, Calendar, Home, right panel.
 // ---------------------------------------------------------------------------
 
-impl SutraApp {
-    /// Detail editor for the open card/task: title, column, priority,
-    /// start + due dates, completion and — the point — the work's notes.
-    /// Also serves create mode (a new card in a chosen column).
-    pub fn card_detail_window(&mut self, ctx: &egui::Context) {
-        let creating = self.creating_card.is_some();
-        if !creating && self.open_card.is_none() {
-            return;
+/// Undo stack cap: deep enough for a working session, bounded.
+const UNDO_CAP: usize = 50;
+/// Date-picker popover height (header, subtitle, weekday row,
+/// six week rows, footer, padding) — fixed so its rect is known
+/// before it renders (outside-click and flip-above maths).
+const PICKER_H: f32 = 352.0;
+const AD_MONTHS_FULL: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December",
+];
+
+/// Push an undo entry, dropping the oldest past the cap. Pure
+/// so the stack behaviour is unit-tested.
+pub fn push_undo_entry(
+    stack: &mut Vec<crate::app::TodoUndo>,
+    entry: crate::app::TodoUndo,
+    cap: usize,
+) {
+    stack.push(entry);
+    if stack.len() > cap {
+        stack.drain(0..stack.len() - cap);
+    }
+}
+
+/// The picker's month grid: whole weeks (Sunday first), None
+/// for the padding cells before the 1st / after the last day.
+/// Each real cell is an AD date; its BS day comes from the
+/// same sutra-core conversion the calendar uses.
+pub fn picker_grid(year: i32, month: u32) -> Vec<Option<AdDate>> {
+    let first = AdDate {
+        year,
+        month,
+        day: 1,
+    };
+    let first_wd = ad_to_bs(first)
+        .ok()
+        .and_then(|bs| sutra_core::calendar::bs_weekday(bs).ok())
+        .unwrap_or(0) as usize;
+    let days = crate::calendar::days_in_ad_month(year, month) as usize;
+    let cells = (first_wd + days).div_ceil(7) * 7;
+    (0..cells)
+        .map(|i| {
+            if i < first_wd || i >= first_wd + days {
+                None
+            } else {
+                Some(AdDate {
+                    year,
+                    month,
+                    day: (i - first_wd + 1) as u32,
+                })
+            }
+        })
+        .collect()
+}
+
+/// BS day number shown under an AD date in the picker.
+pub fn picker_bs_day(ad: AdDate) -> Option<u32> {
+    ad_to_bs(ad).ok().map(|bs| bs.day)
+}
+
+#[cfg(test)]
+mod drawer_tests {
+    use super::*;
+    use crate::app::{TodoSnapshot, TodoUndo};
+    use sutra_core::calendar::{bs_to_ad, BsDate};
+
+    fn snap(title: &str) -> TodoSnapshot {
+        TodoSnapshot {
+            title: title.to_string(),
+            notes: String::new(),
+            priority: "none".to_string(),
+            start: None,
+            due: None,
+            done: false,
+            column_id: "col".to_string(),
         }
-        let pal = self.pal();
-        // If the task vanished (deleted elsewhere), close quietly.
-        if !creating {
-            let tid = self.open_card.clone().unwrap_or_default();
-            let exists = self.card_of(&tid).is_some()
-                || self.tasks.iter().any(|t| t.id == tid);
-            if !exists {
-                self.open_card = None;
-                return;
+    }
+
+    #[test]
+    fn undo_stack_is_lifo_and_capped() {
+        let mut stack: Vec<TodoUndo> = Vec::new();
+        for i in 0..60 {
+            push_undo_entry(
+                &mut stack,
+                TodoUndo {
+                    task_id: Some(format!("t{i}")),
+                    snapshot: snap(&format!("title {i}")),
+                    label: "edit".to_string(),
+                },
+                UNDO_CAP,
+            );
+        }
+        assert_eq!(stack.len(), UNDO_CAP);
+        // Oldest dropped, newest pops first.
+        assert_eq!(stack.first().unwrap().snapshot.title, "title 10");
+        assert_eq!(stack.pop().unwrap().snapshot.title, "title 59");
+        assert_eq!(stack.pop().unwrap().snapshot.title, "title 58");
+    }
+
+    #[test]
+    fn picker_grid_and_bs_conversion_agree_with_calendar() {
+        // Nepali new year 2081 BS = 13 April 2024 AD (known
+        // anchor, same engine as the calendar views).
+        let ad = bs_to_ad(BsDate {
+            year: 2081,
+            month: 1,
+            day: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            ad,
+            AdDate {
+                year: 2024,
+                month: 4,
+                day: 13
+            }
+        );
+        assert_eq!(picker_bs_day(ad), Some(1));
+        // Round trip through the picker cell conversion.
+        let bs = ad_to_bs(ad).unwrap();
+        assert_eq!(bs_to_ad(bs).unwrap(), ad);
+        // December 2026: 31 days, whole weeks only.
+        let grid = picker_grid(2026, 12);
+        assert_eq!(grid.len() % 7, 0);
+        let real: Vec<AdDate> = grid.iter().flatten().copied().collect();
+        assert_eq!(real.len(), 31);
+        assert_eq!(real.first().unwrap().day, 1);
+        assert_eq!(real.last().unwrap().day, 31);
+        // Every cell converts to a BS date and back.
+        for cell in real {
+            let bs = ad_to_bs(cell).unwrap();
+            assert_eq!(bs_to_ad(bs).unwrap(), cell);
+        }
+    }
+}
+
+impl SutraApp {
+    /// Drawer buffers as a snapshot, or why they cannot save
+    /// yet (empty title, a date that is not YYYY-MM-DD). An
+    /// invalid buffer never reaches the database.
+    pub fn buffer_snapshot(&self) -> Result<crate::app::TodoSnapshot, String> {
+        let title = self.card_title_buf.trim().to_string();
+        if title.is_empty() {
+            return Err("The to-do needs a title.".to_string());
+        }
+        let parse_field = |buf: &str| -> Result<Option<String>, String> {
+            let t = buf.trim();
+            if t.is_empty() {
+                Ok(None)
+            } else if parse_ad(t).is_some() {
+                Ok(Some(t.to_string()))
+            } else {
+                Err("Dates must be valid and written as YYYY-MM-DD.".to_string())
+            }
+        };
+        Ok(crate::app::TodoSnapshot {
+            title,
+            notes: self.card_notes_buf.clone(),
+            priority: self.card_priority.clone(),
+            start: parse_field(&self.card_start_buf)?,
+            due: parse_field(&self.card_due_buf)?,
+            done: self.card_done,
+            column_id: self.card_column_id.clone(),
+        })
+    }
+
+    /// Raw buffer fingerprint for edit detection (valid or not).
+    pub fn buffer_fingerprint(&self) -> String {
+        format!(
+            "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+            self.card_title_buf,
+            self.card_notes_buf,
+            self.card_priority,
+            self.card_start_buf,
+            self.card_due_buf,
+            self.card_done,
+            self.card_column_id
+        )
+    }
+
+    fn load_buffers(&mut self, snap: &crate::app::TodoSnapshot) {
+        self.card_title_buf = snap.title.clone();
+        self.card_notes_buf = snap.notes.clone();
+        self.card_priority = snap.priority.clone();
+        self.card_start_buf = snap.start.clone().unwrap_or_default();
+        self.card_due_buf = snap.due.clone().unwrap_or_default();
+        self.card_done = snap.done;
+        self.card_column_id = snap.column_id.clone();
+        self.card_delete_armed = false;
+        self.card_err = None;
+        self.card_picker = None;
+        self.card_last_edit = None;
+        self.card_just_saved = false;
+        self.card_prev_buffers = Some(self.buffer_fingerprint());
+    }
+
+    /// Snapshot of a stored to-do (for delete undo).
+    fn snapshot_of_task(&self, task_id: &str) -> Option<crate::app::TodoSnapshot> {
+        if let Some(card) = self.card_of(task_id) {
+            return Some(crate::app::TodoSnapshot {
+                title: card.title.clone(),
+                notes: card.description.clone(),
+                priority: card.priority.clone(),
+                start: card.start_date.clone(),
+                due: card.due_date.clone(),
+                done: card.status == "done",
+                column_id: card.column_id.clone(),
+            });
+        }
+        self.tasks.iter().find(|t| t.id == task_id).map(|t| {
+            crate::app::TodoSnapshot {
+                title: t.title.clone(),
+                notes: t.description.clone(),
+                priority: t.priority.clone(),
+                start: t.start_date.clone(),
+                due: t.due_date.clone(),
+                done: t.status == "done",
+                column_id: String::new(),
+            }
+        })
+    }
+
+    /// Write a snapshot to the one shared record and refresh
+    /// every view's cache. Column and tick are two spellings
+    /// of the same fact (Done = complete): a changed column
+    /// wins and the tick follows it; otherwise a changed tick
+    /// moves the card (to Done, or back to its previous
+    /// column). Applying both would let them undo each other.
+    fn apply_snapshot(&mut self, task_id: &str, snap: &crate::app::TodoSnapshot) {
+        let Some(db) = &self.db else { return };
+        let _ = db.update_task_details(
+            task_id,
+            &snap.title,
+            &snap.notes,
+            &snap.priority,
+            snap.start.as_deref(),
+            snap.due.as_deref(),
+        );
+        let current_done = self
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .map(|t| t.status == "done")
+            .unwrap_or(false);
+        let column_changed = !snap.column_id.is_empty()
+            && match self.card_of(task_id) {
+                Some(card) => card.column_id != snap.column_id,
+                None => true,
+            };
+        if column_changed {
+            match self.card_of(task_id) {
+                Some(card) => {
+                    let card_id = card.card_id.clone();
+                    let _ = db.move_card(&card_id, &snap.column_id, usize::MAX);
+                }
+                None => {
+                    if let Some(board) = &self.board_id {
+                        let _ = db.place_task_on_board(board, task_id, &snap.column_id);
+                    }
+                }
+            }
+        } else if snap.done != current_done {
+            let _ = db.set_task_status(task_id, if snap.done { "done" } else { "todo" });
+        }
+        self.reload_board();
+        self.reload_tasks();
+    }
+
+    /// After a write, the database is the truth for done +
+    /// column (Done move ticks, untick returns to the previous
+    /// column): sync those two buffers and the saved snapshot
+    /// so the drawer never shows a stale tick or column.
+    fn sync_saved_from_db(&mut self, task_id: &str, mut snap: crate::app::TodoSnapshot) {
+        if let Some(card) = self.card_of(task_id) {
+            snap.column_id = card.column_id.clone();
+            snap.done = card.status == "done";
+            self.card_column_id = snap.column_id.clone();
+            self.card_done = snap.done;
+        }
+        self.card_saved = Some(snap);
+        self.card_prev_buffers = Some(self.buffer_fingerprint());
+        self.card_last_edit = None;
+        self.card_just_saved = true;
+        self.card_err = None;
+    }
+
+    /// Autosave the drawer now. False when the buffers cannot
+    /// save yet (the error is shown in the drawer and nothing
+    /// was written). Create mode creates the to-do on its
+    /// first save, then edits it like any other.
+    fn save_card_drawer(&mut self) -> bool {
+        let snap = match self.buffer_snapshot() {
+            Ok(s) => s,
+            Err(e) => {
+                self.card_err = Some(e);
+                return false;
+            }
+        };
+        if self.creating_card.is_some() {
+            let Some(db) = &self.db else { return false };
+            let Some(board) = self.board_id.clone() else {
+                return false;
+            };
+            let column = if snap.column_id.is_empty() {
+                self.default_todo_column_id()
+            } else {
+                Some(snap.column_id.clone())
+            };
+            let Some(column) = column else { return false };
+            let Ok(task_id) = db.add_card(&board, &column, &self.workspace_id, &snap.title)
+            else {
+                return false;
+            };
+            let _ = db.update_task_details(
+                &task_id,
+                &snap.title,
+                &snap.notes,
+                &snap.priority,
+                snap.start.as_deref(),
+                snap.due.as_deref(),
+            );
+            if snap.done {
+                let _ = db.set_task_status(&task_id, "done");
+            }
+            self.creating_card = None;
+            self.open_card = Some(task_id.clone());
+            self.reload_board();
+            self.reload_tasks();
+            // Creation itself is not pushed: Undo is for edits
+            // and deletes (§2.5); deleting the new to-do is
+            // one click away in the same drawer.
+            self.sync_saved_from_db(&task_id, snap);
+            return true;
+        }
+        let Some(task_id) = self.open_card.clone() else {
+            return true;
+        };
+        if self.card_saved.as_ref() == Some(&snap) {
+            return true;
+        }
+        if let Some(prev) = self.card_saved.clone() {
+            push_undo_entry(
+                &mut self.card_undo,
+                crate::app::TodoUndo {
+                    task_id: Some(task_id.clone()),
+                    snapshot: prev,
+                    label: format!("Edited “{}”", snap.title),
+                },
+                UNDO_CAP,
+            );
+        }
+        self.apply_snapshot(&task_id, &snap);
+        self.sync_saved_from_db(&task_id, snap);
+        true
+    }
+
+    /// Flush any pending drawer edit immediately (close,
+    /// switch to another to-do, app exit). False = the buffers
+    /// are invalid and the drawer must stay open on them —
+    /// never silently drop an edit. An untouched new to-do
+    /// (no title yet) is simply discarded.
+    pub fn flush_card_drawer(&mut self) -> bool {
+        if self.open_card.is_none() && self.creating_card.is_none() {
+            return true;
+        }
+        if self.creating_card.is_some() && self.card_title_buf.trim().is_empty() {
+            self.creating_card = None;
+            self.card_picker = None;
+            self.card_saved = None;
+            return true;
+        }
+        match self.buffer_snapshot() {
+            Err(e) => {
+                self.card_err = Some(e);
+                false
+            }
+            Ok(snap) => {
+                if self.creating_card.is_none() && self.card_saved.as_ref() == Some(&snap) {
+                    true
+                } else {
+                    self.save_card_drawer()
+                }
             }
         }
-        let mut open = true;
-        let mut do_save = false;
-        let mut do_delete = false;
-        let mut do_close = false;
-        let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("card_detail"));
-        // B8: dim the app behind the detail modal (skill §7
-        // level 3 scrim), fading with the modal.
-        {
-            let screen = ctx.screen_rect();
-            egui::Area::new(egui::Id::new("card_detail_scrim"))
-                .order(egui::Order::Middle)
-                .fixed_pos(screen.min)
-                .interactable(false)
-                .show(ctx, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(screen.size(), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        rect,
-                        0.0,
-                        egui::Color32::from_black_alpha((128.0 * fade) as u8),
-                    );
-                });
+    }
+
+    fn close_card_drawer(&mut self) {
+        if self.flush_card_drawer() {
+            self.open_card = None;
+            self.creating_card = None;
+            self.card_saved = None;
+            self.card_picker = None;
+            self.card_delete_armed = false;
+            self.card_err = None;
         }
-        egui::Window::new("")
-            .id(egui::Id::new("card_detail"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
-            .fixed_size(egui::vec2(540.0, 600.0))
-            .frame(
+    }
+
+    /// Undo the last autosaved edit or delete (§2.5). Edits
+    /// restore the previous snapshot in place; a delete
+    /// recreates the to-do (new id) in its column with its
+    /// dates, priority, notes and completion, and reopens it.
+    pub fn undo_card_change(&mut self) {
+        // A pending edit saves first (pushing its own undo
+        // entry), so Undo always steps back one saved state.
+        if (self.open_card.is_some() || self.creating_card.is_some())
+            && !self.flush_card_drawer()
+        {
+            return;
+        }
+        let Some(entry) = self.card_undo.pop() else {
+            return;
+        };
+        self.card_undo_toast = None;
+        let snap = entry.snapshot;
+        let existing = entry.task_id.filter(|tid| {
+            self.card_of(tid).is_some() || self.tasks.iter().any(|t| &t.id == tid)
+        });
+        if let Some(task_id) = existing {
+            self.apply_snapshot(&task_id, &snap);
+            self.open_card = Some(task_id.clone());
+            self.creating_card = None;
+            self.load_buffers(&snap);
+            self.sync_saved_from_db(&task_id, snap);
+            self.card_just_saved = false;
+            return;
+        }
+        // Recreate a deleted to-do.
+        let Some(db) = &self.db else { return };
+        let Some(board) = self.board_id.clone() else {
+            return;
+        };
+        let column = if self.board_columns.iter().any(|c| c.id == snap.column_id) {
+            Some(snap.column_id.clone())
+        } else {
+            self.default_todo_column_id()
+        };
+        let Some(column) = column else { return };
+        let Ok(task_id) = db.add_card(&board, &column, &self.workspace_id, &snap.title)
+        else {
+            return;
+        };
+        let _ = db.update_task_details(
+            &task_id,
+            &snap.title,
+            &snap.notes,
+            &snap.priority,
+            snap.start.as_deref(),
+            snap.due.as_deref(),
+        );
+        if snap.done {
+            let _ = db.set_task_status(&task_id, "done");
+        }
+        self.reload_board();
+        self.reload_tasks();
+        self.open_card = Some(task_id.clone());
+        self.creating_card = None;
+        self.load_buffers(&snap);
+        self.sync_saved_from_db(&task_id, snap);
+        self.card_just_saved = false;
+    }
+
+    /// Delete with an Undo offer: the snapshot is pushed
+    /// before the row goes, and the toast offers it back.
+    fn delete_todo_with_undo(&mut self, task_id: &str) {
+        if let Some(snap) = self.snapshot_of_task(task_id) {
+            let label = format!("Deleted “{}”", snap.title);
+            push_undo_entry(
+                &mut self.card_undo,
+                crate::app::TodoUndo {
+                    task_id: None,
+                    snapshot: snap,
+                    label: label.clone(),
+                },
+                UNDO_CAP,
+            );
+            self.card_undo_toast = Some((label, std::time::Instant::now()));
+        }
+        if let Some(db) = &self.db {
+            let _ = db.delete_task(task_id);
+        }
+        if self.open_card.as_deref() == Some(task_id) {
+            self.open_card = None;
+            self.card_saved = None;
+            self.card_picker = None;
+            self.card_delete_armed = false;
+        }
+        self.reload_board();
+        self.reload_tasks();
+    }
+
+    /// The Undo toast after a delete: bottom-left, expires on
+    /// its own (the stack entry remains for the drawer Undo).
+    fn undo_toast(&mut self, ctx: &egui::Context) {
+        let Some((label, since)) = self.card_undo_toast.clone() else {
+            return;
+        };
+        if since.elapsed() > std::time::Duration::from_secs(10) {
+            self.card_undo_toast = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let pal = self.pal();
+        let screen = ctx.screen_rect();
+        let mut do_undo = false;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("todo_undo_toast"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(
+                screen.left() + tokens::S4,
+                screen.bottom() - tokens::S8 - tokens::CONTROL_H,
+            ))
+            .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
                     .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6)),
-            )
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_opacity(fade);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if creating { "New to-do" } else { "To-do" })
-                            .size(tokens::TYPE_CAPTION.size)
-                            .strong()
-                            .color(pal.secondary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::icon_button(ui, &pal, Icon::X, "Close").clicked() {
-                            do_close = true;
-                        }
-                    });
-                });
-                ui.add_space(tokens::S1);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.card_title_buf)
-                        .font(egui::TextStyle::Heading)
-                        .frame(false)
-                        .hint_text("To-do title")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(tokens::S2);
-                if components::checkbox(ui, &pal, self.card_done, "Mark complete") {
-                    self.card_done = !self.card_done;
-                }
-                ui.add_space(tokens::S2);
-
-                // Column (board placement).
-                components::section_label(ui, &pal, "Column");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing =
-                        egui::vec2(tokens::CONTROL_GAP, tokens::CONTROL_GAP);
-                    for col in self.board_columns.clone() {
-                        let selected = self.card_column_id == col.id;
-                        if components::chip_button(ui, &pal, &col.name, selected, None).clicked() {
-                            self.card_column_id = col.id.clone();
-                        }
-                    }
-                });
-                ui.add_space(tokens::S3);
-
-                // Priority.
-                components::section_label(ui, &pal, "Priority");
-                let cur = PRIORITIES
-                    .iter()
-                    .position(|p| *p == self.card_priority)
-                    .unwrap_or(0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(340.0, tokens::CONTROL_H),
-                    egui::Layout::left_to_right(egui::Align::TOP),
-                    |ui| {
-                        if let Some(idx) = components::segmented(ui, &pal, &PRIORITY_LABELS, cur) {
-                            self.card_priority = PRIORITIES[idx].to_string();
-                        }
-                    },
-                );
-                ui.add_space(tokens::S3);
-
-                // Start + due dates (AD), each with its BS reading.
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        components::section_label(ui, &pal, "Start date");
-                        components::text_input(
-                            ui,
-                            &pal,
-                            &mut self.card_start_buf,
-                            "YYYY-MM-DD",
-                            152.0,
-                        );
-                        if let Some(label) = due_label(&self.card_start_buf) {
+                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S2;
                             ui.label(
-                                RichText::new(label)
-                                    .size(tokens::TYPE_CAPTION.size)
-                                    .color(pal.secondary),
+                                RichText::new(&label)
+                                    .size(tokens::TYPE_UI.size)
+                                    .color(pal.text),
                             );
-                        }
-                    });
-                    ui.add_space(tokens::S5);
-                    ui.vertical(|ui| {
-                        components::section_label(ui, &pal, "Due date");
-                        components::text_input(
-                            ui,
-                            &pal,
-                            &mut self.card_due_buf,
-                            "YYYY-MM-DD",
-                            152.0,
-                        );
-                        if let Some(label) = due_label(&self.card_due_buf) {
-                            ui.label(
-                                RichText::new(label)
-                                    .size(tokens::TYPE_CAPTION.size)
-                                    .color(pal.secondary),
-                            );
-                        } else if !self.card_due_buf.trim().is_empty() {
-                            ui.label(
-                                RichText::new("Use YYYY-MM-DD")
-                                    .size(tokens::TYPE_CAPTION.size)
-                                    .color(pal.error),
-                            );
-                        }
-                    });
-                });
-                ui.add_space(tokens::S3);
-
-                // Notes — the work's context.
-                components::section_label(ui, &pal, "Notes");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.card_notes_buf)
-                        .hint_text("Write notes about this work — what it is, what done looks like, links, next steps…")
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(8),
-                );
-                if let Some(err) = &self.card_err {
-                    ui.add_space(tokens::S2);
-                    ui.label(
-                        RichText::new(err)
-                            .size(tokens::TYPE_CAPTION.size)
-                            .color(pal.error),
-                    );
-                }
-                ui.add_space(tokens::S4);
-
-                ui.horizontal(|ui| {
-                    if !creating {
-                        if self.card_delete_armed {
-                            if components::danger_button(ui, &pal, "Delete for good?")
+                            if components::secondary_button(ui, &pal, "Undo").clicked() {
+                                do_undo = true;
+                            }
+                            if components::icon_button(ui, &pal, Icon::X, "Dismiss")
                                 .clicked()
                             {
-                                do_delete = true;
+                                dismiss = true;
                             }
-                            ui.add_space(tokens::CONTROL_GAP);
-                            if components::secondary_button(ui, &pal, "Keep").clicked() {
-                                self.card_delete_armed = false;
-                            }
-                        } else if components::ghost_button(ui, &pal, "Delete to-do").clicked() {
-                            self.card_delete_armed = true;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::primary_button(ui, &pal, "Save").clicked() {
-                            do_save = true;
-                        }
-                        if components::secondary_button(ui, &pal, "Cancel").clicked() {
-                            do_close = true;
-                        }
+                        });
                     });
-                });
             });
+        if do_undo {
+            self.undo_card_change();
+        } else if dismiss {
+            self.card_undo_toast = None;
+        }
+    }
 
-        if !open {
-            do_close = true;
-        }
-        if do_close {
-            self.open_card = None;
-            self.creating_card = None;
-            self.card_err = None;
-            return;
-        }
-        if do_delete {
-            if let (Some(db), Some(tid)) = (&self.db, &self.open_card) {
-                let _ = db.delete_task(tid);
+    /// One drawer date row (§2.5): typed YYYY-MM-DD field (wide
+    /// enough never to clip, B8), calendar button opening the
+    /// BS+AD picker, and the BS reading beside it.
+    fn drawer_date_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        field: crate::app::DateField,
+        label: &str,
+    ) {
+        components::section_label(ui, pal, label);
+        let buf = match field {
+            crate::app::DateField::Start => &mut self.card_start_buf,
+            crate::app::DateField::Due => &mut self.card_due_buf,
+        };
+        let mut anchor = None;
+        let mut toggle_picker = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S2;
+            let resp = components::text_input(ui, pal, buf, "YYYY-MM-DD", 168.0);
+            anchor = Some(resp.rect);
+            if components::icon_button(ui, pal, Icon::Calendar, "Pick a date (BS and AD)")
+                .clicked()
+            {
+                toggle_picker = true;
             }
-            self.open_card = None;
-            self.reload_board();
-            self.reload_tasks();
-            return;
-        }
-        if do_save {
-            let title = self.card_title_buf.trim().to_string();
-            if title.is_empty() {
-                self.card_err = Some("The to-do needs a title.".to_string());
-                return;
-            }
-            let parse_field = |buf: &str| -> Option<Option<String>> {
-                let t = buf.trim();
-                if t.is_empty() {
-                    Some(None)
-                } else if parse_ad(t).is_some() {
-                    Some(Some(t.to_string()))
-                } else {
-                    None
-                }
-            };
-            let (Some(start), Some(due)) = (
-                parse_field(&self.card_start_buf),
-                parse_field(&self.card_due_buf),
-            ) else {
-                self.card_err =
-                    Some("Dates must be valid and written as YYYY-MM-DD.".to_string());
-                return;
-            };
-            let Some(db) = &self.db else { return };
-            if creating {
-                let Some(board) = self.board_id.clone() else { return };
-                let column = if self.card_column_id.is_empty() {
-                    self.default_todo_column_id()
-                } else {
-                    Some(self.card_column_id.clone())
-                };
-                let Some(column) = column else { return };
-                if let Ok(task_id) = db.add_card(&board, &column, &self.workspace_id, &title) {
-                    let _ = db.update_task_details(
-                        &task_id,
-                        &title,
-                        &self.card_notes_buf,
-                        &self.card_priority,
-                        start.as_deref(),
-                        due.as_deref(),
-                    );
-                    if self.card_done {
-                        let _ = db.set_task_status(&task_id, "done");
-                    }
-                }
-            } else if let Some(task_id) = self.open_card.clone() {
-                let _ = db.update_task_details(
-                    &task_id,
-                    &title,
-                    &self.card_notes_buf,
-                    &self.card_priority,
-                    start.as_deref(),
-                    due.as_deref(),
+            if let Some(bs) = due_label(buf) {
+                ui.label(
+                    RichText::new(bs)
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.secondary),
                 );
-                let current_done = self
-                    .tasks
-                    .iter()
-                    .find(|t| t.id == task_id)
-                    .map(|t| t.status == "done")
-                    .unwrap_or(false);
-                // Column and tick are two spellings of the same
-                // fact (Done = complete). If the column choice
-                // changed, it wins and the tick follows it;
-                // otherwise a changed tick moves the card (to Done,
-                // or back to its previous column). Applying both
-                // would let them undo each other.
-                let column_changed = !self.card_column_id.is_empty()
-                    && match self.card_of(&task_id) {
-                        Some(card) => card.column_id != self.card_column_id,
-                        None => true,
-                    };
-                if column_changed {
-                    match self.card_of(&task_id) {
-                        Some(card) => {
-                            let card_id = card.card_id.clone();
-                            let _ = db.move_card(&card_id, &self.card_column_id, usize::MAX);
-                        }
-                        None => {
-                            if let Some(board) = &self.board_id {
-                                let _ = db.place_task_on_board(
-                                    board,
-                                    &task_id,
-                                    &self.card_column_id,
-                                );
+            } else if !buf.trim().is_empty() {
+                ui.label(
+                    RichText::new("Use YYYY-MM-DD")
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.error),
+                );
+            }
+        });
+        let Some(anchor) = anchor else { return };
+        // QA hook: SUTRA_OPEN_DATE_PICKER=start|due opens the
+        // picker once, for screenshot verification.
+        let qa = std::env::var("SUTRA_OPEN_DATE_PICKER").unwrap_or_default();
+        let qa_field = match qa.as_str() {
+            "start" => Some(crate::app::DateField::Start),
+            "due" => Some(crate::app::DateField::Due),
+            _ => None,
+        };
+        if qa_field == Some(field) && self.card_picker.is_none() {
+            let done_id = egui::Id::new("qa_picker_opened");
+            if !ui.ctx().data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(done_id, true));
+                toggle_picker = true;
+            }
+        }
+        if toggle_picker {
+            if matches!(&self.card_picker, Some(p) if p.field == field) {
+                self.card_picker = None;
+            } else {
+                let buf_now = match field {
+                    crate::app::DateField::Start => &self.card_start_buf,
+                    crate::app::DateField::Due => &self.card_due_buf,
+                };
+                let shown = parse_ad(buf_now).unwrap_or_else(crate::calendar::today_ad);
+                self.card_picker = Some(crate::app::DatePicker {
+                    field,
+                    year: shown.year,
+                    month: shown.month,
+                    anchor,
+                });
+            }
+        } else if let Some(p) = &mut self.card_picker {
+            // Keep the anchor glued to the field while sliding.
+            if p.field == field {
+                p.anchor = anchor;
+            }
+        }
+    }
+
+    /// Picker popover rect: under its field, flipped above
+    /// when it would leave the window, clamped inside.
+    fn picker_rect(screen: egui::Rect, anchor: egui::Rect) -> egui::Rect {
+        let x = anchor
+            .left()
+            .min(screen.right() - tokens::PICKER_W - tokens::S3)
+            .max(screen.left() + tokens::S3);
+        let mut y = anchor.bottom() + tokens::S2;
+        if y + PICKER_H > screen.bottom() - tokens::S3 {
+            y = (anchor.top() - PICKER_H - tokens::S2).max(screen.top() + tokens::S3);
+        }
+        egui::Rect::from_min_size(
+            egui::pos2(x, y),
+            egui::vec2(tokens::PICKER_W, PICKER_H),
+        )
+    }
+
+    /// The BS+AD date picker (§2.5): AD month grid, BS day
+    /// under every AD day, Today / Tomorrow / Clear. Typing
+    /// the date in the field stays possible throughout.
+    fn date_picker_popup(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(picker) = self.card_picker else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        let rect = Self::picker_rect(screen, picker.anchor);
+        let today = crate::calendar::today_ad();
+        let selected = parse_ad(match picker.field {
+            crate::app::DateField::Start => &self.card_start_buf,
+            crate::app::DateField::Due => &self.card_due_buf,
+        });
+        let mut pick: Option<Option<AdDate>> = None; // Some(None) = Clear
+        let mut shift_month: i32 = 0;
+        egui::Area::new(egui::Id::new("todo_date_picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S3))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(tokens::PICKER_W - tokens::S3 * 2.0);
+                        ui.set_height(PICKER_H - tokens::S3 * 2.0);
+                        // Header: AD month, BS months it spans.
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S1;
+                            if components::icon_button(
+                                ui,
+                                pal,
+                                Icon::ChevronLeft,
+                                "Previous month",
+                            )
+                            .clicked()
+                            {
+                                shift_month = -1;
                             }
-                        }
-                    }
-                } else if self.card_done != current_done {
-                    let _ = db.set_task_status(
-                        &task_id,
-                        if self.card_done { "done" } else { "todo" },
-                    );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        AD_MONTHS_FULL[(picker.month - 1) as usize],
+                                        picker.year
+                                    ))
+                                    .size(tokens::TYPE_UI.size)
+                                    .strong()
+                                    .color(pal.text),
+                                );
+                                let first_bs = ad_to_bs(AdDate {
+                                    year: picker.year,
+                                    month: picker.month,
+                                    day: 1,
+                                })
+                                .ok();
+                                let last_bs = ad_to_bs(AdDate {
+                                    year: picker.year,
+                                    month: picker.month,
+                                    day: crate::calendar::days_in_ad_month(
+                                        picker.year,
+                                        picker.month,
+                                    ),
+                                })
+                                .ok();
+                                let bs_label = match (first_bs, last_bs) {
+                                    (Some(a), Some(b)) if a.month == b.month => format!(
+                                        "{} {} BS",
+                                        crate::calendar::BS_MONTHS[(a.month - 1) as usize],
+                                        a.year
+                                    ),
+                                    (Some(a), Some(b)) => format!(
+                                        "{}–{} {} BS",
+                                        crate::calendar::BS_MONTHS[(a.month - 1) as usize],
+                                        crate::calendar::BS_MONTHS[(b.month - 1) as usize],
+                                        b.year
+                                    ),
+                                    _ => String::new(),
+                                };
+                                ui.label(
+                                    RichText::new(bs_label)
+                                        .size(tokens::TYPE_CAPTION.size)
+                                        .color(pal.secondary),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::icon_button(
+                                        ui,
+                                        pal,
+                                        Icon::ChevronRight,
+                                        "Next month",
+                                    )
+                                    .clicked()
+                                    {
+                                        shift_month = 1;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(tokens::S2);
+                        // Weekday header + grid. AD day large,
+                        // BS day small beneath it.
+                        let grid = picker_grid(picker.year, picker.month);
+                        egui::Grid::new("picker_grid")
+                            .spacing(egui::vec2(0.0, 0.0))
+                            .show(ui, |ui| {
+                                for wd in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(
+                                            tokens::PICKER_CELL_W,
+                                            tokens::TYPE_CAPTION.line_height,
+                                        ),
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::LeftToRight,
+                                        ),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(wd)
+                                                    .size(tokens::TYPE_CAPTION.size)
+                                                    .color(pal.meta),
+                                            );
+                                        },
+                                    );
+                                }
+                                ui.end_row();
+                                for (i, cell) in grid.iter().enumerate() {
+                                    let (cell_rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(
+                                            tokens::PICKER_CELL_W,
+                                            tokens::PICKER_CELL_H,
+                                        ),
+                                        if cell.is_some() {
+                                            egui::Sense::click()
+                                        } else {
+                                            egui::Sense::hover()
+                                        },
+                                    );
+                                    if let Some(ad) = cell {
+                                        let is_selected = selected == Some(*ad);
+                                        let is_today = *ad == today;
+                                        if is_selected {
+                                            ui.painter().rect_filled(
+                                                cell_rect.shrink(2.0),
+                                                tokens::RADIUS_CONTROL,
+                                                pal.accent_bg,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                cell_rect.shrink(2.0),
+                                                tokens::RADIUS_CONTROL,
+                                                pal.hover,
+                                            );
+                                        }
+                                        if is_today {
+                                            ui.painter().rect_stroke(
+                                                cell_rect.shrink(2.0),
+                                                tokens::RADIUS_CONTROL,
+                                                egui::Stroke::new(1.0, pal.accent),
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            egui::pos2(
+                                                cell_rect.center().x,
+                                                cell_rect.top() + tokens::S2,
+                                            ),
+                                            egui::Align2::CENTER_TOP,
+                                            ad.day.to_string(),
+                                            tokens::TYPE_UI.font_id(),
+                                            pal.text,
+                                        );
+                                        if let Some(bs_day) = picker_bs_day(*ad) {
+                                            ui.painter().text(
+                                                egui::pos2(
+                                                    cell_rect.center().x,
+                                                    cell_rect.bottom() - tokens::S1,
+                                                ),
+                                                egui::Align2::CENTER_BOTTOM,
+                                                bs_day.to_string(),
+                                                egui::FontId::proportional(11.0),
+                                                pal.secondary,
+                                            );
+                                        }
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(
+                                                egui::CursorIcon::PointingHand,
+                                            );
+                                        }
+                                        if resp.clicked() {
+                                            pick = Some(Some(*ad));
+                                        }
+                                    }
+                                    if i % 7 == 6 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                        ui.add_space(tokens::S3);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S2;
+                            if components::secondary_button(ui, pal, "Today").clicked() {
+                                pick = Some(Some(today));
+                            }
+                            if components::secondary_button(ui, pal, "Tomorrow")
+                                .clicked()
+                            {
+                                pick =
+                                    Some(Some(crate::schedule::add_days(today, 1)));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::ghost_button(ui, pal, "Clear")
+                                        .clicked()
+                                    {
+                                        pick = Some(None);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+        if shift_month != 0 {
+            if let Some(p) = &mut self.card_picker {
+                let mut m = p.month as i32 + shift_month;
+                if m < 1 {
+                    m = 12;
+                    p.year -= 1;
+                } else if m > 12 {
+                    m = 1;
+                    p.year += 1;
+                }
+                p.month = m as u32;
+            }
+        }
+        if let Some(choice) = pick {
+            let value = choice.map(crate::schedule::iso_of).unwrap_or_default();
+            match picker.field {
+                crate::app::DateField::Start => self.card_start_buf = value,
+                crate::app::DateField::Due => self.card_due_buf = value,
+            }
+            self.card_picker = None;
+        }
+    }
+
+    /// The drawer itself (§2.5), rendered globally so opening a
+    /// to-do from any view shows the same editor. Order:
+    /// title, complete, column + priority dropdowns, dates,
+    /// notes; Delete bottom-left in the warning colour.
+    pub fn todo_drawer(&mut self, ctx: &egui::Context) {
+        // QA affordance: SUTRA_OPEN_CARD=<task id> opens the
+        // drawer directly (screenshot checks, any tab).
+        if !self.card_env_done {
+            self.card_env_done = true;
+            if let Ok(task_id) = std::env::var("SUTRA_OPEN_CARD") {
+                if !task_id.is_empty() {
+                    self.open_card_detail(&task_id);
                 }
             }
-            self.open_card = None;
-            self.creating_card = None;
-            self.card_err = None;
-            self.reload_board();
-            self.reload_tasks();
+        }
+        self.undo_toast(ctx);
+        let creating = self.creating_card.is_some();
+        if !creating && self.open_card.is_none() {
+            return;
+        }
+        // If the task vanished (deleted elsewhere), close quietly.
+        if !creating {
+            let tid = self.open_card.clone().unwrap_or_default();
+            let exists =
+                self.card_of(&tid).is_some() || self.tasks.iter().any(|t| t.id == tid);
+            if !exists {
+                self.open_card = None;
+                self.card_saved = None;
+                self.card_picker = None;
+                return;
+            }
+        }
+        let pal = self.pal();
+        let screen = ctx.screen_rect();
+        let width = tokens::DRAWER_W.min(screen.width() - tokens::S8);
+        let slide = crate::motion::drawer_t(ctx, egui::Id::new("todo_drawer"));
+        let x = screen.right() - width + (1.0 - slide) * width;
+        let drawer_rect = egui::Rect::from_min_size(
+            egui::pos2(x, screen.top()),
+            egui::vec2(width, screen.height()),
+        );
+
+        // Debounced autosave, same safety as notes (§2.5):
+        // spot the edit, wait ~600ms after typing stops, then
+        // write. Flush on close/switch/exit covers the rest.
+        let fingerprint = self.buffer_fingerprint();
+        if self.card_prev_buffers.as_deref() != Some(fingerprint.as_str()) {
+            self.card_prev_buffers = Some(fingerprint);
+            self.card_last_edit = Some(std::time::Instant::now());
+            self.card_just_saved = false;
+        }
+        let dirty = if creating {
+            !self.card_title_buf.trim().is_empty()
+        } else {
+            match self.buffer_snapshot() {
+                Ok(snap) => self.card_saved.as_ref() != Some(&snap),
+                Err(_) => true,
+            }
+        };
+        if dirty {
+            if let Some(t) = self.card_last_edit {
+                if t.elapsed() > std::time::Duration::from_millis(600) {
+                    self.save_card_drawer();
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        // Esc backs out one level: picker, then dropdown, then
+        // the drawer. Settings/search above keep their own Esc.
+        let overlays_open = self.settings_open || self.search_open || self.sync_open;
+        if !overlays_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            if self.card_picker.is_some() {
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                });
+                self.card_picker = None;
+                return;
+            }
+            if !ctx.memory(|m| m.any_popup_open()) {
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                });
+                self.close_card_drawer();
+                return;
+            }
+        }
+        // Ctrl+Z undoes the last saved change when no text
+        // field owns it (a focused field undoes its own text).
+        if ctx.input(|i| {
+            i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift
+        }) && ctx.memory(|m| m.focused().is_none())
+            && !self.card_undo.is_empty()
+        {
+            self.undo_card_change();
+            return;
+        }
+        // Outside click closes (and flushes). Clicks into the
+        // picker or a dropdown popup are inside, not outside.
+        let picker_rect = self
+            .card_picker
+            .map(|p| Self::picker_rect(screen, p.anchor));
+        let pressed_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| {
+                    !drawer_rect.contains(p)
+                        && !picker_rect.is_some_and(|r| r.contains(p))
+                })
+        });
+        if pressed_outside
+            && !overlays_open
+            && self.pending_delete_todo.is_none()
+            && !ctx.memory(|m| m.any_popup_open())
+        {
+            self.close_card_drawer();
+            if self.open_card.is_none() && self.creating_card.is_none() {
+                return;
+            }
+        }
+
+        let mut do_close = false;
+        let mut do_delete = false;
+        let mut do_undo = false;
+        egui::Area::new(egui::Id::new("todo_drawer"))
+            .order(egui::Order::Middle)
+            .fixed_pos(drawer_rect.min)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .inner_margin(egui::Margin::same(tokens::S6))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(-8.0, 0.0),
+                        blur: 32.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width - tokens::S6 * 2.0);
+                        ui.set_height(screen.height() - tokens::S6 * 2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if creating {
+                                    "New to-do"
+                                } else {
+                                    "To-do"
+                                })
+                                .size(tokens::TYPE_CAPTION.size)
+                                .strong()
+                                .color(pal.secondary),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::icon_button(
+                                        ui,
+                                        &pal,
+                                        Icon::X,
+                                        "Close (Esc)",
+                                    )
+                                    .clicked()
+                                    {
+                                        do_close = true;
+                                    }
+                                },
+                            );
+                        });
+                        // Fields scroll inside the drawer; the
+                        // footer (Delete / Saved / Undo) is
+                        // pinned at the bottom.
+                        let footer_h = tokens::CONTROL_H + tokens::S3;
+                        let scroll_h =
+                            (ui.available_height() - footer_h).max(120.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Frame::none()
+                                    .inner_margin(egui::Margin {
+                                        left: 0.0,
+                                        right: tokens::S4,
+                                        top: tokens::S2,
+                                        bottom: tokens::S4,
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.card_title_buf,
+                                            )
+                                            .font(egui::TextStyle::Heading)
+                                            .frame(false)
+                                            .hint_text("To-do title")
+                                            .desired_width(f32::INFINITY),
+                                        );
+                                        ui.add_space(tokens::S2);
+                                        if components::checkbox(
+                                            ui,
+                                            &pal,
+                                            self.card_done,
+                                            "Mark complete",
+                                        ) {
+                                            self.card_done = !self.card_done;
+                                        }
+                                        ui.add_space(tokens::S4);
+
+                                        // Column + priority as
+                                        // dropdowns (§2.5).
+                                        components::section_label(
+                                            ui, &pal, "Column",
+                                        );
+                                        let column_name = self
+                                            .board_columns
+                                            .iter()
+                                            .find(|c| c.id == self.card_column_id)
+                                            .map(|c| c.name.clone())
+                                            .unwrap_or_else(|| "To Do".to_string());
+                                        let columns = self.board_columns.clone();
+                                        let dd_w = ui.available_width();
+                                        components::dropdown(
+                                            ui,
+                                            &pal,
+                                            "drawer_column",
+                                            &column_name,
+                                            dd_w,
+                                            |ui| {
+                                                for col in &columns {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.card_column_id
+                                                                == col.id,
+                                                            &col.name,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.card_column_id =
+                                                            col.id.clone();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        ui.add_space(tokens::S3);
+                                        components::section_label(
+                                            ui, &pal, "Priority",
+                                        );
+                                        let priority_name =
+                                            priority_label(&self.card_priority);
+                                        components::dropdown(
+                                            ui,
+                                            &pal,
+                                            "drawer_priority",
+                                            priority_name,
+                                            dd_w,
+                                            |ui| {
+                                                for (value, label) in PRIORITIES
+                                                    .iter()
+                                                    .zip(PRIORITY_LABELS.iter())
+                                                {
+                                                    if ui
+                                                        .selectable_label(
+                                                            &self.card_priority
+                                                                == value,
+                                                            *label,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.card_priority =
+                                                            value.to_string();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        ui.add_space(tokens::S3);
+
+                                        self.drawer_date_row(
+                                            ui,
+                                            &pal,
+                                            crate::app::DateField::Start,
+                                            "Start date",
+                                        );
+                                        ui.add_space(tokens::S3);
+                                        self.drawer_date_row(
+                                            ui,
+                                            &pal,
+                                            crate::app::DateField::Due,
+                                            "Due date",
+                                        );
+                                        ui.add_space(tokens::S3);
+
+                                        components::section_label(
+                                            ui, &pal, "Notes",
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::multiline(
+                                                &mut self.card_notes_buf,
+                                            )
+                                            .hint_text("Write notes about this work — what it is, what done looks like, links, next steps…")
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(8),
+                                        );
+                                        if let Some(err) = &self.card_err {
+                                            ui.add_space(tokens::S2);
+                                            ui.label(
+                                                RichText::new(err)
+                                                    .size(tokens::TYPE_CAPTION.size)
+                                                    .color(pal.error),
+                                            );
+                                        }
+                                    });
+                            });
+                        ui.add_space(tokens::S3);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens::S2;
+                            // Delete bottom-left, warning
+                            // colour, with confirm (§2.5).
+                            if !creating {
+                                if self.card_delete_armed {
+                                    if components::danger_button(
+                                        ui,
+                                        &pal,
+                                        "Delete for good?",
+                                    )
+                                    .clicked()
+                                    {
+                                        do_delete = true;
+                                    }
+                                    if components::secondary_button(ui, &pal, "Keep")
+                                        .clicked()
+                                    {
+                                        self.card_delete_armed = false;
+                                    }
+                                } else if components::danger_button(
+                                    ui,
+                                    &pal,
+                                    "Delete to-do",
+                                )
+                                .clicked()
+                                {
+                                    self.card_delete_armed = true;
+                                }
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                                    if !self.card_undo.is_empty()
+                                        && components::secondary_button(
+                                            ui, &pal, "Undo",
+                                        )
+                                        .clicked()
+                                    {
+                                        do_undo = true;
+                                    }
+                                    // "Saved" only after the write
+                                    // landed; while typing it says
+                                    // what will happen instead.
+                                    let status = if dirty {
+                                        "Autosaves as you type"
+                                    } else if self.card_just_saved {
+                                        "Saved"
+                                    } else {
+                                        ""
+                                    };
+                                    if !status.is_empty() {
+                                        ui.label(
+                                            RichText::new(status)
+                                                .size(tokens::TYPE_CAPTION.size)
+                                                .color(pal.secondary),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+        self.date_picker_popup(ctx, &pal);
+        if do_delete {
+            if let Some(task_id) = self.open_card.clone() {
+                self.delete_todo_with_undo(&task_id);
+            }
+        } else if do_undo {
+            self.undo_card_change();
+        } else if do_close {
+            self.close_card_drawer();
         }
     }
 }
@@ -1844,15 +2807,9 @@ impl SutraApp {
                 });
             });
         if do_delete {
-            if let Some(db) = &self.db {
-                let _ = db.delete_task(&task_id);
-            }
-            if self.open_card.as_deref() == Some(task_id.as_str()) {
-                self.open_card = None;
-            }
+            // Same Undo offer as the drawer delete (§2.5).
             self.pending_delete_todo = None;
-            self.reload_board();
-            self.reload_tasks();
+            self.delete_todo_with_undo(&task_id);
         } else if do_cancel || !open {
             self.pending_delete_todo = None;
         }

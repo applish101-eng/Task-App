@@ -120,6 +120,19 @@ pub const TAB_CLOSE_RESERVE: f32 = 24.0;
 /// Icon (14) + gap (8) before the tab label.
 pub const TAB_ICON_SLOT: f32 = ICON_SM + S2;
 pub const TAB_LABEL_MAX: f32 = 130.0;
+/// To-do drawer (Round 3 §2.5): 420px, slides in from the
+/// right edge over the right column; the list stays visible.
+pub const DRAWER_W: f32 = 420.0;
+/// Settings window (Round 3 §2.6): 720x560, section list on
+/// the left, 24px padding, dimmed app behind it.
+pub const SETTINGS_W: f32 = 720.0;
+pub const SETTINGS_H: f32 = 560.0;
+pub const SETTINGS_NAV_W: f32 = 160.0;
+/// Date-picker popover inside the drawer (§2.5): seven day
+/// columns showing AD day over BS day.
+pub const PICKER_W: f32 = 308.0;
+pub const PICKER_CELL_W: f32 = 40.0;
+pub const PICKER_CELL_H: f32 = 36.0;
 /// Divider drag hit area, centred on the panel edge.
 pub const DIVIDER_HIT: f32 = S2;
 /// Dragging this far below the minimum collapses the panel.
