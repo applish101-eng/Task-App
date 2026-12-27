@@ -513,7 +513,14 @@ impl SutraApp {
         // the same reading order.
         let filter_label = match &self.board_priority_filter {
             None => "Priority: All".to_string(),
-            Some(p) => format!("Priority: {p}"),
+            Some(p) => format!(
+                "Priority: {}",
+                PRIORITIES
+                    .iter()
+                    .position(|x| x == p)
+                    .map(|i| PRIORITY_LABELS[i])
+                    .unwrap_or(p.as_str())
+            ),
         };
         let text_w = |ui: &egui::Ui, label: &str| {
             ui.fonts(|f| {
@@ -632,7 +639,7 @@ impl SutraApp {
 /// the workspace colour. Painted as a two-triangle mesh: plain
 /// shapes render identically everywhere, a textured mesh does not
 /// (same reasoning as the glass backdrop bands).
-fn edge_fade(ui: &egui::Ui, pal: &Palette, viewport: egui::Rect, right: bool) {
+pub(crate) fn edge_fade(ui: &egui::Ui, pal: &Palette, viewport: egui::Rect, right: bool) {
     let fade = if pal.glass {
         Color32::from_rgba_unmultiplied(0xFA, 0xF9, 0xF5, 220)
     } else {
@@ -711,6 +718,7 @@ impl SutraApp {
 
         let out = egui::ScrollArea::horizontal()
             .id_salt("board_hscroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -1045,13 +1053,13 @@ impl SutraApp {
                     })
                     .unwrap_or(64.0);
                 let mut gap_now = 0.0f32;
-                let (zone, hover) = components::drop_zone::<DragItem, _>(
+                let (zone, hover, released) = components::drop_zone::<DragItem, _>(
                     ui,
                     |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt(format!("col_scroll_{}", col.id))
                             .max_height(scroll_max)
-                            .auto_shrink([false, true])
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 // Every card spans the full available
@@ -1240,7 +1248,7 @@ impl SutraApp {
                     ui.painter()
                         .circle_filled(egui::pos2(x0 + tokens::S1, y), tokens::S1, pal.accent);
                 }
-                if let Some(payload) = zone.response.dnd_release_payload::<DragItem>() {
+                if let Some(payload) = released {
                     if let DragItem::Card(card_id) = &*payload {
                         let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
                         let others: Vec<&(String, egui::Rect)> = card_rects
@@ -1448,7 +1456,7 @@ impl SutraApp {
                 ui.horizontal(|ui| {
                     if !creating {
                         if self.card_delete_armed {
-                            if components::danger_button(ui, &pal, "Delete this to-do for good?")
+                            if components::danger_button(ui, &pal, "Delete for good?")
                                 .clicked()
                             {
                                 do_delete = true;

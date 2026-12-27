@@ -181,8 +181,9 @@ impl SutraApp {
         let mut delete_task: Option<(String, String)> = None;
         let avail_h = ui.available_height();
 
-        egui::ScrollArea::horizontal()
+        let sched_out = egui::ScrollArea::horizontal()
             .id_salt("schedule_hscroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -229,6 +230,13 @@ impl SutraApp {
                 });
             });
 
+        let sched_max = (sched_out.content_size.x - sched_out.inner_rect.width()).max(0.0);
+        if sched_out.state.offset.x < sched_max - 0.5 {
+            crate::board::edge_fade(ui, &pal, sched_out.inner_rect, true);
+        }
+        if sched_out.state.offset.x > 0.5 {
+            crate::board::edge_fade(ui, &pal, sched_out.inner_rect, false);
+        }
         if let Some(task_id) = open_task {
             self.open_card_detail(&task_id);
         }
@@ -333,7 +341,7 @@ impl SutraApp {
                         // Header/subtitle/input/padding reserve;
                         // the card list scrolls in what is left.
                         let reserve = 112.0;
-                        let (zone, hover) = components::drop_zone::<DragItem, _>(
+                        let (zone, hover, released) = components::drop_zone::<DragItem, _>(
                             ui,
                             |ui| {
                                 egui::ScrollArea::vertical()
@@ -342,7 +350,7 @@ impl SutraApp {
                                         iso.as_deref().unwrap_or("none")
                                     ))
                                     .max_height((avail_h - reserve).max(80.0))
-                                    .auto_shrink([false, true])
+                                    .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.set_width(inner_w);
                                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -431,7 +439,7 @@ impl SutraApp {
                             );
                         }
                         if let Some(payload) =
-                            zone.response.dnd_release_payload::<DragItem>()
+                            released
                         {
                             if let DragItem::Task(task_id) = &*payload {
                                 *reschedule = Some((task_id.clone(), iso.clone()));

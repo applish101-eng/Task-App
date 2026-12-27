@@ -194,10 +194,10 @@ fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>
             ..Default::default()
         },
     );
-    job.wrap.max_width = (w - 2.0 * tokens::CONTROL_PAD_X).max(0.0);
+    job.wrap.max_width = w.max(0.0);
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
-    p.galley(
+    p.with_clip_rect(rect).galley(
         egui::pos2(
             rect.center().x - galley.size().x / 2.0,
             rect.center().y - galley.size().y / 2.0,
@@ -520,7 +520,14 @@ pub fn badge_pill(ui: &mut Ui, bg: Color32, fg: Color32, text: &str) {
 pub fn count_badge(ui: &mut Ui, pal: &Palette, count: usize) {
     // accent_bg, not faint: the pill must read on canvas, on a
     // faint schedule column and on an elevated today column.
-    badge_pill(ui, pal.accent_bg, pal.secondary, &format!("{count}"));
+    // Light/Glass accent_bg is near-ivory on ivory (QA U2: pill
+    // invisible); use a deeper warm fill there.
+    let bg = if pal.dark {
+        pal.accent_bg
+    } else {
+        Color32::from_rgb(0xD8, 0xD2, 0xC4)
+    };
+    badge_pill(ui, bg, pal.secondary, &format!("{count}"));
 }
 
 /// Frameless drag-and-drop zone. egui's `dnd_drop_zone` paints
@@ -532,19 +539,52 @@ pub fn count_badge(ui: &mut Ui, pal: &Palette, count: usize) {
 pub fn drop_zone<Payload, R>(
     ui: &mut Ui,
     body: impl FnOnce(&mut Ui) -> R,
-) -> (egui::InnerResponse<R>, Option<std::sync::Arc<Payload>>)
+) -> (
+    egui::InnerResponse<R>,
+    Option<std::sync::Arc<Payload>>,
+    Option<std::sync::Arc<Payload>>,
+)
 where
     Payload: std::any::Any + Send + Sync,
 {
-    ui.scope(|ui| {
-        let v = &mut ui.style_mut().visuals;
-        v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-        v.widgets.inactive.bg_stroke = Stroke::NONE;
-        v.widgets.active.bg_fill = Color32::TRANSPARENT;
-        v.widgets.active.bg_stroke = Stroke::NONE;
-        ui.dnd_drop_zone::<Payload, _>(egui::Frame::none(), body)
-    })
-    .inner
+    let (zone, egui_released) = ui
+        .scope(|ui| {
+            let v = &mut ui.style_mut().visuals;
+            v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+            v.widgets.inactive.bg_stroke = Stroke::NONE;
+            v.widgets.active.bg_fill = Color32::TRANSPARENT;
+            v.widgets.active.bg_stroke = Stroke::NONE;
+            ui.dnd_drop_zone::<Payload, _>(egui::Frame::none(), body)
+        })
+        .inner;
+    // Geometric hover/release, NOT Response::contains_pointer:
+    // that flag goes to the topmost hover widget, and the
+    // enclosing ScrollArea (registered after its contents)
+    // wins it — so drops inside board/schedule columns never
+    // committed (QA T4). Pointer-in-rect (clipped to what is
+    // actually visible) is the truth for a drop target.
+    let rect = zone.response.rect.intersect(ui.clip_rect());
+    let inside = ui
+        .ctx()
+        .pointer_latest_pos()
+        .is_some_and(|pos| rect.contains(pos));
+    let hover = if inside {
+        egui::DragAndDrop::payload::<Payload>(ui.ctx())
+    } else {
+        None
+    };
+    // egui's own drop zone already TAKEs the payload on
+    // release when its contains_pointer is true; the original
+    // code discarded that and took again (always None) — the
+    // actual QA T4 root cause. Honour either path.
+    let released = egui_released.or_else(|| {
+        if inside && ui.ctx().input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::take_payload::<Payload>(ui.ctx())
+        } else {
+            None
+        }
+    });
+    (zone, hover, released)
 }
 
 /// Hover popup state (Final Phase 2), shared by the vault
@@ -675,17 +715,21 @@ pub fn task_row_due(
     // share one optical centre (skill §2).
     let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, rect.center().y);
     let hit = Rect::from_center_size(cb_center, egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN));
-    let cb_resp = ui.interact(hit, ui.next_auto_id(), Sense::click());
+    // No second overlapping interact for the checkbox: two
+    // click senses over one rect resolved to the row in the
+    // centre lists (QA T3 — modal opened instead of ticking).
+    // The row response alone decides, by click position below.
+    let cb_hovered = ui.rect_contains_pointer(hit);
     let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
     let check_t = paint_checkbox(
         ui,
         pal,
         box_rect,
         done,
-        cb_resp.hovered(),
+        cb_hovered,
         egui::Id::new(("task_check", id)),
     );
-    if cb_resp.hovered() {
+    if cb_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     // Meta / due badge, right inset by s2.
@@ -778,10 +822,15 @@ pub fn task_row_due(
             .on_hover_text(title);
     }
     let mut action = RowAction::default();
-    if cb_resp.clicked() {
-        action.toggle = Some(!done);
-    } else if row_resp.clicked() {
-        action.open = true;
+    if row_resp.clicked() {
+        let on_checkbox = row_resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| hit.contains(pos));
+        if on_checkbox {
+            action.toggle = Some(!done);
+        } else {
+            action.open = true;
+        }
     }
     row_resp.context_menu(|ui| {
         if ui.button("Open").clicked() {
@@ -936,14 +985,18 @@ pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
 pub fn canvas(ui: &mut Ui, max_w: f32, body: impl FnOnce(&mut Ui)) {
     let avail = ui.available_width();
     if avail > max_w + 32.0 {
+        // Centre with frame margins, NOT a horizontal row: a
+        // horizontal layout caps its children's height to the
+        // row, which truncated the editor ScrollArea to the
+        // first blocks whenever the centre was wider than the
+        // column (QA E8, 1365px) while narrow widths worked.
         let margin = (avail - max_w) / 2.0;
-        ui.horizontal(|ui| {
-            ui.add_space(margin);
-            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(margin, 0.0))
+            .show(ui, |ui| {
                 ui.set_width(max_w);
                 body(ui);
             });
-        });
     } else {
         body(ui);
     }

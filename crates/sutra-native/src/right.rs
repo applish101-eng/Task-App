@@ -305,7 +305,7 @@ impl SutraApp {
                             |ui| {
                                 // Frameless drop zone: panels stay
                                 // borderless (tone difference only).
-                                let (zone, hover) =
+                                let (zone, hover, released) =
                                     components::drop_zone::<SidePanelKind, _>(ui, |ui| {
                                         self.panel_card(ui, &pal, *kind, &data, &mut it, false);
                                     });
@@ -316,9 +316,7 @@ impl SutraApp {
                                         Stroke::new(1.5, pal.accent),
                                     );
                                 }
-                                if let Some(payload) =
-                                    zone.response.dnd_release_payload::<SidePanelKind>()
-                                {
+                                if let Some(payload) = released {
                                     if *payload != *kind {
                                         it.reorder = Some((*payload, Some(*kind)));
                                     }
@@ -345,7 +343,7 @@ impl SutraApp {
                             ui.ctx(),
                         )
                     {
-                        let (zone, hover) =
+                        let (zone, hover, released) =
                             components::drop_zone::<SidePanelKind, _>(ui, |ui| {
                                 ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), 24.0),
@@ -359,9 +357,7 @@ impl SutraApp {
                                 Stroke::new(1.5, pal.accent),
                             );
                         }
-                        if let Some(payload) =
-                            zone.response.dnd_release_payload::<SidePanelKind>()
-                        {
+                        if let Some(payload) = released {
                             it.reorder = Some((*payload, None));
                         }
                     }
@@ -588,6 +584,17 @@ impl SutraApp {
                         it.detach_panel = Some(kind);
                     }
                     // Per-panel header extras, left of detach/close.
+                    if kind == SidePanelKind::Calendar
+                        && components::icon_button(
+                            ui,
+                            pal,
+                            Icon::Detach,
+                            "Open Calendar workspace",
+                        )
+                        .clicked()
+                    {
+                        it.go = Some(TabView::Calendar);
+                    }
                     match kind {
                         SidePanelKind::Today => {
                             if components::icon_button(
@@ -1056,11 +1063,14 @@ impl SutraApp {
                         it.go = Some(TabView::Board);
                     }
                     ui.separator();
+                    // Rail is 48px: day number only, full date
+                    // in the tooltip (QA W2 clipped text).
                     ui.label(
-                        RichText::new(format_bs_en(self.selected_bs))
-                            .size(11.0)
+                        RichText::new(format!("{}", self.selected_bs.day))
+                            .size(tokens::TYPE_CAPTION.size)
                             .color(pal.muted),
-                    );
+                    )
+                    .on_hover_text(format_bs_en(self.selected_bs));
                     ui.separator();
                     ui.label(
                         RichText::new(self.pomodoro.display())
