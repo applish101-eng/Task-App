@@ -37,3 +37,8 @@ fontdb = "0.21"
 # Custom background: decode PNG/JPEG only (already in Cargo.lock
 # transitively via eframe; jpeg adds zune-jpeg).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# Image paste into notes (Part C Step 4 chunk 2): egui only
+# exposes clipboard text, so read clipboard images directly.
+# arboard is already in the tree via eframe's clipboard.
+arboard = "3"

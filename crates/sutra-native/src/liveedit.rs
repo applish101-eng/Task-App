@@ -274,38 +274,77 @@ pub fn indent_lines(
     Some((new, new_lo, new_hi))
 }
 
-/// Ctrl+B: wrap the selection in `**`, unwrap when already bold
-/// (markers inside or immediately outside the selection), or
-/// insert `****` with the cursor between for a bare cursor.
+/// Wrap/unwrap the selection in an inline marker (`**`,
+/// `*`, `~~`, `` ` ``): unwrap when the markers are inside
+/// or immediately outside the selection, insert an empty
+/// pair with the cursor between for a bare cursor.
 /// Returns (new_text, sel_start, sel_end) in char indices.
-pub fn bold_toggle(text: &str, sel_start: usize, sel_end: usize) -> (String, usize, usize) {
+pub fn wrap_toggle(
+    text: &str,
+    sel_start: usize,
+    sel_end: usize,
+    marker: &str,
+) -> (String, usize, usize) {
     let (lo, hi) = (sel_start.min(sel_end), sel_start.max(sel_end));
     let lo_b = char_to_byte(text, lo);
     let hi_b = char_to_byte(text, hi);
+    let m = marker.chars().count();
     let selected = &text[lo_b..hi_b];
-    // Markers inside the selection: **text**
-    if selected.len() >= 4 && selected.starts_with("**") && selected.ends_with("**") {
-        let inner = &selected[2..selected.len() - 2];
+    if selected.len() >= 2 * marker.len()
+        && selected.starts_with(marker)
+        && selected.ends_with(marker)
+        && lo != hi
+    {
+        let inner = &selected[marker.len()..selected.len() - marker.len()];
         let new = splice(text, lo_b..hi_b, inner);
         return (new, lo, lo + inner.chars().count());
     }
-    // Markers immediately outside the selection.
-    if lo_b >= 2
-        && text[..lo_b].ends_with("**")
-        && text[hi_b..].starts_with("**")
+    if lo_b >= marker.len()
+        && text[..lo_b].ends_with(marker)
+        && text[hi_b..].starts_with(marker)
         && lo != hi
     {
-        let new = splice(text, hi_b..hi_b + 2, "");
-        let new = splice(&new, lo_b - 2..lo_b, "");
-        return (new, lo - 2, hi - 2);
+        let new = splice(text, hi_b..hi_b + marker.len(), "");
+        let new = splice(&new, lo_b - marker.len()..lo_b, "");
+        return (new, lo - m, hi - m);
     }
     if lo == hi {
-        let new = splice(text, lo_b..lo_b, "****");
-        return (new, lo + 2, lo + 2);
+        let pair = format!("{marker}{marker}");
+        let new = splice(text, lo_b..lo_b, &pair);
+        return (new, lo + m, lo + m);
     }
-    let wrapped = format!("**{selected}**");
+    let wrapped = format!("{marker}{selected}{marker}");
     let new = splice(text, lo_b..hi_b, &wrapped);
-    (new, lo + 2, hi + 2)
+    (new, lo + m, hi + m)
+}
+
+/// Ctrl+B: bold wrap/unwrap (see `wrap_toggle`).
+pub fn bold_toggle(text: &str, sel_start: usize, sel_end: usize) -> (String, usize, usize) {
+    wrap_toggle(text, sel_start, sel_end, "**")
+}
+
+/// Selection toolbar link: `[selection](url)`; a bare
+/// cursor inserts `[text](url)` with `text` selected, and
+/// a URL containing spaces uses the `<url>` form so the
+/// Markdown stays parseable.
+pub fn link_wrap(
+    text: &str,
+    sel_start: usize,
+    sel_end: usize,
+    url: &str,
+) -> (String, usize, usize) {
+    let (lo, hi) = (sel_start.min(sel_end), sel_start.max(sel_end));
+    let lo_b = char_to_byte(text, lo);
+    let hi_b = char_to_byte(text, hi);
+    let label = if lo == hi { "text" } else { &text[lo_b..hi_b] };
+    let dest = if url.contains(char::is_whitespace) {
+        format!("<{url}>")
+    } else {
+        url.to_string()
+    };
+    let wrapped = format!("[{label}]({dest})");
+    let new = splice(text, lo_b..hi_b, &wrapped);
+    (new, lo + 1, lo + 1 + label.chars().count())
 }
 
 /// Toggle the nth task checkbox (`[ ]` <-> `[x]`) in a raw block,
@@ -482,5 +521,23 @@ mod tests {
         assert_eq!(cursor_from_fraction("hello", 1.0), 5);
         assert_eq!(cursor_from_fraction("", 0.5), 0);
         assert_eq!(cursor_from_fraction("नमस्ते", 1.0), 6);
+    }
+
+    #[test]
+    fn wrap_toggle_markers_and_link() {
+        assert_eq!(wrap_toggle("a word b", 2, 6, "*").0, "a *word* b");
+        assert_eq!(wrap_toggle("a *word* b", 3, 7, "*").0, "a word b");
+        assert_eq!(wrap_toggle("a word b", 2, 6, "~~").0, "a ~~word~~ b");
+        assert_eq!(wrap_toggle("a word b", 2, 6, "`").0, "a `word` b");
+        // Selecting the whole **word** and toggling * removes
+        // one marker layer (bold+italic -> bold).
+        assert_eq!(wrap_toggle("**word**", 0, 8, "*").0, "*word*");
+        let (t, lo, hi) = link_wrap("see docs here", 4, 8, "https://example.com");
+        assert_eq!(t, "see [docs](https://example.com) here");
+        assert_eq!(&t.chars().skip(lo).take(hi - lo).collect::<String>(), "docs");
+        assert_eq!(
+            link_wrap("see docs", 4, 8, "My Note.md").0,
+            "see [docs](<My Note.md>) here".replace(" here", "")
+        );
     }
 }

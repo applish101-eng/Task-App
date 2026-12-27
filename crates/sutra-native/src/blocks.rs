@@ -717,6 +717,233 @@ fn byte_to_char(s: &str, byte_idx: usize) -> usize {
     s[..end].chars().count()
 }
 
+
+// ---------- chunk 2: move / multi / nest / fold (pure) ----------
+
+fn sorted_ranges(ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = ranges.to_vec();
+    out.sort_by_key(|r| r.start);
+    out.dedup();
+    out
+}
+
+/// Move one or more blocks so they sit immediately before
+/// byte `insert_before` (None = end of document), keeping
+/// their relative order and exact bytes. Every other block
+/// stays byte-identical; only the blank-line separators
+/// around the moved region are normalised to one blank line.
+/// Returns the buffer unchanged for a no-op move.
+pub fn move_blocks(
+    buffer: &str,
+    ranges: &[Range<usize>],
+    insert_before: Option<usize>,
+) -> String {
+    let ranges = sorted_ranges(ranges);
+    if ranges.is_empty() {
+        return buffer.to_string();
+    }
+    let raws: Vec<&str> = match ranges.iter().map(|r| buffer.get(r.clone())).collect() {
+        Some(v) => v,
+        None => return buffer.to_string(),
+    };
+    let moved = raws.join("\n\n");
+    // Removal spans: block + following blank-line separator,
+    // else the preceding one (same rule as delete_block).
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    for r in &ranges {
+        let (mut start, mut end) = (r.start, r.end);
+        if buffer[end..].starts_with("\n\n") {
+            end += 2;
+        } else if start >= 2 && buffer[..start].ends_with("\n\n") {
+            start -= 2;
+        } else if buffer[end..].starts_with('\n') {
+            end += 1;
+        } else if start >= 1 && buffer[..start].ends_with('\n') {
+            start -= 1;
+        }
+        if let Some(last) = spans.last_mut() {
+            if start <= last.end {
+                last.end = last.end.max(end);
+                continue;
+            }
+        }
+        spans.push(start..end);
+    }
+    let mut remaining = String::with_capacity(buffer.len());
+    let mut cursor = 0;
+    for span in &spans {
+        remaining.push_str(&buffer[cursor..span.start]);
+        cursor = span.end;
+    }
+    remaining.push_str(&buffer[cursor..]);
+    // Map the insertion point into the remaining text.
+    let pos = match insert_before {
+        None => remaining.len(),
+        Some(at) => {
+            let mut removed_before = 0usize;
+            let mut mapped = at;
+            for span in &spans {
+                if span.end <= at {
+                    removed_before += span.end - span.start;
+                } else if span.start < at {
+                    mapped = span.start;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            mapped - removed_before.min(mapped)
+        }
+    };
+    let pos = pos.min(remaining.len());
+    let (head, tail) = remaining.split_at(pos);
+    let mut out = String::with_capacity(buffer.len() + 4);
+    out.push_str(head);
+    // A frontmatter close keeps its single newline: the
+    // moved block takes the place of the block that was
+    // there, so the untouched prefix stays byte-identical.
+    if !head.is_empty() && !head.ends_with("\n\n") && !head.ends_with("---\n") {
+        out.push_str(if head.ends_with('\n') { "\n" } else { "\n\n" });
+    }
+    out.push_str(&moved);
+    if !tail.is_empty() {
+        if tail.starts_with("\n\n") {
+            // separator already there
+        } else if tail.starts_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+        out.push_str(tail);
+    } else if buffer.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if out == buffer {
+        buffer.to_string()
+    } else {
+        out
+    }
+}
+
+/// Delete several blocks at once (multi-select). Descending
+/// order keeps earlier ranges valid; neighbours keep one
+/// blank line between them.
+pub fn delete_blocks(buffer: &str, ranges: &[Range<usize>]) -> String {
+    let mut out = buffer.to_string();
+    for r in sorted_ranges(ranges).into_iter().rev() {
+        out = delete_block(&out, r);
+    }
+    out
+}
+
+/// Convert several blocks to `kind` in one buffer (one undo
+/// entry at the caller). Words carry across per block.
+pub fn convert_blocks(buffer: &str, ranges: &[Range<usize>], kind: BlockKind) -> String {
+    let mut out = buffer.to_string();
+    for r in sorted_ranges(ranges).into_iter().rev() {
+        if let Some(raw) = out.get(r.clone()).map(|s| s.to_string()) {
+            let (new_raw, _) = convert_block(&raw, kind, None);
+            out = splice(&out, r, &new_raw);
+        }
+    }
+    out
+}
+
+/// Tab / Shift+Tab on one block: indent or outdent every
+/// line by two spaces. Only kinds whose Markdown survives
+/// indentation nest (text, lists, quote — an indented
+/// paragraph/list is how Markdown nests); headings, code,
+/// tables, dividers, toggles and images return None rather
+/// than break. Outdent strips up to two leading spaces from
+/// any block that has them.
+pub fn indent_block(raw: &str, outdent: bool) -> Option<String> {
+    if outdent {
+        if !raw.lines().any(|l| l.starts_with(' ')) {
+            return None;
+        }
+        let out = raw
+            .lines()
+            .map(|l| {
+                if let Some(r) = l.strip_prefix("  ") {
+                    r
+                } else {
+                    l.strip_prefix(' ').unwrap_or(l)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return (out != raw).then_some(out);
+    }
+    match detect_kind(raw) {
+        Some(
+            BlockKind::Text
+            | BlockKind::Bullet
+            | BlockKind::Numbered
+            | BlockKind::Checkbox
+            | BlockKind::Quote,
+        ) => {}
+        _ => return None,
+    }
+    let out = raw
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                l.to_string()
+            } else {
+                format!("  {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (out != raw).then_some(out)
+}
+
+/// Indent/outdent several blocks; None when none can move.
+pub fn indent_blocks(
+    buffer: &str,
+    ranges: &[Range<usize>],
+    outdent: bool,
+) -> Option<String> {
+    let mut out = buffer.to_string();
+    let mut changed = false;
+    for r in sorted_ranges(ranges).into_iter().rev() {
+        if let Some(raw) = out.get(r.clone()).map(|s| s.to_string()) {
+            if let Some(new_raw) = indent_block(&raw, outdent) {
+                out = splice(&out, r, &new_raw);
+                changed = true;
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Heading folding (view-only): given each visible block's
+/// heading level (None = not a heading) and whether that
+/// heading is folded, which blocks are hidden. A folded
+/// heading hides everything until the next heading of the
+/// same or higher level; deeper headings hide with it.
+pub fn heading_fold_hidden(levels: &[Option<u8>], folded: &[bool]) -> Vec<bool> {
+    let mut hidden = vec![false; levels.len()];
+    let mut active: Option<u8> = None;
+    for (i, level) in levels.iter().enumerate() {
+        match level {
+            Some(lvl) => {
+                if active.is_some_and(|fold_lvl| *lvl > fold_lvl) {
+                    hidden[i] = true;
+                } else {
+                    active = if folded.get(i).copied().unwrap_or(false) {
+                        Some(*lvl)
+                    } else {
+                        None
+                    };
+                }
+            }
+            None => hidden[i] = active.is_some(),
+        }
+    }
+    hidden
+}
+
 // ---------- undo ----------
 
 /// One document's before/after text in an undo entry.
@@ -1032,5 +1259,90 @@ mod tests {
             detect_kind("<details>\n<summary>X</summary>\n\ny\n\n</details>"),
             Some(BlockKind::Toggle)
         );
+    }
+
+    #[test]
+    fn move_block_reorders_byte_identical_others() {
+        let doc = "# T\n\nFirst.\n\n- a\n- b\n\nLast.\n";
+        let first = doc.find("First.").unwrap();
+        let last = doc.find("Last.").unwrap();
+        // First -> end.
+        assert_eq!(
+            move_blocks(doc, &[first..first + 6], None),
+            "# T\n\n- a\n- b\n\nLast.\n\nFirst.\n"
+        );
+        // Last -> before First.
+        assert_eq!(
+            move_blocks(doc, &[last..last + 5], Some(first)),
+            "# T\n\nLast.\n\nFirst.\n\n- a\n- b\n"
+        );
+        // No-op: before itself / before the next block.
+        assert_eq!(move_blocks(doc, &[first..first + 6], Some(first)), doc);
+        let list = doc.find("- a").unwrap();
+        assert_eq!(move_blocks(doc, &[first..first + 6], Some(list)), doc);
+        // Frontmatter stays put when moving the first body block up.
+        let doc2 = "---\nicon: x\n---\nAlpha\n\nBeta\n";
+        let beta = doc2.find("Beta").unwrap();
+        let alpha = doc2.find("Alpha").unwrap();
+        assert_eq!(
+            move_blocks(doc2, &[beta..beta + 4], Some(alpha)),
+            "---\nicon: x\n---\nBeta\n\nAlpha\n"
+        );
+    }
+
+    #[test]
+    fn move_several_blocks_keeps_order() {
+        let doc = "A\n\nB\n\nC\n\nD\n";
+        // B and D (non-contiguous) before A.
+        assert_eq!(
+            move_blocks(doc, &[3..4, 9..10], Some(0)),
+            "B\n\nD\n\nA\n\nC\n"
+        );
+        // A and B to the end.
+        assert_eq!(move_blocks(doc, &[0..1, 3..4], None), "C\n\nD\n\nA\n\nB\n");
+        assert_eq!(delete_blocks(doc, &[0..1, 6..7]), "B\n\nD\n");
+        assert_eq!(
+            convert_blocks(doc, &[0..1, 6..7], BlockKind::Bullet),
+            "- A\n\nB\n\n- C\n\nD\n"
+        );
+    }
+
+    #[test]
+    fn indent_block_nests_lists_and_text_only() {
+        assert_eq!(indent_block("- a\n- b", false).unwrap(), "  - a\n  - b");
+        assert_eq!(indent_block("  - a", true).unwrap(), "- a");
+        assert_eq!(indent_block("para", false).unwrap(), "  para");
+        assert_eq!(indent_block("> quote", false).unwrap(), "  > quote");
+        // Kinds indentation would break do not nest.
+        assert!(indent_block("## Head", false).is_none());
+        assert!(indent_block("```\ncode\n```", false).is_none());
+        assert!(indent_block("---", false).is_none());
+        assert!(indent_block("para", true).is_none());
+        let doc = "- a\n\n- b\n";
+        assert_eq!(
+            indent_blocks(doc, &[0..3, 5..8], false).unwrap(),
+            "  - a\n\n  - b\n"
+        );
+    }
+
+    #[test]
+    fn heading_fold_hides_until_same_or_higher() {
+        // H2 A, para, H3 B, para, H2 C, para
+        let levels = [Some(2), None, Some(3), None, Some(2), None];
+        let folded = [true, false, false, false, false, false];
+        assert_eq!(
+            heading_fold_hidden(&levels, &folded),
+            [false, true, true, true, false, false]
+        );
+        // Folding the H3 only hides its own body.
+        let folded = [false, false, true, false, false, false];
+        assert_eq!(
+            heading_fold_hidden(&levels, &folded),
+            [false, false, false, true, false, false]
+        );
+        // Nothing folded: nothing hidden.
+        assert!(heading_fold_hidden(&levels, &[false; 6])
+            .iter()
+            .all(|h| !h));
     }
 }

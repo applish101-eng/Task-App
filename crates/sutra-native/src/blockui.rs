@@ -1,4 +1,4 @@
-//! Block controls UI (Part C Step 4, chunk 1): hover + /
+//! Block controls UI (Part C Step 4, chunks 1-2): hover + /
 //! drag-handle painting helpers, the slash menu, the handle
 //! menu (Turn into / Duplicate / Copy / Delete / Move to
 //! note) and the buffer actions behind them. Pure transforms
@@ -56,6 +56,29 @@ pub enum MenuKey {
     Back,
 }
 
+/// An in-progress drag reorder (chunk 2). `vis` are the
+/// visible-block indices being dragged (one, or the whole
+/// multi-selection); `drop_before` is the visible index the
+/// drop line sits before (None = after the last block).
+#[derive(Clone, Debug)]
+pub struct DragState {
+    pub vis: Vec<usize>,
+    pub ranges: Vec<Range<usize>>,
+    pub drop_before: Option<usize>,
+    pub active: bool,
+}
+
+/// Inline link prompt in the selection toolbar: the
+/// captured selection (char indices in the editing block)
+/// survives the URL field taking focus.
+#[derive(Clone, Debug, Default)]
+pub struct LinkPrompt {
+    pub lo: usize,
+    pub hi: usize,
+    pub url: String,
+    pub focus: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct BlockUiState {
     pub menu: Option<BlockMenu>,
@@ -73,6 +96,33 @@ pub struct BlockUiState {
     /// next keystroke.
     pub undo_armed: bool,
     pub qa_done: bool,
+    // --- chunk 2 ---
+    pub drag: Option<DragState>,
+    /// Grip pressed but drag threshold not yet crossed:
+    /// keep its controls interacted or egui never reports
+    /// drag_started once the pointer leaves the block.
+    pub drag_pending: Option<usize>,
+    /// Multi-selected visible-block indices, sorted.
+    pub selected: Vec<usize>,
+    pub select_anchor: Option<usize>,
+    pub multi_turn_open: bool,
+    /// Folded heading keys (level + raw text + occurrence).
+    /// View-only temp state; the file never changes.
+    pub folded: std::collections::HashSet<String>,
+    pub link_prompt: Option<LinkPrompt>,
+    /// Last non-empty text selection in the editing block,
+    /// so a toolbar click (which may move focus) still
+    /// knows what to wrap.
+    pub toolbar_sel: Option<(usize, usize)>,
+    /// Measured block heights by (raw-block hash, width) for
+    /// visible-only rendering of long notes (C8).
+    pub height_cache: std::collections::HashMap<(u64, u32), f32>,
+    pub perf_frames: u64,
+    pub perf_total_ms: f64,
+    pub perf_max_ms: f64,
+    pub qa2_done: bool,
+    pub multi_rect: Option<Rect>,
+    pub toolbar_rect: Option<Rect>,
 }
 
 /// What a menu action asks centre.rs to do with the editor.
@@ -227,11 +277,22 @@ fn menu_area(
     pos: egui::Pos2,
     body: impl FnOnce(&mut egui::Ui),
 ) -> Rect {
-    // Keep the whole menu on screen: flip up when the anchor
-    // is in the lower half (height is capped by the caller).
+    popover_area(ctx, pal, id, pos, tokens::BLOCK_MENU_W, body)
+}
+
+/// Popover shell at an explicit width (menus, selection
+/// toolbar, multi-select bar share the raised look).
+fn popover_area(
+    ctx: &egui::Context,
+    pal: &Palette,
+    id: &str,
+    pos: egui::Pos2,
+    width: f32,
+    body: impl FnOnce(&mut egui::Ui),
+) -> Rect {
     let screen = ctx.screen_rect();
     let pos = egui::pos2(
-        pos.x.min(screen.right() - tokens::BLOCK_MENU_W - tokens::S2),
+        pos.x.min(screen.right() - width - tokens::S2).max(screen.left() + tokens::S2),
         pos.y.min(screen.bottom() - tokens::S2),
     );
     let area = egui::Area::new(egui::Id::new(id))
@@ -250,7 +311,7 @@ fn menu_area(
                     color: egui::Color32::from_black_alpha(90),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(tokens::BLOCK_MENU_W - tokens::S2);
+                    ui.set_width(width - tokens::S2);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                     body(ui);
                 });
@@ -308,6 +369,20 @@ impl SutraApp {
         self.last_edit = Some(Instant::now());
     }
 
+    /// Push one undo entry for an in-editor transform
+    /// (toolbar wrap, Tab nest, Ctrl+B) whose before/after
+    /// buffers the caller already computed.
+    pub fn push_undo_entry(&mut self, label: &str, before: String, after: String) {
+        self.block_undo.push(UndoEntry {
+            label: label.to_string(),
+            docs: vec![DocSnap {
+                rel: self.current_rel(),
+                before,
+                after,
+            }],
+        });
+    }
+
     pub fn block_delete(&mut self, range: Range<usize>) {
         let before = self.body_buf.clone();
         let after = blocks::delete_block(&before, range);
@@ -355,6 +430,152 @@ impl SutraApp {
         let start = inserted.start;
         self.apply_block_action("Insert block", before, after);
         start
+    }
+
+    // --- chunk 2 actions (each one undo entry) ---
+
+    /// Drag / Alt+arrow / multi move: reorder blocks before
+    /// byte `insert_before` (None = end). False = no-op.
+    pub fn block_move_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        insert_before: Option<usize>,
+    ) -> bool {
+        let before = self.body_buf.clone();
+        let after = blocks::move_blocks(&before, ranges, insert_before);
+        if after == before {
+            return false;
+        }
+        let label = if ranges.len() > 1 {
+            "Move blocks"
+        } else {
+            "Move block"
+        };
+        self.apply_block_action(label, before, after);
+        self.status = format!("{label} — Ctrl+Z to undo");
+        true
+    }
+
+    pub fn block_delete_ranges(&mut self, ranges: &[Range<usize>]) -> bool {
+        if ranges.is_empty() {
+            return false;
+        }
+        let before = self.body_buf.clone();
+        let after = blocks::delete_blocks(&before, ranges);
+        if after == before {
+            return false;
+        }
+        self.apply_block_action("Delete blocks", before, after);
+        self.status = format!("{} blocks deleted — Ctrl+Z to undo", ranges.len());
+        true
+    }
+
+    pub fn block_convert_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        kind: BlockKind,
+    ) -> bool {
+        let before = self.body_buf.clone();
+        let after = blocks::convert_blocks(&before, ranges, kind);
+        if after == before {
+            return false;
+        }
+        self.apply_block_action(
+            &format!("Turn blocks into {}", kind.label().to_lowercase()),
+            before,
+            after,
+        );
+        self.status = format!(
+            "{} blocks turned into {} — Ctrl+Z to undo",
+            ranges.len(),
+            kind.label().to_lowercase()
+        );
+        true
+    }
+
+    /// Tab / Shift+Tab nest or unnest the given blocks.
+    pub fn block_indent_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        outdent: bool,
+    ) -> bool {
+        let before = self.body_buf.clone();
+        let Some(after) = blocks::indent_blocks(&before, ranges, outdent) else {
+            self.status = if outdent {
+                "Nothing to unnest here.".to_string()
+            } else {
+                "This block kind cannot nest (headings, code, tables stay put)."
+                    .to_string()
+            };
+            return false;
+        };
+        self.apply_block_action(
+            if outdent { "Unnest blocks" } else { "Nest blocks" },
+            before,
+            after,
+        );
+        true
+    }
+
+    /// Insert an image block after `range` (drop / paste),
+    /// link already vault-relative from the open note.
+    pub fn block_insert_image_after(
+        &mut self,
+        range: Range<usize>,
+        alt: &str,
+        link: &str,
+    ) {
+        let md = format!("![{alt}](<{link}>)");
+        let before = self.body_buf.clone();
+        let (after, _) = blocks::insert_after(&before, range, &md);
+        self.apply_block_action("Insert image", before, after);
+        self.status = "Image added to assets/ — Ctrl+Z to undo".to_string();
+    }
+
+    /// Copy a dropped image file into `assets/` and return
+    /// the link as written from the open note.
+    pub fn block_copy_dropped_image(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Option<String> {
+        let vault = self.vault.clone()?;
+        match vault.copy_asset(path) {
+            Ok(asset) => {
+                self.image_tex_cache.retain(|key, _| {
+                    key.split_once('|').is_none_or(|(r, _)| r != asset)
+                });
+                let from = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("");
+                Some(crate::note_meta::relative_link(from, &asset))
+            }
+            Err(message) => {
+                self.status = message;
+                None
+            }
+        }
+    }
+
+    /// Save pasted clipboard image bytes (PNG) into
+    /// `assets/` and return the link from the open note.
+    pub fn block_save_pasted_image(&mut self, png: &[u8]) -> Option<String> {
+        let vault = self.vault.clone()?;
+        match vault.write_asset_bytes("pasted image", "png", png) {
+            Ok(asset) => {
+                let from = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("");
+                Some(crate::note_meta::relative_link(from, &asset))
+            }
+            Err(message) => {
+                self.status = message;
+                None
+            }
+        }
     }
 
     /// Move a block to another note: append there first
@@ -970,4 +1191,235 @@ enum MenuPick {
     Root(usize),
     Kind(BlockKind),
     Note(String),
+}
+
+// ---------- chunk 2: selection toolbar + multi bar ----------
+
+pub enum ToolbarAction {
+    None,
+    Wrap(&'static str),
+    OpenLink,
+    ApplyLink(String),
+    CancelLink,
+}
+
+/// One 28px toolbar button: painted glyph, hover fill,
+/// Sense::click only — it must not take keyboard focus
+/// from the editor (the captured selection would be lost).
+fn toolbar_btn(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    glyph: &str,
+    family: &str,
+    strike: bool,
+    tip: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(tokens::BLOCK_TOOLBAR_BTN, tokens::BLOCK_TOOLBAR_BTN),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if glyph == "close" || glyph == "check" {
+        // Painted strokes: ✕/✓ are missing from Paragraph.
+        let c = rect.center();
+        let stroke = egui::Stroke::new(1.6, pal.text);
+        if glyph == "close" {
+            ui.painter().line_segment(
+                [c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [c + egui::vec2(4.0, -4.0), c + egui::vec2(-4.0, 4.0)],
+                stroke,
+            );
+        } else {
+            ui.painter().line_segment(
+                [c + egui::vec2(-5.0, 0.0), c + egui::vec2(-1.5, 3.5)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [c + egui::vec2(-1.5, 3.5), c + egui::vec2(5.0, -3.5)],
+                stroke,
+            );
+        }
+    } else if glyph == "link" {
+        let icon_rect = Rect::from_center_size(
+            rect.center(),
+            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+        );
+        crate::icons::paint(ui.painter(), Icon::Link, icon_rect, pal.text);
+    } else {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::new(
+                tokens::TYPE_UI.size,
+                egui::FontFamily::Name(family.into()),
+            ),
+            pal.text,
+        );
+        if strike {
+            let y = rect.center().y;
+            ui.painter().hline(
+                rect.center().x - 5.0..=rect.center().x + 5.0,
+                y,
+                egui::Stroke::new(1.0, pal.text),
+            );
+        }
+    }
+    resp.clone().on_hover_text(tip);
+    resp.clicked()
+}
+
+/// Selection toolbar above the editing block: bold, italic,
+/// strikethrough, code, link. With the link prompt open it
+/// becomes an inline URL field (Enter applies, Esc cancels).
+/// Ctrl+K is never touched — it stays search.
+pub fn selection_toolbar(
+    ctx: &egui::Context,
+    pal: &Palette,
+    state: &mut BlockUiState,
+    anchor: egui::Pos2,
+) -> (ToolbarAction, Rect) {
+    let mut action = ToolbarAction::None;
+    if state.link_prompt.is_some() {
+        let width = 300.0;
+        let rect = popover_area(ctx, pal, "lifeos_sel_toolbar", anchor, width, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S1;
+                let prompt = state.link_prompt.as_mut().expect("checked");
+                let resp = crate::components::text_input(
+                    ui,
+                    pal,
+                    &mut prompt.url,
+                    "Paste or type a link…",
+                    width - 96.0,
+                );
+                if prompt.focus {
+                    resp.request_focus();
+                    prompt.focus = false;
+                }
+                let enter = ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter)
+                }) && resp.has_focus();
+                if enter && !prompt.url.trim().is_empty() {
+                    action = ToolbarAction::ApplyLink(prompt.url.trim().to_string());
+                }
+                if toolbar_btn(ui, pal, "check", "Paragraph", false, "Apply link (Enter)") {
+                    if !prompt.url.trim().is_empty() {
+                        action =
+                            ToolbarAction::ApplyLink(prompt.url.trim().to_string());
+                    }
+                }
+                if toolbar_btn(ui, pal, "close", "Paragraph", false, "Cancel (Esc)") {
+                    action = ToolbarAction::CancelLink;
+                }
+            });
+        });
+        return (action, rect);
+    }
+    let width = 5.0 * tokens::BLOCK_TOOLBAR_BTN + tokens::S2 + 4.0 * tokens::S1;
+    let rect = popover_area(ctx, pal, "lifeos_sel_toolbar", anchor, width, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S1;
+            if toolbar_btn(ui, pal, "B", "Paragraph-Bold", false, "Bold (Ctrl+B)") {
+                action = ToolbarAction::Wrap("**");
+            }
+            if toolbar_btn(ui, pal, "I", "Paragraph-Italic", false, "Italic") {
+                action = ToolbarAction::Wrap("*");
+            }
+            if toolbar_btn(ui, pal, "S", "Paragraph", true, "Strikethrough") {
+                action = ToolbarAction::Wrap("~~");
+            }
+            if toolbar_btn(ui, pal, "</>", "Paragraph", false, "Code") {
+                action = ToolbarAction::Wrap("`");
+            }
+            if toolbar_btn(ui, pal, "link", "Paragraph", false, "Link") {
+                action = ToolbarAction::OpenLink;
+            }
+        });
+    });
+    (action, rect)
+}
+
+pub enum MultiAction {
+    None,
+    Up,
+    Down,
+    Delete,
+    TurnInto(BlockKind),
+    Clear,
+}
+
+/// Multi-select bar: count, move up/down, Turn into (kinds
+/// that need no picker), Delete, clear. Anchored by the
+/// caller at the editor's bottom centre.
+pub fn multi_bar(
+    ctx: &egui::Context,
+    pal: &Palette,
+    state: &mut BlockUiState,
+    anchor: egui::Pos2,
+) -> (MultiAction, Rect) {
+    let mut action = MultiAction::None;
+    let count = state.selected.len();
+    let width = 340.0;
+    let rect = popover_area(ctx, pal, "lifeos_multi_bar", anchor, width, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S1;
+            ui.label(
+                egui::RichText::new(format!("{count} blocks"))
+                    .size(tokens::TYPE_UI.size)
+                    .color(pal.text),
+            );
+            ui.add_space(tokens::S1);
+            if toolbar_btn(ui, pal, "↑", "Paragraph", false, "Move up (Alt+↑)") {
+                action = MultiAction::Up;
+            }
+            if toolbar_btn(ui, pal, "↓", "Paragraph", false, "Move down (Alt+↓)") {
+                action = MultiAction::Down;
+            }
+            let turn = crate::components::ghost_button(ui, pal, "Turn into");
+            if turn.clicked() {
+                state.multi_turn_open = !state.multi_turn_open;
+            }
+            let del = crate::components::ghost_button(ui, pal, "Delete");
+            if del.clicked() {
+                action = MultiAction::Delete;
+            }
+            if toolbar_btn(ui, pal, "close", "Paragraph", false, "Clear selection (Esc)") {
+                action = MultiAction::Clear;
+            }
+        });
+    });
+    if state.multi_turn_open {
+        // Kind list above the bar; Image / Link to note need
+        // a picker per block, so they are not offered here.
+        let kinds: Vec<BlockKind> = BlockKind::ALL
+            .into_iter()
+            .filter(|k| !k.needs_picker())
+            .collect();
+        let menu_h = kinds.len() as f32 * tokens::ROW_H + tokens::S2;
+        let pos = egui::pos2(rect.left(), (rect.top() - menu_h - tokens::S1).max(8.0));
+        menu_area(ctx, pal, "lifeos_multi_turn", pos, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("lifeos_multi_turn_scroll")
+                .max_height(tokens::BLOCK_MENU_MAX_H)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    for kind in kinds {
+                        let resp = kind_row(ui, pal, kind, false, false);
+                        if resp.clicked() {
+                            action = MultiAction::TurnInto(kind);
+                            state.multi_turn_open = false;
+                        }
+                    }
+                });
+        });
+    }
+    (action, rect)
 }

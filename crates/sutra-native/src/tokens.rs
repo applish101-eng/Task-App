@@ -138,6 +138,12 @@ pub const BLOCK_GUTTER: f32 = HIT_MIN * 2.0 + S1;
 /// Slash / handle menu width and row cap.
 pub const BLOCK_MENU_W: f32 = 280.0;
 pub const BLOCK_MENU_MAX_H: f32 = 352.0;
+/// Chunk 2: heading fold chevron slot inside the column,
+/// selection toolbar and multi-select bar geometry.
+pub const BLOCK_FOLD_SLOT: f32 = S6;
+pub const BLOCK_TOOLBAR_H: f32 = CONTROL_H;
+pub const BLOCK_TOOLBAR_BTN: f32 = HIT_MIN;
+pub const BLOCK_DROP_LINE_H: f32 = 2.0;
 pub const NOTE_COVER_H: f32 = 200.0;
 pub const NOTE_ICON: f32 = 56.0;
 /// Icon / cover picker modal and its grid cells.

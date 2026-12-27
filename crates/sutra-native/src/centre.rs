@@ -403,6 +403,42 @@ enum LiveOutcome {
     Next,
 }
 
+/// Clipboard image -> PNG in vault `assets/`, returning the
+/// link as written from the open note. None when the
+/// clipboard holds text (normal paste wins) or no image.
+/// egui exposes only clipboard text, hence arboard (already
+/// in the tree via eframe).
+fn paste_clipboard_image(app: &mut SutraApp) -> Option<String> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    if clipboard
+        .get_text()
+        .is_ok_and(|t| !t.trim().is_empty())
+    {
+        return None;
+    }
+    let img = clipboard.get_image().ok()?;
+    let rgba = image::RgbaImage::from_raw(
+        img.width as u32,
+        img.height as u32,
+        img.bytes.into_owned(),
+    )?;
+    let mut png: Vec<u8> = Vec::new();
+    rgba.write_to(
+        &mut std::io::Cursor::new(&mut png),
+        image::ImageFormat::Png,
+    )
+    .ok()?;
+    app.block_save_pasted_image(&png)
+}
+
+/// Hash of a block's raw Markdown, for the height cache.
+fn block_raw_hash(raw: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut h);
+    h.finish()
+}
+
 impl SutraApp {
     fn live_key(&self) -> String {
         if let Some(rel) = &self.open_note {
@@ -567,6 +603,102 @@ impl SutraApp {
         // it is editable in Source.
         let skip = usize::from(groups.first().is_some_and(|g| g.is_leading_h1()));
         let visible = &groups[skip..];
+        let perf_start = Instant::now();
+
+        // Heading folding (chunk 2, view-only): fold keys are
+        // level + raw heading text + occurrence, so they
+        // survive edits elsewhere in the note. Hidden blocks
+        // are skipped in the render loop; the file is never
+        // rewritten by folding.
+        let heading_levels: Vec<Option<u8>> = visible
+            .iter()
+            .map(|g| match g.blocks.first() {
+                Some(crate::markdown::Block::Heading(level, _)) => Some(*level),
+                _ => None,
+            })
+            .collect();
+        let fold_keys: Vec<Option<String>> = {
+            let mut seen: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            visible
+                .iter()
+                .zip(heading_levels.iter())
+                .map(|(g, level)| {
+                    level.map(|lvl| {
+                        let raw = self
+                            .body_buf
+                            .get(g.range.clone())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let base = format!("{lvl}:{raw}");
+                        let n = seen.entry(base.clone()).or_insert(0);
+                        let key = format!("{base}#{n}");
+                        *n += 1;
+                        key
+                    })
+                })
+                .collect()
+        };
+        // QA hooks (chunk 2): SUTRA_FOLD_HEADING=<vi> folds
+        // that heading; SUTRA_MULTI_SELECT=1,2 pre-selects.
+        if !bui.qa2_done {
+            bui.qa2_done = true;
+            if let Ok(n) = std::env::var("SUTRA_FOLD_HEADING") {
+                if let Ok(n) = n.parse::<usize>() {
+                    if let Some(Some(key)) = fold_keys.get(n) {
+                        bui.folded.insert(key.clone());
+                    }
+                }
+            }
+            if let Ok(list) = std::env::var("SUTRA_MULTI_SELECT") {
+                bui.selected = list
+                    .split(',')
+                    .filter_map(|v| v.trim().parse::<usize>().ok())
+                    .filter(|vi| *vi < visible.len())
+                    .collect();
+                bui.selected.sort_unstable();
+                bui.selected.dedup();
+                bui.select_anchor = bui.selected.first().copied();
+            }
+            // SUTRA_DRAG_BLOCK=vi,dropvi paints a mid-drag
+            // state (drop line) for screenshots.
+            if let Ok(v) = std::env::var("SUTRA_DRAG_BLOCK") {
+                let mut it = v.split(',');
+                if let (Some(vi), Some(drop)) = (
+                    it.next().and_then(|a| a.trim().parse::<usize>().ok()),
+                    it.next().and_then(|a| a.trim().parse::<usize>().ok()),
+                ) {
+                    if let Some(g) = visible.get(vi) {
+                        bui.drag = Some(crate::blockui::DragState {
+                            vis: vec![vi],
+                            ranges: vec![g.range.clone()],
+                            drop_before: (drop < visible.len()).then_some(drop),
+                            active: true,
+                        });
+                    }
+                }
+            }
+        }
+        let folded_flags: Vec<bool> = fold_keys
+            .iter()
+            .map(|k| k.as_ref().is_some_and(|k| bui.folded.contains(k)))
+            .collect();
+        let hidden = crate::blocks::heading_fold_hidden(&heading_levels, &folded_flags);
+        // Selection indices must still point at visible blocks.
+        bui.selected
+            .retain(|vi| *vi < visible.len() && !hidden[*vi]);
+        if bui.selected.is_empty() {
+            bui.multi_turn_open = false;
+        }
+        // Folding away the block being edited closes it.
+        if st.active {
+            if let Some(vi) = visible.iter().position(|g| g.range.start == st.start) {
+                if hidden[vi] {
+                    st.active = false;
+                }
+            }
+        }
 
         // QA hooks (dev only): SUTRA_HOVER_BLOCK=<n> paints
         // block n's hover controls; SUTRA_BLOCK_MENU=<n>
@@ -606,7 +738,21 @@ impl SutraApp {
                         st.start = g.range.start;
                         st.text = self.body_buf[g.range.clone()].to_string();
                         let end = st.text.chars().count();
-                        st.cursor_pending = Some((end, end));
+                        // SUTRA_SELECT=lo,hi selects that range
+                        // (selection-toolbar screenshots).
+                        st.cursor_pending = match std::env::var("SUTRA_SELECT") {
+                            Ok(v) => {
+                                let mut it = v.split(',');
+                                match (
+                                    it.next().and_then(|a| a.trim().parse().ok()),
+                                    it.next().and_then(|a| a.trim().parse().ok()),
+                                ) {
+                                    (Some(lo), Some(hi)) => Some((lo, hi)),
+                                    _ => Some((end, end)),
+                                }
+                            }
+                            Err(_) => Some((end, end)),
+                        };
                         st.focus_pending = true;
                     }
                 }
@@ -635,7 +781,7 @@ impl SutraApp {
             }
         }
 
-        let (clicked_pos, ctrl) = ui.input(|i| {
+        let (clicked_pos, ctrl, shift) = ui.input(|i| {
             (
                 if i.pointer.primary_clicked() {
                     i.pointer.interact_pos()
@@ -643,6 +789,7 @@ impl SutraApp {
                     None
                 },
                 i.modifiers.ctrl,
+                i.modifiers.shift,
             )
         });
 
@@ -652,7 +799,23 @@ impl SutraApp {
         // missing/external/corrupt stay a quiet chip.
         if let Some(rel) = self.open_note.clone() {
             let mut paths: Vec<String> = Vec::new();
-            for group in visible.iter() {
+            // Long notes (C8): only resolve images near the
+            // viewport, estimated from cached block heights.
+            let mut est_y = ui.cursor().top();
+            for (vi, group) in visible.iter().enumerate() {
+                let raw = self.body_buf.get(group.range.clone()).unwrap_or("");
+                let h = bui
+                    .height_cache
+                    .get(&(block_raw_hash(raw), ui.available_width() as u32))
+                    .copied()
+                    .unwrap_or(40.0);
+                let near = visible.len() <= 120
+                    || (est_y + h >= clip.top() - 1000.0
+                        && est_y <= clip.bottom() + 1000.0);
+                est_y += h + tokens::S3;
+                if hidden[vi] || !near {
+                    continue;
+                }
                 for path in crate::markdown::image_paths(&group.blocks) {
                     if !paths.contains(&path) {
                         paths.push(path);
@@ -712,7 +875,21 @@ impl SutraApp {
         }
 
         let mut prev_last: Option<&crate::markdown::Block> = None;
+        let mut perf_rendered = 0usize;
+        let mut perf_culled = 0usize;
         for (vi, group) in visible.iter().enumerate() {
+            // Folded-away blocks take no space (view-only).
+            if hidden[vi] {
+                let y = ui.cursor().top();
+                group_rects.push((vi, Rect::from_min_max(
+                    egui::pos2(ui.max_rect().left(), y),
+                    egui::pos2(ui.max_rect().right(), y),
+                )));
+                if let Some(level) = heading_levels[vi] {
+                    ctx.heading_pos.push((level, y));
+                }
+                continue;
+            }
             let gap = match group.blocks.first() {
                 Some(first) => crate::markdown::block_gap(first, prev_last),
                 None => 0.0,
@@ -731,31 +908,108 @@ impl SutraApp {
                 prev_last = group.blocks.last();
                 continue;
             }
+            // Visible-only rendering (C8): a block far outside
+            // the clip with a measured height is allocated as
+            // blank space instead of laid out. Heights are
+            // cached per raw-block hash + width, so typing in
+            // one block does not invalidate the rest. Toggle
+            // blocks always render (fold state changes height).
+            let raw = self.body_buf.get(group.range.clone()).unwrap_or("");
+            let cache_key = (block_raw_hash(raw), ui.available_width() as u32);
+            let est_top = ui.cursor().top() + gap;
+            if !overlaps(group) && !raw.contains("<details") {
+                if let Some(&h) = bui.height_cache.get(&cache_key) {
+                    if est_top + h < clip.top() - 400.0
+                        || est_top > clip.bottom() + 400.0
+                    {
+                        ui.add_space(gap + h);
+                        group_rects.push((vi, Rect::from_min_max(
+                            egui::pos2(ui.max_rect().left(), est_top),
+                            egui::pos2(ui.max_rect().right(), est_top + h),
+                        )));
+                        if let Some(level) = heading_levels[vi] {
+                            ctx.heading_pos.push((level, est_top));
+                        }
+                        prev_last = group.blocks.last();
+                        perf_culled += 1;
+                        continue;
+                    }
+                }
+            }
+            perf_rendered += 1;
             ui.add_space(gap);
             let top = ui.cursor().top();
-            if overlaps(group) {
-                if !editor_rendered {
-                    let role = match group.blocks.first() {
-                        Some(crate::markdown::Block::Heading(level, _)) => Some(*level),
-                        _ => None,
-                    };
-                    outcome = self.live_block_editor(ui, pal, &mut st, &mut bui, role);
-                    editor_rendered = true;
+            // Headings carry a chevron slot inside the column
+            // (fold control); the slot is always reserved so
+            // folding/hover never moves the heading text.
+            let is_heading = heading_levels[vi].is_some();
+            let render_one = |app: &mut SutraApp,
+                              ui: &mut egui::Ui,
+                              st: &mut LiveEditState,
+                              bui: &mut crate::blockui::BlockUiState,
+                              ctx: &mut crate::markdown::RenderCtx,
+                              editor_rendered: &mut bool|
+             -> LiveOutcome {
+                if overlaps(group) {
+                    if !*editor_rendered {
+                        *editor_rendered = true;
+                        return app.live_block_editor(
+                            ui,
+                            pal,
+                            st,
+                            bui,
+                            heading_levels[vi],
+                        );
+                    }
+                    LiveOutcome::None
+                } else {
+                    ctx.fold_key = group.range.start;
+                    crate::markdown::render_group(ui, pal, &group.blocks, ctx);
+                    LiveOutcome::None
                 }
-                // Further groups overlapped by the edit range
-                // (user typed a blank line splitting the block)
-                // are covered by the editor; skip rendering.
+            };
+            if is_heading {
+                let out = egui::Frame::none()
+                    .inner_margin(egui::Margin {
+                        left: tokens::BLOCK_FOLD_SLOT,
+                        right: 0.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .show(ui, |ui| {
+                        render_one(
+                            self,
+                            ui,
+                            &mut st,
+                            &mut bui,
+                            &mut ctx,
+                            &mut editor_rendered,
+                        )
+                    })
+                    .inner;
+                if !matches!(out, LiveOutcome::None) {
+                    outcome = out;
+                }
             } else {
-                ctx.fold_key = group.range.start;
-                crate::markdown::render_group(ui, pal, &group.blocks, &mut ctx);
-                for action in ctx.actions.drain(..) {
-                    match action {
-                        crate::markdown::MdAction::ToggleTask(ordinal) => {
-                            pending_toggle = Some((group.range.clone(), ordinal));
-                        }
-                        crate::markdown::MdAction::ToggleFold => {
-                            fold_clicked = true;
-                        }
+                let out = render_one(
+                    self,
+                    ui,
+                    &mut st,
+                    &mut bui,
+                    &mut ctx,
+                    &mut editor_rendered,
+                );
+                if !matches!(out, LiveOutcome::None) {
+                    outcome = out;
+                }
+            }
+            for action in ctx.actions.drain(..) {
+                match action {
+                    crate::markdown::MdAction::ToggleTask(ordinal) => {
+                        pending_toggle = Some((group.range.clone(), ordinal));
+                    }
+                    crate::markdown::MdAction::ToggleFold => {
+                        fold_clicked = true;
                     }
                 }
             }
@@ -763,6 +1017,9 @@ impl SutraApp {
                 egui::pos2(ui.max_rect().left(), top),
                 egui::pos2(ui.max_rect().right(), ui.cursor().top()),
             );
+            if !overlaps(group) {
+                bui.height_cache.insert(cache_key, rect.height());
+            }
             group_rects.push((vi, rect));
             prev_last = group.blocks.last();
         }
@@ -827,11 +1084,101 @@ impl SutraApp {
             LiveOutcome::None => {}
         }
 
+        // Multi-select paint (chunk 2): quiet clay wash + a
+        // clay edge, over the rendered blocks.
+        for vi in bui.selected.clone() {
+            if let Some((_, rect)) = group_rects.iter().find(|(i, _)| *i == vi) {
+                let paint = rect.expand2(egui::vec2(tokens::S1, 2.0));
+                ui.painter().rect_filled(
+                    paint,
+                    tokens::RADIUS_CONTROL,
+                    egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        24,
+                    ),
+                );
+                ui.painter().vline(
+                    paint.left(),
+                    paint.top()..=paint.bottom(),
+                    egui::Stroke::new(2.0, pal.accent),
+                );
+            }
+        }
+
+        // Heading fold chevrons (chunk 2): always visible,
+        // quiet, in the reserved slot left of the heading.
+        {
+            let mut toggle_fold: Option<String> = None;
+            for (vi, level) in heading_levels.iter().enumerate() {
+                if level.is_none() || hidden[vi] {
+                    continue;
+                }
+                let Some((_, rect)) =
+                    group_rects.iter().find(|(i, _)| *i == vi)
+                else {
+                    continue;
+                };
+                let chev_rect = Rect::from_min_size(
+                    egui::pos2(content_left, rect.top()),
+                    egui::vec2(
+                        tokens::BLOCK_FOLD_SLOT,
+                        rect.height().min(tokens::ROW_H + tokens::S1),
+                    ),
+                );
+                let resp = ui.interact(
+                    chev_rect,
+                    egui::Id::new(("lifeos_heading_fold", vi)),
+                    Sense::click(),
+                );
+                let is_folded = folded_flags[vi];
+                if resp.hovered() {
+                    ui.painter().rect_filled(
+                        chev_rect,
+                        tokens::RADIUS_CONTROL,
+                        pal.hover,
+                    );
+                    ui.ctx()
+                        .set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let icon_rect = Rect::from_center_size(
+                    chev_rect.center(),
+                    egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+                );
+                crate::icons::paint(
+                    ui.painter(),
+                    if is_folded {
+                        Icon::ChevronRight
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    icon_rect,
+                    if is_folded { pal.accent } else { pal.muted },
+                );
+                resp.clone().on_hover_text(if is_folded {
+                    "Unfold section"
+                } else {
+                    "Fold section"
+                });
+                if resp.clicked() {
+                    fold_clicked = true;
+                    toggle_fold = fold_keys[vi].clone();
+                }
+            }
+            if let Some(key) = toggle_fold {
+                if !bui.folded.remove(&key) {
+                    bui.folded.insert(key);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+
         // Hover block controls (Step 4): + and drag handle
         // in the reserved gutter; text never moves. Shown
-        // for the hovered block, the block being edited, or
-        // the QA-forced block. Chunk 2 adds drag reorder on
-        // the handle; chunk 1 opens the handle menu.
+        // for the hovered block, the block being edited, the
+        // block being dragged, or the QA-forced block.
+        // Grip click opens the menu; grip drag reorders.
         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
         let mut gutter_clicked = false;
         {
@@ -843,7 +1190,9 @@ impl SutraApp {
                 }
                 group_rects
                     .iter()
-                    .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
+                    .find(|(_, r)| {
+                        r.height() > 0.0 && pos.y >= r.top() && pos.y <= r.bottom()
+                    })
                     .map(|(vi, _)| *vi)
             });
             let active_vi = if st.active {
@@ -858,7 +1207,12 @@ impl SutraApp {
             } else {
                 None
             };
-            let show_vi = qa_hover.or(hovered_vi).or(active_vi);
+            let drag_vi = bui
+                .drag
+                .as_ref()
+                .and_then(|d| d.vis.first().copied())
+                .or(bui.drag_pending);
+            let show_vi = drag_vi.or(qa_hover).or(hovered_vi).or(active_vi);
             if let Some(vi) = show_vi {
                 if let (Some(group), Some((_, rect))) = (
                     visible.get(vi),
@@ -880,13 +1234,81 @@ impl SutraApp {
                     );
                     for (rect, icon, tip) in [
                         (plus_rect, Icon::Plus, "Add block below"),
-                        (grip_rect, Icon::Grip, "Block options"),
+                        (grip_rect, Icon::Grip, "Drag to move · click for options"),
                     ] {
+                        let sense = if icon == Icon::Grip {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::click()
+                        };
                         let resp = ui.interact(
                             rect,
                             egui::Id::new(("lifeos_block_ctl", vi, tip)),
-                            Sense::click(),
+                            sense,
                         );
+                        if icon == Icon::Grip {
+                            if resp.is_pointer_button_down_on() {
+                                bui.drag_pending = Some(vi);
+                            }
+                            if resp.drag_started() {
+                                let vis = if bui.selected.contains(&vi) {
+                                    bui.selected.clone()
+                                } else {
+                                    vec![vi]
+                                };
+                                let ranges = vis
+                                    .iter()
+                                    .filter_map(|i| {
+                                        visible.get(*i).map(|g| g.range.clone())
+                                    })
+                                    .collect();
+                                bui.drag = Some(crate::blockui::DragState {
+                                    vis,
+                                    ranges,
+                                    drop_before: Some(vi),
+                                    active: false,
+                                });
+                                bui.menu = None;
+                            }
+                            if resp.dragged() {
+                                if let Some(drag) = &mut bui.drag {
+                                    drag.active = true;
+                                    if let Some(pos) = pointer_pos {
+                                        drag.drop_before = group_rects
+                                            .iter()
+                                            .filter(|(_, r)| r.height() > 0.0)
+                                            .find(|(_, r)| pos.y < r.center().y)
+                                            .map(|(i, _)| *i);
+                                    }
+                                }
+                                ui.ctx().set_cursor_icon(
+                                    egui::CursorIcon::Grabbing,
+                                );
+                            }
+                            if resp.drag_stopped() {
+                                bui.drag_pending = None;
+                                gutter_clicked = true;
+                                if let Some(drag) = bui.drag.take() {
+                                    if drag.active {
+                                        let insert_before =
+                                            drag.drop_before.and_then(|i| {
+                                                visible
+                                                    .get(i)
+                                                    .map(|g| g.range.start)
+                                            });
+                                        if self.block_move_ranges(
+                                            &drag.ranges,
+                                            insert_before,
+                                        ) {
+                                            bui.undo_armed = true;
+                                            bui.selected.clear();
+                                            bui.select_anchor = None;
+                                            st.active = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if resp.hovered() {
                             ui.painter().rect_filled(
                                 rect,
@@ -910,6 +1332,11 @@ impl SutraApp {
                             pal.secondary,
                         );
                         resp.clone().on_hover_text(tip);
+                        if icon == Icon::Grip
+                            && !ui.input(|i| i.pointer.primary_down())
+                        {
+                            bui.drag_pending = None;
+                        }
                         if resp.clicked() {
                             gutter_clicked = true;
                             if icon == Icon::Plus {
@@ -965,6 +1392,273 @@ impl SutraApp {
             }
         }
 
+
+        // Drag overlay + drop line (chunk 2): dragged blocks
+        // wash clay, the drop line is a clear 2px clay rule
+        // across the column with a dot at the gutter.
+        if let Some(drag) = bui.drag.clone() {
+            if drag.active {
+                for vi in &drag.vis {
+                    if let Some((_, rect)) =
+                        group_rects.iter().find(|(i, _)| i == vi)
+                    {
+                        ui.painter().rect_filled(
+                            rect.expand2(egui::vec2(tokens::S1, 2.0)),
+                            tokens::RADIUS_CONTROL,
+                            egui::Color32::from_rgba_unmultiplied(
+                                pal.accent.r(),
+                                pal.accent.g(),
+                                pal.accent.b(),
+                                32,
+                            ),
+                        );
+                    }
+                }
+                let y = match drag.drop_before {
+                    Some(vi) => group_rects
+                        .iter()
+                        .find(|(i, r)| *i == vi && r.height() > 0.0)
+                        .map(|(_, r)| r.top() - tokens::S1),
+                    None => group_rects
+                        .iter()
+                        .rev()
+                        .find(|(_, r)| r.height() > 0.0)
+                        .map(|(_, r)| r.bottom() + tokens::S1),
+                };
+                if let Some(y) = y {
+                    let x0 = content_left - tokens::BLOCK_GUTTER;
+                    let x1 = ui.max_rect().right();
+                    ui.painter().hline(
+                        x0..=x1,
+                        y,
+                        egui::Stroke::new(tokens::BLOCK_DROP_LINE_H, pal.accent),
+                    );
+                    ui.painter()
+                        .circle_filled(egui::pos2(x0, y), 4.0, pal.accent);
+                }
+            }
+        }
+
+        // Multi-select keyboard + bar (chunk 2). Keys only
+        // when not typing in the block editor, so Delete/Tab
+        // keep their text meaning while editing.
+        let selected_ranges: Vec<std::ops::Range<usize>> = bui
+            .selected
+            .iter()
+            .filter_map(|vi| visible.get(*vi).map(|g| g.range.clone()))
+            .collect();
+        let move_step = |vis: &[usize], down: bool| -> Option<Option<usize>> {
+            // Some(insert_before) or None for no-op.
+            if vis.is_empty() {
+                return None;
+            }
+            if down {
+                let last = *vis.iter().max()?;
+                let next = (last + 1..visible.len())
+                    .find(|i| !vis.contains(i) && !hidden[*i])?;
+                Some(match visible.get(next + 1) {
+                    Some(g) => Some(g.range.start),
+                    None => None,
+                })
+            } else {
+                let first = *vis.iter().min()?;
+                let prev = (0..first)
+                    .rev()
+                    .find(|i| !vis.contains(i) && !hidden[*i])?;
+                Some(Some(visible[prev].range.start))
+            }
+        };
+        let mut multi_action = crate::blockui::MultiAction::None;
+        if !bui.selected.is_empty() && !st.active && bui.menu.is_none() {
+            let focused = ui.ctx().memory(|m| m.focused());
+            if focused.is_none() {
+                let (esc, del, tab, shift_tab, alt_up, alt_down) =
+                    ui.ctx().input_mut(|i| {
+                        (
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                            i.consume_key(
+                                egui::Modifiers::SHIFT,
+                                egui::Key::Tab,
+                            ),
+                            i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+                            i.consume_key(
+                                egui::Modifiers::ALT,
+                                egui::Key::ArrowDown,
+                            ),
+                        )
+                    });
+                if esc {
+                    multi_action = crate::blockui::MultiAction::Clear;
+                } else if del {
+                    multi_action = crate::blockui::MultiAction::Delete;
+                } else if alt_up {
+                    multi_action = crate::blockui::MultiAction::Up;
+                } else if alt_down {
+                    multi_action = crate::blockui::MultiAction::Down;
+                } else if tab || shift_tab {
+                    if self.block_indent_ranges(&selected_ranges, shift_tab) {
+                        bui.undo_armed = true;
+                    }
+                }
+            }
+        }
+        // Alt+↑/↓ moves the block being edited, too.
+        if st.active && bui.menu.is_none() {
+            let (alt_up, alt_down) = ui.ctx().input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+                )
+            });
+            if alt_up || alt_down {
+                if let Some(vi) =
+                    visible.iter().position(|g| g.range.start == st.start)
+                {
+                    if let Some(insert_before) = move_step(&[vi], alt_down) {
+                        let range = visible[vi].range.clone();
+                        if self.block_move_ranges(&[range], insert_before) {
+                            bui.undo_armed = true;
+                            st.active = false;
+                        }
+                    }
+                }
+            }
+        }
+        bui.multi_rect = None;
+        if !bui.selected.is_empty() {
+            let anchor = egui::pos2(
+                clip.center().x - 170.0,
+                clip.bottom() - tokens::BLOCK_TOOLBAR_H - tokens::S4,
+            );
+            let ctx = ui.ctx().clone();
+            let (bar_action, rect) =
+                crate::blockui::multi_bar(&ctx, pal, &mut bui, anchor);
+            bui.multi_rect = Some(rect);
+            if clicked_pos.is_some_and(|pos| rect.expand(tokens::S1).contains(pos)) {
+                gutter_clicked = true;
+            }
+            if !matches!(bar_action, crate::blockui::MultiAction::None) {
+                multi_action = bar_action;
+            }
+        }
+        match multi_action {
+            crate::blockui::MultiAction::None => {}
+            crate::blockui::MultiAction::Clear => {
+                bui.selected.clear();
+                bui.select_anchor = None;
+                bui.multi_turn_open = false;
+            }
+            crate::blockui::MultiAction::Delete => {
+                if self.block_delete_ranges(&selected_ranges) {
+                    bui.undo_armed = true;
+                }
+                bui.selected.clear();
+                bui.select_anchor = None;
+                st.active = false;
+            }
+            crate::blockui::MultiAction::Up
+            | crate::blockui::MultiAction::Down => {
+                let down =
+                    matches!(multi_action, crate::blockui::MultiAction::Down);
+                if let Some(insert_before) = move_step(&bui.selected, down) {
+                    if self.block_move_ranges(&selected_ranges, insert_before) {
+                        bui.undo_armed = true;
+                        bui.selected.clear();
+                        bui.select_anchor = None;
+                        st.active = false;
+                    }
+                }
+            }
+            crate::blockui::MultiAction::TurnInto(kind) => {
+                if self.block_convert_ranges(&selected_ranges, kind) {
+                    bui.undo_armed = true;
+                }
+            }
+        }
+
+        // Dropped image files (chunk 2): copy into assets/
+        // and insert below the editing/last block, one undo
+        // entry for the whole drop. Hover shows a quiet
+        // outline so the target is clear.
+        {
+            let (hovering, dropped) = ui.ctx().input(|i| {
+                (
+                    !i.raw.hovered_files.is_empty(),
+                    i.raw.dropped_files.clone(),
+                )
+            });
+            if hovering {
+                ui.painter().rect_stroke(
+                    clip.shrink(tokens::S2),
+                    tokens::RADIUS_CARD,
+                    egui::Stroke::new(2.0, pal.accent),
+                );
+                ui.painter().text(
+                    clip.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Drop image to add it to this note",
+                    tokens::TYPE_UI.font_id(),
+                    pal.text,
+                );
+            }
+            let image_paths: Vec<std::path::PathBuf> = dropped
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|path| {
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            matches!(
+                                e.to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg"
+                            )
+                        })
+                })
+                .collect();
+            if !image_paths.is_empty() {
+                let after = if st.active {
+                    Some(st.start..st.start + st.text.len())
+                } else {
+                    visible.last().map(|g| g.range.clone())
+                };
+                let mut blocks_md: Vec<String> = Vec::new();
+                for path in &image_paths {
+                    if let Some(link) = self.block_copy_dropped_image(path) {
+                        let alt = path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        blocks_md.push(format!("![{alt}](<{link}>)"));
+                    }
+                }
+                if let (Some(range), false) = (after, blocks_md.is_empty()) {
+                    let before = self.body_buf.clone();
+                    let (after_buf, _) = crate::blocks::insert_after(
+                        &before,
+                        range,
+                        &blocks_md.join("\n\n"),
+                    );
+                    self.block_undo.push(crate::blocks::UndoEntry {
+                        label: "Insert image".to_string(),
+                        docs: vec![crate::blocks::DocSnap {
+                            rel: self.open_note.clone(),
+                            before,
+                            after: after_buf.clone(),
+                        }],
+                    });
+                    self.body_buf = after_buf;
+                    self.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                    bui.undo_armed = true;
+                    st.active = false;
+                    self.status =
+                        "Image added to assets/ — Ctrl+Z to undo".to_string();
+                }
+            }
+        }
+
         // Handle menu (foreground popover). Outside click
         // closes it; the grip click that opened it is exempt.
         if bui.menu.is_some() {
@@ -1011,15 +1705,66 @@ impl SutraApp {
                     || bui
                         .menu_rect
                         .is_some_and(|r| r.expand(tokens::S1).contains(pos))
+                    || bui
+                        .toolbar_rect
+                        .is_some_and(|r| r.expand(tokens::S1).contains(pos))
+                    || bui
+                        .multi_rect
+                        .is_some_and(|r| r.expand(tokens::S1).contains(pos))
             });
-        if let Some(pos) = clicked_pos.filter(|_| !ctrl && !click_suppressed) {
+        // Shift+click multi-selects (chunk 2): with an anchor
+        // it selects the range, otherwise it toggles the
+        // block. A plain click elsewhere clears the selection.
+        if shift && !ctrl && !click_suppressed {
+            if let Some(pos) = clicked_pos.filter(|pos| clip.contains(*pos)) {
+                let hit = group_rects
+                    .iter()
+                    .find(|(_, r)| r.height() > 0.0 && r.contains(pos))
+                    .map(|(vi, _)| *vi);
+                if let Some(vi) = hit {
+                    match bui.select_anchor {
+                        Some(anchor) if anchor != vi => {
+                            let (lo, hi) = (anchor.min(vi), anchor.max(vi));
+                            bui.selected = (lo..=hi)
+                                .filter(|i| !hidden[*i])
+                                .collect();
+                        }
+                        _ => {
+                            if let Some(at) =
+                                bui.selected.iter().position(|i| *i == vi)
+                            {
+                                bui.selected.remove(at);
+                            } else {
+                                bui.selected.push(vi);
+                                bui.selected.sort_unstable();
+                            }
+                            bui.select_anchor = Some(vi);
+                        }
+                    }
+                    st.active = false;
+                    ui.ctx()
+                        .memory_mut(|m| m.surrender_focus(egui::Id::new(LIVE_EDIT_WIDGET)));
+                    self.status = format!(
+                        "{} blocks selected — drag, Alt+↑/↓, Tab, Delete, Esc",
+                        bui.selected.len()
+                    );
+                }
+            }
+        }
+        if let Some(pos) = clicked_pos.filter(|_| !ctrl && !shift && !click_suppressed) {
+            // Plain click clears any multi-selection.
+            if !bui.selected.is_empty() && clip.contains(pos) {
+                bui.selected.clear();
+                bui.select_anchor = None;
+                bui.multi_turn_open = false;
+            }
             let in_editor = st
                 .editor_rect
                 .is_some_and(|r| r.expand(tokens::S1).contains(pos));
             if !in_editor && clip.contains(pos) {
                 let hit = group_rects
                     .iter()
-                    .find(|(_, r)| r.contains(pos))
+                    .find(|(_, r)| r.height() > 0.0 && r.contains(pos))
                     .map(|(vi, r)| (*vi, *r));
                 match hit {
                     Some((vi, rect)) => {
@@ -1091,6 +1836,31 @@ impl SutraApp {
             }
         }
 
+        // C8 perf: frame time of this rendered view, logged
+        // when SUTRA_BLOCK_PERF=<path> is set (QA only).
+        {
+            let ms = perf_start.elapsed().as_secs_f64() * 1000.0;
+            bui.perf_frames += 1;
+            bui.perf_total_ms += ms;
+            bui.perf_max_ms = bui.perf_max_ms.max(ms);
+            if bui.perf_frames % 30 == 0 {
+                if let Ok(path) = std::env::var("SUTRA_BLOCK_PERF") {
+                    let avg = bui.perf_total_ms / bui.perf_frames as f64;
+                    let _ = std::fs::write(
+                        path,
+                        format!(
+                            "frames={} avg_ms={:.3} max_ms={:.3} blocks={} rendered={} culled={}\n",
+                            bui.perf_frames,
+                            avg,
+                            bui.perf_max_ms,
+                            visible.len(),
+                            perf_rendered,
+                            perf_culled
+                        ),
+                    );
+                }
+            }
+        }
         ui.ctx().data_mut(|d| {
             d.insert_temp(id, st);
             d.insert_temp(bui_id, bui);
@@ -1190,6 +1960,7 @@ impl SutraApp {
                 .unwrap_or(0),
         };
         let mut slash_apply: Option<crate::blockui::SlashChoice> = None;
+        let mut paste_image_link: Option<String> = None;
         let mut consume_text_space = false;
 
         // Intercept keys before the TextEdit sees them.
@@ -1246,7 +2017,17 @@ impl SutraApp {
             else {
                 continue;
             };
+            // The link prompt owns the keyboard while open;
+            // editor intercepts must not eat its Enter/Tab.
+            if bui.link_prompt.is_some() && *key != egui::Key::Escape {
+                continue;
+            }
             match key {
+                egui::Key::Escape if bui.link_prompt.is_some() => {
+                    bui.link_prompt = None;
+                    st.focus_pending = true;
+                    consume.push(*key);
+                }
                 egui::Key::Escape if slash_open => {
                     if let Some(t) = &slash_trigger {
                         bui.slash_dismissed = Some(t.query.clone());
@@ -1302,24 +2083,96 @@ impl SutraApp {
                 egui::Key::B if modifiers.ctrl && !modifiers.shift => {
                     let (text, lo, hi) =
                         crate::liveedit::bold_toggle(&st.text, sel_lo, sel_hi);
+                    let before = self.body_buf.clone();
+                    let after = crate::liveedit::splice(
+                        &before,
+                        st.start..st.start + prev_len,
+                        &text,
+                    );
+                    self.push_undo_entry("Format selection", before, after);
                     st.text = text;
                     st.cursor_pending = Some((lo, hi));
                     transformed = true;
+                    bui.undo_armed = true;
                     consume.push(*key);
                 }
+                egui::Key::I if modifiers.ctrl && !modifiers.shift => {
+                    let (text, lo, hi) = crate::liveedit::wrap_toggle(
+                        &st.text,
+                        sel_lo,
+                        sel_hi,
+                        "*",
+                    );
+                    let before = self.body_buf.clone();
+                    let after = crate::liveedit::splice(
+                        &before,
+                        st.start..st.start + prev_len,
+                        &text,
+                    );
+                    self.push_undo_entry("Format selection", before, after);
+                    st.text = text;
+                    st.cursor_pending = Some((lo, hi));
+                    transformed = true;
+                    bui.undo_armed = true;
+                    consume.push(*key);
+                }
+                egui::Key::V if modifiers.ctrl && !modifiers.shift => {
+                    // Image paste (chunk 2): egui only exposes
+                    // clipboard text, so read the clipboard
+                    // directly. Text on the clipboard wins —
+                    // only an image-only clipboard inserts.
+                    if let Some(link) = paste_clipboard_image(self) {
+                        paste_image_link = Some(link);
+                        consume.push(*key);
+                    }
+                }
                 egui::Key::Tab => {
-                    match crate::liveedit::indent_lines(
+                    // Nest/unnest (chunk 2): list lines indent
+                    // per line; a bare cursor in a nestable
+                    // block indents the whole block. One undo
+                    // entry either way.
+                    let nested = crate::liveedit::indent_lines(
                         &st.text,
                         sel_lo,
                         sel_hi,
                         modifiers.shift,
-                    ) {
+                    )
+                    .or_else(|| {
+                        crate::blocks::indent_block(&st.text, modifiers.shift)
+                            .map(|text| {
+                                let shift = if modifiers.shift { -2isize } else { 2 };
+                                let adj = |c: usize| {
+                                    (c as isize + shift).max(0) as usize
+                                };
+                                (text, adj(sel_lo), adj(sel_hi))
+                            })
+                    });
+                    match nested {
                         Some((text, lo, hi)) => {
+                            if text != st.text {
+                                let before = self.body_buf.clone();
+                                let after = crate::liveedit::splice(
+                                    &before,
+                                    st.start..st.start + prev_len,
+                                    &text,
+                                );
+                                self.push_undo_entry(
+                                    if modifiers.shift {
+                                        "Unnest block"
+                                    } else {
+                                        "Nest block"
+                                    },
+                                    before,
+                                    after,
+                                );
+                                bui.undo_armed = true;
+                            }
                             st.text = text;
                             st.cursor_pending = Some((lo, hi));
                         }
                         None if !modifiers.shift => {
-                            // Prose line: two spaces at cursor.
+                            // Heading/code/etc: two spaces at
+                            // cursor (plain typing, no undo entry).
                             let (text, lo, hi) = crate::liveedit::insert_spaces(
                                 &st.text, sel_lo, sel_hi,
                             );
@@ -1359,9 +2212,11 @@ impl SutraApp {
             }
         }
         if !consume.is_empty() {
+            let strip_paste = paste_image_link.is_some();
             ui.input_mut(|i| {
                 i.events.retain(|e| {
                     !matches!(e, egui::Event::Key { key, pressed: true, .. } if consume.contains(key))
+                        && !(strip_paste && matches!(e, egui::Event::Paste(_)))
                 });
             });
         }
@@ -1563,6 +2418,102 @@ impl SutraApp {
                 }
             }
         }
+        // Selection toolbar (chunk 2): shown while text is
+        // selected in the editing block (or the link prompt
+        // is open), anchored above the block — egui gives no
+        // selection rect, so above-the-block is the honest
+        // anchor. Ctrl+K stays search; it is never claimed.
+        bui.toolbar_rect = None;
+        {
+            let cur_sel = output
+                .state
+                .cursor
+                .char_range()
+                .map(|r| {
+                    (
+                        r.primary.index.min(r.secondary.index),
+                        r.primary.index.max(r.secondary.index),
+                    )
+                })
+                .unwrap_or((sel_lo, sel_hi));
+            if cur_sel.0 != cur_sel.1 {
+                bui.toolbar_sel = Some(cur_sel);
+            }
+            let show = !slash_open
+                && (cur_sel.0 != cur_sel.1 || bui.link_prompt.is_some());
+            if show {
+                if let Some(rect) = st.editor_rect {
+                    let screen = ui.ctx().screen_rect();
+                    let mut anchor = egui::pos2(
+                        rect.left(),
+                        rect.top() - tokens::BLOCK_TOOLBAR_H - tokens::S2,
+                    );
+                    if anchor.y < screen.top() + tokens::S2 {
+                        anchor.y = rect.bottom() + tokens::S2;
+                    }
+                    let ctx = ui.ctx().clone();
+                    let (action, trect) =
+                        crate::blockui::selection_toolbar(&ctx, pal, bui, anchor);
+                    bui.toolbar_rect = Some(trect);
+                    let sel = bui.toolbar_sel.unwrap_or(cur_sel);
+                    let mut apply_wrap = |app: &mut SutraApp,
+                                          st: &mut LiveEditState,
+                                          text: String,
+                                          lo: usize,
+                                          hi: usize| {
+                        let before = app.body_buf.clone();
+                        let after = crate::liveedit::splice(
+                            &before,
+                            st.start..st.start + prev_len,
+                            &text,
+                        );
+                        app.push_undo_entry("Format selection", before, after);
+                        st.text = text;
+                        st.cursor_pending = Some((lo, hi));
+                        st.focus_pending = true;
+                    };
+                    match action {
+                        crate::blockui::ToolbarAction::None => {}
+                        crate::blockui::ToolbarAction::Wrap(marker) => {
+                            let (text, lo, hi) = crate::liveedit::wrap_toggle(
+                                &st.text, sel.0, sel.1, marker,
+                            );
+                            apply_wrap(self, st, text, lo, hi);
+                            transformed = true;
+                            bui.undo_armed = true;
+                            bui.toolbar_sel = Some((lo, hi));
+                        }
+                        crate::blockui::ToolbarAction::OpenLink => {
+                            bui.link_prompt = Some(crate::blockui::LinkPrompt {
+                                lo: sel.0,
+                                hi: sel.1,
+                                url: String::new(),
+                                focus: true,
+                            });
+                        }
+                        crate::blockui::ToolbarAction::ApplyLink(url) => {
+                            if let Some(prompt) = bui.link_prompt.take() {
+                                let (text, lo, hi) = crate::liveedit::link_wrap(
+                                    &st.text, prompt.lo, prompt.hi, &url,
+                                );
+                                apply_wrap(self, st, text, lo, hi);
+                                transformed = true;
+                                bui.undo_armed = true;
+                                bui.toolbar_sel = Some((lo, hi));
+                            }
+                        }
+                        crate::blockui::ToolbarAction::CancelLink => {
+                            if let Some(prompt) = bui.link_prompt.take() {
+                                st.cursor_pending = Some((prompt.lo, prompt.hi));
+                                st.focus_pending = true;
+                            }
+                        }
+                    }
+                }
+            } else if bui.link_prompt.is_none() {
+                bui.toolbar_sel = None;
+            }
+        }
         if st.focus_pending {
             output.response.request_focus();
             st.focus_pending = false;
@@ -1584,6 +2535,13 @@ impl SutraApp {
             );
             self.dirty = true;
             self.last_edit = Some(Instant::now());
+        }
+        if let Some(link) = paste_image_link {
+            // Pasted image becomes its own block below.
+            let range = st.start..st.start + st.text.len();
+            self.block_insert_image_after(range, "pasted image", &link);
+            bui.undo_armed = true;
+            outcome = LiveOutcome::Close;
         }
         outcome
     }

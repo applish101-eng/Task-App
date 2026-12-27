@@ -153,6 +153,43 @@ impl Vault {
         Ok(rel)
     }
 
+    /// Write image bytes into `assets/` (pasted images),
+    /// never overwriting: a name clash takes a numeric
+    /// suffix. Same temp-then-rename discipline as
+    /// `copy_asset`. Returns the vault-relative path.
+    pub fn write_asset_bytes(
+        &self,
+        stem: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let ext = ext.to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+            return Err("Only PNG or JPEG images can be used here.".to_string());
+        }
+        let stem = sanitize_filename(stem);
+        let stem = if stem.is_empty() { "image".to_string() } else { stem };
+        std::fs::create_dir_all(self.root.join("assets"))
+            .map_err(|e| format!("Could not create assets folder: {e}"))?;
+        let rel = self.unique_rel("assets", &stem, &format!(".{ext}"));
+        let dest = self.abs(&rel);
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = self
+            .root
+            .join("assets")
+            .join(format!(".lifeos-tmp-{}-{stamp}", std::process::id()));
+        let result = std::fs::write(&tmp, bytes)
+            .and_then(|_| std::fs::rename(&tmp, &dest));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result.map_err(|e| format!("Could not save image into the vault: {e}"))?;
+        Ok(rel)
+    }
+
     pub fn note_exists(&self, rel_path: &str) -> bool {
         self.abs(rel_path).is_file()
     }
@@ -783,5 +820,16 @@ mod tests {
         let (text, _) = v.read_note(&new_rel).unwrap();
         assert!(text.contains("icon: \"emoji:🚀\""));
         assert!(text.contains("# Billing UI"));
+    }
+
+    #[test]
+    fn write_asset_bytes_never_overwrites() {
+        let v = temp_vault();
+        let first = v.write_asset_bytes("pasted image", "png", b"one").unwrap();
+        let second = v.write_asset_bytes("pasted image", "png", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(v.abs_path(&first)).unwrap(), b"one");
+        assert_eq!(std::fs::read(v.abs_path(&second)).unwrap(), b"two");
+        assert!(v.write_asset_bytes("x", "gif", b"").is_err());
     }
 }
