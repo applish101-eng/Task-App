@@ -33,6 +33,7 @@ mod theme;
 mod tokens;
 mod update;
 mod vault;
+mod widgets;
 
 use app::SutraApp;
 use eframe::egui;
@@ -47,6 +48,7 @@ impl eframe::App for SutraApp {
         if self.layout_dirty {
             self.save_layout();
         }
+        self.save_widgets(true);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -298,6 +300,7 @@ impl eframe::App for SutraApp {
         if self.layout_dirty {
             self.save_layout();
         }
+        self.save_widgets(true);
     }
 }
 

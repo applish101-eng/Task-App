@@ -28,45 +28,11 @@ struct Intents {
     new_note: bool,
     open_search: bool,
     switch_vault: Option<String>,
-}
-
-/// Plain text sidebar row (Obsidian-style): no icon, 32 px, text aligned
-/// with tree names. Used for Pinned pages.
-fn plain_text_row(
-    ui: &mut egui::Ui,
-    pal: &crate::theme::Palette,
-    label: &str,
-    active: bool,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), crate::tokens::ROW_H),
-        egui::Sense::click(),
-    );
-    if active {
-        ui.painter()
-            .rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
-    } else {
-        let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-        if t > 0.0 {
-            ui.painter().rect_filled(
-                rect,
-                crate::tokens::RADIUS_CONTROL,
-                crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
-            );
-        }
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + crate::tokens::S8, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        crate::tokens::TYPE_UI.font_id(),
-        if active || resp.hovered() {
-            pal.text
-        } else {
-            pal.secondary
-        },
-    );
-    resp
+    // Widgets (Part C Step 1)
+    move_entry: Option<(String, String)>, // (rel, dest folder)
+    pin_toggle: Option<String>,
+    restore_trash: Option<(String, String)>, // (trash name, dest folder)
+    reveal_folder: Option<String>,
 }
 
 /// True when a folder contains a note anywhere below it.
@@ -79,174 +45,712 @@ fn has_note_descendant(entries: &[crate::vault::VaultEntry]) -> bool {
     })
 }
 
-/// Render vault tree entries recursively (32 px rows, indent per level;
-/// only folders carry a dropdown chevron).
-#[allow(clippy::too_many_arguments)]
-fn render_vault_entries(
+/// One sidebar row, owned so widgets can mix tree entries,
+/// pinned/recent rel paths, legacy pages and trash items.
+#[derive(Clone)]
+enum RowKind {
+    Note { rel: String, name: String, depth: usize },
+    Folder { rel: String, name: String, depth: usize, empty: bool },
+    Page { id: String, title: String },
+    Trash { name: String, is_folder: bool },
+}
+
+#[derive(Clone, PartialEq)]
+enum DropKind {
+    Folder(String), // move into this folder ("" = root)
+    Pin,
+    Trash,
+    None,
+}
+
+struct WidgetSpec {
+    id: String,
+    title: String,
+    icon: Icon,
+    drop: DropKind,
+    /// Folder a header "+" creates a note in (None = no +).
+    new_note_folder: Option<String>,
+    /// Folder rel for header rename/delete (folder widgets).
+    folder_rel: Option<String>,
+    rows: Vec<RowKind>,
+    total: usize,
+    contains_active: bool,
+    empty_text: &'static str,
+}
+
+fn stem_of(rel: &str) -> String {
+    rel.rsplit('/')
+        .next()
+        .unwrap_or(rel)
+        .trim_end_matches(".md")
+        .to_string()
+}
+
+/// rel -> is_folder for every entry in the tree (pin/recent
+/// rows need to know what they point at; stale pins hide).
+fn tree_index(
+    entries: &[crate::vault::VaultEntry],
+    out: &mut std::collections::HashMap<String, bool>,
+) {
+    for e in entries {
+        match e {
+            crate::vault::VaultEntry::Folder { rel_path, children, .. } => {
+                out.insert(rel_path.clone(), true);
+                tree_index(children, out);
+            }
+            crate::vault::VaultEntry::Note { rel_path, .. } => {
+                out.insert(rel_path.clone(), false);
+            }
+        }
+    }
+}
+
+fn entry_row(e: &crate::vault::VaultEntry, depth: usize) -> RowKind {
+    match e {
+        crate::vault::VaultEntry::Folder { name, rel_path, children } => RowKind::Folder {
+            rel: rel_path.clone(),
+            name: name.clone(),
+            depth,
+            empty: !has_note_descendant(children),
+        },
+        crate::vault::VaultEntry::Note { name, rel_path } => RowKind::Note {
+            rel: rel_path.clone(),
+            name: name.clone(),
+            depth,
+        },
+    }
+}
+
+/// Small painted icon button inside a reserved rect (header
+/// + / chevron). Painted only when `visible` (hover), but the
+/// hit rect always exists so nothing shifts.
+fn header_icon_button(
     ui: &mut egui::Ui,
     pal: &crate::theme::Palette,
-    entries: &[crate::vault::VaultEntry],
-    depth: usize,
+    rect: Rect,
+    icon: Icon,
+    visible: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let resp = ui.interact(rect, ui.id().with(("hdr_btn", rect.min.x as i32, rect.min.y as i32, tooltip)), egui::Sense::click());
+    if visible {
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.hover);
+        }
+        let ir = Rect::from_center_size(rect.center(), egui::vec2(icons::ICON_SM, icons::ICON_SM));
+        icons::paint(ui.painter(), icon, ir, pal.secondary);
+        resp.clone().on_hover_text(tooltip);
+    }
+    resp
+}
+
+/// Fade strip over the bottom of a scroll viewport when more
+/// content sits below (spec: "show a fade when there is more").
+fn paint_bottom_fade(ui: &egui::Ui, rect: Rect, color: egui::Color32) {
+    let h = crate::tokens::WIDGET_FADE_H.min(rect.height());
+    let steps = 6;
+    for i in 0..steps {
+        let t = (i + 1) as f32 / steps as f32;
+        let y0 = rect.bottom() - h + h * i as f32 / steps as f32;
+        let strip = Rect::from_min_max(
+            egui::pos2(rect.left(), y0),
+            egui::pos2(rect.right(), y0 + h / steps as f32 + 1.0),
+        );
+        ui.painter().rect_filled(
+            strip,
+            0.0,
+            color.gamma_multiply(t * 0.9),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_row(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    row: &RowKind,
     active_rel: Option<&str>,
+    active_page: Option<&str>,
+    collapsed: &std::collections::HashSet<String>,
+    pinned: &[String],
+    rename_buf: &mut Option<(String, String)>,
+    reveal_top_folders: bool,
+    it: &mut Intents,
+) {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+        egui::Sense::click_and_drag(),
+    );
+    let (name, depth, is_folder, rel_opt) = match row {
+        RowKind::Note { rel, name, depth } => (name.clone(), *depth, false, Some(rel.clone())),
+        RowKind::Folder { rel, name, depth, .. } => (name.clone(), *depth, true, Some(rel.clone())),
+        RowKind::Page { title, .. } => (title.clone(), 0, false, None),
+        RowKind::Trash { name, is_folder } => (
+            name.trim_end_matches(".md").to_string(),
+            0,
+            *is_folder,
+            None,
+        ),
+    };
+    let is_active = match row {
+        RowKind::Note { rel, .. } => active_rel == Some(rel.as_str()),
+        RowKind::Page { id, .. } => active_page == Some(id.as_str()),
+        _ => false,
+    };
+    if is_active {
+        ui.painter().rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
+    } else {
+        let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+        if t > 0.0 {
+            ui.painter().rect_filled(
+                rect,
+                crate::tokens::RADIUS_CONTROL,
+                crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+            );
+        }
+    }
+    // Drag payload: real entries move; trash rows restore.
+    if resp.drag_started() {
+        match row {
+            RowKind::Note { rel, .. } | RowKind::Folder { rel, .. } => {
+                resp.dnd_set_drag_payload(format!("entry:{rel}"));
+            }
+            RowKind::Trash { name, .. } => {
+                resp.dnd_set_drag_payload(format!("trash:{name}"));
+            }
+            RowKind::Page { .. } => {}
+        }
+    }
+    // Folder rows are drop targets too (move into the folder).
+    if let RowKind::Folder { rel, .. } = row {
+        let inside = ui
+            .ctx()
+            .pointer_latest_pos()
+            .is_some_and(|pos| rect.intersect(ui.clip_rect()).contains(pos));
+        if inside {
+            if let Some(payload) = egui::DragAndDrop::payload::<String>(ui.ctx()) {
+                if payload.strip_prefix("entry:") != Some(rel.as_str()) {
+                    ui.painter().rect_stroke(
+                        rect.shrink(1.0),
+                        crate::tokens::RADIUS_CONTROL,
+                        egui::Stroke::new(1.5_f32, pal.accent),
+                    );
+                }
+            }
+            if ui.ctx().input(|i| i.pointer.any_released()) {
+                if let Some(payload) = egui::DragAndDrop::take_payload::<String>(ui.ctx()) {
+                    if let Some(src) = payload.strip_prefix("entry:") {
+                        it.move_entry = Some((src.to_string(), rel.clone()));
+                    } else if let Some(name) = payload.strip_prefix("trash:") {
+                        it.restore_trash = Some((name.to_string(), rel.clone()));
+                    }
+                }
+            }
+        }
+    }
+    // Layout: [indent][chevron slot 16][icon 16][8][name…]
+    let indent = depth as f32 * crate::tokens::WIDGET_INDENT;
+    let chev_x = rect.left() + crate::tokens::S1 + indent;
+    let icon_x = chev_x + icons::ICON_MD + crate::tokens::S1;
+    let text_x = icon_x + icons::ICON_MD + crate::tokens::S2;
+    let folder_empty = matches!(row, RowKind::Folder { empty: true, .. });
+    let is_collapsed = rel_opt
+        .as_ref()
+        .is_some_and(|rel| collapsed.contains(rel));
+    if is_folder && !matches!(row, RowKind::Trash { .. }) {
+        let chev_rect = Rect::from_min_size(
+            egui::pos2(chev_x, rect.center().y - icons::ICON_SM / 2.0),
+            egui::vec2(icons::ICON_SM, icons::ICON_SM),
+        );
+        let color = if folder_empty {
+            pal.muted.gamma_multiply(0.4)
+        } else if resp.hovered() {
+            pal.secondary
+        } else {
+            pal.muted
+        };
+        icons::chevron(ui.painter(), chev_rect, color, !is_collapsed);
+    }
+    let icon = if is_folder { Icon::Folder } else { Icon::Page };
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_min_size(
+            egui::pos2(icon_x, rect.center().y - icons::ICON_MD / 2.0),
+            egui::vec2(icons::ICON_MD, icons::ICON_MD),
+        ),
+        if is_active { pal.text } else { pal.secondary },
+    );
+    let is_renaming = matches!((rename_buf.as_ref(), &rel_opt),
+        (Some((rid, _)), Some(rel)) if rid == rel);
+    if is_renaming {
+        if let Some((_, buf)) = rename_buf.as_mut() {
+            let edit_rect = Rect::from_min_size(
+                egui::pos2(text_x, rect.top()),
+                egui::vec2((rect.right() - text_x - 2.0).max(40.0), crate::tokens::ROW_H),
+            );
+            let resp2 = ui.put(
+                edit_rect,
+                egui::TextEdit::singleline(buf).desired_width(edit_rect.width()),
+            );
+            if resp2.lost_focus() {
+                it.vault_commit_rename = true;
+            }
+        }
+        return;
+    }
+    // Name truncates with ellipsis; tooltip when cut.
+    let avail = (rect.right() - text_x - crate::tokens::S2).max(20.0);
+    let font = crate::tokens::TYPE_UI.font_id();
+    let color = if is_active || resp.hovered() { pal.text } else { pal.secondary };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&name, 0.0, egui::TextFormat {
+        font_id: font.clone(),
+        line_height: Some(crate::tokens::TYPE_UI.line_height),
+        color,
+        ..Default::default()
+    });
+    job.wrap.max_width = avail;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = false;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let natural_w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font, color).size().x);
+    ui.painter().galley(
+        egui::pos2(text_x, rect.center().y - crate::tokens::TYPE_UI.line_height / 2.0),
+        galley,
+        color,
+    );
+    if natural_w > avail {
+        resp.clone().on_hover_text(&name);
+    }
+    if resp.clicked() {
+        match row {
+            RowKind::Note { rel, .. } => it.go = Some(TabView::Note(rel.clone())),
+            RowKind::Page { id, .. } => it.go = Some(TabView::Page(id.clone())),
+            RowKind::Folder { rel, .. } => {
+                // Dead chevron on empty folders (Round 3 §2.7):
+                // chevron click does nothing, name still toggles.
+                let on_dead_chevron = folder_empty
+                    && resp
+                        .interact_pointer_pos()
+                        .is_some_and(|pos| pos.x < icon_x);
+                if reveal_top_folders && !rel.contains('/') {
+                    // Pinned top-level folder: unfold its widget.
+                    it.reveal_folder = Some(rel.clone());
+                } else if !on_dead_chevron {
+                    it.vault_toggle = Some(rel.clone());
+                }
+            }
+            RowKind::Trash { .. } => {}
+        }
+    }
+    // Right-click menu.
+    let row_clone = row.clone();
+    let is_pinned = rel_opt.as_ref().is_some_and(|rel| pinned.iter().any(|p| p == rel));
+    resp.context_menu(|ui| match &row_clone {
+        RowKind::Note { rel, .. } => {
+            if ui.button("Open").clicked() {
+                it.go = Some(TabView::Note(rel.clone()));
+                ui.close_menu();
+            }
+            if ui.button("New note").clicked() {
+                let folder = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+                it.vault_new_note = Some(folder);
+                ui.close_menu();
+            }
+            if ui.button(if is_pinned { "Unpin" } else { "Pin" }).clicked() {
+                it.pin_toggle = Some(rel.clone());
+                ui.close_menu();
+            }
+            if ui.button("Rename").clicked() {
+                it.vault_start_rename = Some(rel.clone());
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Delete (move to Trash)").clicked() {
+                it.vault_delete = Some(rel.clone());
+                ui.close_menu();
+            }
+        }
+        RowKind::Folder { rel, .. } => {
+            if ui.button("New note inside").clicked() {
+                it.vault_new_note = Some(rel.clone());
+                ui.close_menu();
+            }
+            if ui.button("New folder inside").clicked() {
+                it.vault_new_folder = Some(rel.clone());
+                ui.close_menu();
+            }
+            if ui.button(if is_pinned { "Unpin" } else { "Pin" }).clicked() {
+                it.pin_toggle = Some(rel.clone());
+                ui.close_menu();
+            }
+            if ui.button("Rename").clicked() {
+                it.vault_start_rename = Some(rel.clone());
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Delete (move to Trash)").clicked() {
+                it.vault_delete = Some(rel.clone());
+                ui.close_menu();
+            }
+        }
+        RowKind::Page { id, .. } => {
+            if ui.button("Open").clicked() {
+                it.go = Some(TabView::Page(id.clone()));
+                ui.close_menu();
+            }
+        }
+        RowKind::Trash { name, .. } => {
+            if ui.button("Restore to vault root").clicked() {
+                it.restore_trash = Some((name.clone(), String::new()));
+                ui.close_menu();
+            }
+        }
+    });
+}
+
+/// Exact-enough block height for outer-stack viewport
+/// culling (C8: draw only visible blocks). Mirrors
+/// render_widget's layout: padding, header, gap, body.
+fn widget_height(spec: &WidgetSpec, widgets: &crate::widgets::WidgetState) -> f32 {
+    let chrome = crate::tokens::WIDGET_PAD * 2.0 + crate::tokens::ROW_H;
+    if widgets.is_folded(&spec.id) {
+        return chrome;
+    }
+    if spec.rows.is_empty() {
+        let ghost = if spec.new_note_folder.is_some() {
+            crate::tokens::CONTROL_H
+        } else {
+            0.0
+        };
+        return chrome + crate::tokens::S1 + crate::tokens::TYPE_CAPTION.line_height + ghost;
+    }
+    let show_all = widgets.show_all.contains(&spec.id);
+    let capped = spec.total > spec.rows.len();
+    let extra = if capped || show_all && spec.total > widgets.limit(&spec.id) {
+        1
+    } else {
+        0
+    };
+    let body = ((spec.rows.len() + extra) as f32 * crate::tokens::ROW_H)
+        .min(crate::tokens::WIDGET_MAX_BODY_H);
+    chrome + crate::tokens::S1 + body
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_widget(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    spec: &WidgetSpec,
+    widgets: &mut crate::widgets::WidgetState,
+    widgets_changed: &mut bool,
+    scroll_applied: &mut std::collections::HashSet<String>,
+    active_rel: Option<&str>,
+    active_page: Option<&str>,
     collapsed: &std::collections::HashSet<String>,
     rename_buf: &mut Option<(String, String)>,
     it: &mut Intents,
 ) {
-    for entry in entries {
-        let rel = entry.rel_path().to_string();
-        let (name, is_folder, children) = match entry {
-            crate::vault::VaultEntry::Folder { name, children, .. } => {
-                (name.clone(), true, Some(children))
-            }
-            crate::vault::VaultEntry::Note { name, .. } => (name.clone(), false, None),
-        };
-        let is_open = !is_folder && active_rel == Some(rel.as_str());
-        let is_collapsed = collapsed.contains(&rel);
-        let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), crate::tokens::ROW_H),
-            egui::Sense::click(),
-        );
-        if is_open {
-            ui.painter()
-                .rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
-        } else {
-            let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-            if t > 0.0 {
-                ui.painter().rect_filled(
-                    rect,
-                    crate::tokens::RADIUS_CONTROL,
-                    crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+    let folded = widgets.is_folded(&spec.id);
+    let (zone, hover, released) = components::drop_zone::<String, _>(ui, |ui| {
+        egui::Frame::none()
+            .fill(pal.surface)
+            .rounding(crate::tokens::RADIUS_CARD)
+            .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // ---- header ----
+                let header_rect = Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), crate::tokens::ROW_H),
                 );
-            }
-        }
-        // Obsidian-style rows: no file/folder icons, no indent
-        // guides. Folder chevron sits LEFT of the folder name
-        // (> collapsed, v expanded, muted) with an 8 px gap
-        // before the name; file text aligns with folder-name
-        // text at the same depth.
-        let text_x = rect.left() + 32.0 + depth as f32 * 16.0;
-        // Empty folders (no notes below) get a dimmed,
-        // non-clickable chevron (Round 3 §2.7): clicking the
-        // chevron does nothing. The folder name itself still
-        // toggles, so subfolders stay reachable, and the
-        // context menu still offers "New note inside".
-        let folder_empty =
-            is_folder && children.is_some_and(|c| !has_note_descendant(c));
-        let chev_hit = Rect::from_min_size(
-            egui::pos2(
-                text_x - icons::ICON_SM - crate::tokens::S2
-                    - (crate::tokens::HIT_MIN - icons::ICON_SM) / 2.0,
-                rect.top(),
-            ),
-            egui::vec2(crate::tokens::HIT_MIN, crate::tokens::ROW_H),
-        );
-        if is_folder {
-            let chev_rect = Rect::from_min_size(
-                egui::pos2(
-                    text_x - icons::ICON_SM - 8.0,
-                    rect.center().y - icons::ICON_SM / 2.0,
-                ),
-                egui::vec2(icons::ICON_SM, icons::ICON_SM),
-            );
-            let chev_color = if folder_empty {
-                pal.muted.gamma_multiply(0.4)
-            } else if resp.hovered() {
-                pal.secondary
-            } else {
-                pal.muted
-            };
-            icons::chevron(ui.painter(), chev_rect, chev_color, !is_collapsed);
-        }
-        let is_renaming = matches!(rename_buf, Some((rid, _)) if rid == &rel);
-        if is_renaming {
-            if let Some((_, buf)) = rename_buf.as_mut() {
-                let edit_rect = Rect::from_min_size(
-                    egui::pos2(text_x, rect.top()),
-                    egui::vec2(
-                        (rect.right() - text_x - 2.0).max(40.0),
-                        crate::tokens::ROW_H,
+                let header_hovered = ui.rect_contains_pointer(header_rect);
+                let btn = crate::tokens::HIT_MIN;
+                let chev_rect = Rect::from_min_size(
+                    egui::pos2(header_rect.right() - btn, header_rect.top() + 2.0),
+                    egui::vec2(btn, btn),
+                );
+                let more_rect = Rect::from_min_size(
+                    egui::pos2(chev_rect.left() - btn, header_rect.top() + 2.0),
+                    egui::vec2(btn, btn),
+                );
+                let plus_rect = Rect::from_min_size(
+                    egui::pos2(more_rect.left() - btn, header_rect.top() + 2.0),
+                    egui::vec2(btn, btn),
+                );
+                let name_rect = Rect::from_min_max(
+                    header_rect.min,
+                    egui::pos2(plus_rect.left(), header_rect.bottom()),
+                );
+                let name_resp = ui.interact(
+                    name_rect,
+                    ui.id().with(("widget_header", &spec.id)),
+                    egui::Sense::click(),
+                );
+                icons::paint(
+                    ui.painter(),
+                    spec.icon,
+                    Rect::from_min_size(
+                        egui::pos2(header_rect.left(), header_rect.center().y - icons::ICON_MD / 2.0),
+                        egui::vec2(icons::ICON_MD, icons::ICON_MD),
                     ),
+                    pal.secondary,
                 );
-                let resp2 = ui.put(
-                    edit_rect,
-                    egui::TextEdit::singleline(buf).desired_width(edit_rect.width()),
+                let title_x = header_rect.left() + icons::ICON_MD + crate::tokens::S2;
+                ui.painter().text(
+                    egui::pos2(title_x, header_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &spec.title,
+                    FontId::proportional(crate::tokens::TYPE_UI.size),
+                    pal.text,
                 );
-                if resp2.lost_focus() {
-                    it.vault_commit_rename = true;
+                // Clay dot: folded block holding the active note.
+                if folded && spec.contains_active {
+                    let title_w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            spec.title.clone(),
+                            FontId::proportional(crate::tokens::TYPE_UI.size),
+                            pal.text,
+                        )
+                        .size()
+                        .x
+                    });
+                    ui.painter().circle_filled(
+                        egui::pos2(title_x + title_w + crate::tokens::S2, header_rect.center().y),
+                        3.5,
+                        pal.accent,
+                    );
                 }
-            }
-        } else {
-            ui.painter().text(
-                egui::pos2(text_x, rect.center().y),
-                Align2::LEFT_CENTER,
-                &name,
-                FontId::proportional(13.0),
-                if is_open || resp.hovered() {
-                    pal.text
-                } else {
-                    pal.secondary
-                },
-            );
-            if resp.clicked() {
-                if is_folder {
-                    let on_dead_chevron = folder_empty
-                        && resp
-                            .interact_pointer_pos()
-                            .is_some_and(|pos| chev_hit.contains(pos));
-                    if !on_dead_chevron {
-                        it.vault_toggle = Some(rel.clone());
+                let mut header_action = false;
+                if spec.new_note_folder.is_some() {
+                    let plus = header_icon_button(ui, pal, plus_rect, Icon::Plus, header_hovered, "New note");
+                    if plus.clicked() {
+                        it.vault_new_note = spec.new_note_folder.clone();
+                        header_action = true;
                     }
-                } else {
-                    it.go = Some(TabView::Note(rel.clone()));
                 }
-            }
-            let relc = rel.clone();
-            resp.context_menu(|ui| {
-                if is_folder {
-                    if ui.button("New note inside").clicked() {
-                        it.vault_new_note = Some(relc.clone());
-                        ui.close_menu();
+                // "..." menu (also the header right-click menu).
+                let menu = |ui: &mut egui::Ui, it: &mut Intents| {
+                    if let Some(folder) = &spec.new_note_folder {
+                        if ui.button("New note").clicked() {
+                            it.vault_new_note = Some(folder.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("New folder").clicked() {
+                            it.vault_new_folder = Some(folder.clone());
+                            ui.close_menu();
+                        }
                     }
-                    if ui.button("New folder inside").clicked() {
-                        it.vault_new_folder = Some(relc.clone());
-                        ui.close_menu();
+                    if let Some(rel) = &spec.folder_rel {
+                        if ui.button("Rename folder").clicked() {
+                            it.vault_start_rename = Some(rel.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete folder (move to Trash)").clicked() {
+                            it.vault_delete = Some(rel.clone());
+                            ui.close_menu();
+                        }
                     }
-                } else if ui.button("Open").clicked() {
-                    it.go = Some(TabView::Note(relc.clone()));
-                    ui.close_menu();
-                }
-                if ui.button("Rename").clicked() {
-                    it.vault_start_rename = Some(relc.clone());
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("Delete (move to .trash)").clicked() {
-                    it.vault_delete = Some(relc.clone());
-                    ui.close_menu();
-                }
-            });
-        }
-        if is_folder {
-            if let Some(children) = children {
-                // Folders glide open/closed (200ms); the body
-                // keeps rendering, clipped, until fully shut.
-                crate::motion::collapsible(
+                    // Layout + item limit arrive in Step 2.
+                    ui.add_enabled(false, egui::Button::new("Layout (next step)"));
+                    ui.add_enabled(false, egui::Button::new("Item limit (next step)"));
+                };
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(more_rect), |ui| {
+                    if !header_hovered {
+                        ui.set_opacity(0.0);
+                    }
+                    let inner = egui::menu::menu_custom_button(
+                        ui,
+                        egui::Button::new(
+                            RichText::new("…")
+                                .size(crate::tokens::TYPE_H3.size)
+                                .color(pal.secondary),
+                        )
+                        .min_size(egui::vec2(btn, btn))
+                        .frame(false),
+                        |ui| menu(ui, it),
+                    );
+                    if inner.response.clicked() {
+                        header_action = true;
+                    }
+                    inner.response.on_hover_text("Widget options");
+                });
+                let chev = header_icon_button(
                     ui,
-                    egui::Id::new(("vault_folder", &rel)),
-                    !is_collapsed,
-                    |ui| {
-                        render_vault_entries(
-                            ui,
-                            pal,
-                            children,
-                            depth + 1,
-                            active_rel,
-                            collapsed,
-                            rename_buf,
-                            it,
-                        );
+                    pal,
+                    chev_rect,
+                    if folded { Icon::ChevronRight } else { Icon::ChevronDown },
+                    true,
+                    if folded { "Expand" } else { "Fold" },
+                );
+                if chev.clicked() || (name_resp.clicked() && !header_action) {
+                    widgets.folded.insert(spec.id.clone(), !folded);
+                    *widgets_changed = true;
+                }
+                name_resp.context_menu(|ui| menu(ui, it));
+                // The "..." allocate_new_ui already advanced
+                // the cursor by its 28px; top up to ROW_H.
+                ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), crate::tokens::S1),
+                    egui::Sense::hover(),
+                );
+                if folded {
+                    return;
+                }
+                ui.add_space(crate::tokens::S1);
+                // ---- body: rows, capped height, inner scroll ----
+                if spec.rows.is_empty() {
+                    ui.label(
+                        RichText::new(spec.empty_text)
+                            .size(crate::tokens::TYPE_CAPTION.size)
+                            .color(pal.muted),
+                    );
+                    if let Some(folder) = &spec.new_note_folder {
+                        if components::ghost_button(ui, pal, "+ New note").clicked() {
+                            it.vault_new_note = Some(folder.clone());
+                        }
+                    }
+                    return;
+                }
+                let show_all = widgets.show_all.contains(&spec.id);
+                let capped = spec.total > spec.rows.len();
+                let extra = if capped || show_all && spec.total > widgets.limit(&spec.id) {
+                    1
+                } else {
+                    0
+                };
+                let body_h = ((spec.rows.len() + extra) as f32 * crate::tokens::ROW_H)
+                    .min(crate::tokens::WIDGET_MAX_BODY_H);
+                // min_scrolled_height pins the viewport to
+                // body_h: inside the outer stack ScrollArea,
+                // available_height is only the rest of the
+                // stack viewport, which would shrink a block
+                // near the bottom instead of scrolling it.
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt(("widget_body", &spec.id))
+                    .max_height(body_h)
+                    .min_scrolled_height(body_h)
+                    .auto_shrink([false, true]);
+                if !scroll_applied.contains(&spec.id) {
+                    if let Some(off) = widgets.inner_scroll.get(&spec.id) {
+                        area = area.vertical_scroll_offset(*off);
+                    }
+                    scroll_applied.insert(spec.id.clone());
+                }
+                let pinned = widgets.pinned.clone();
+                let out = area.show_rows(
+                    ui,
+                    crate::tokens::ROW_H,
+                    spec.rows.len() + extra,
+                    |ui, range| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for i in range {
+                            if i < spec.rows.len() {
+                                render_row(
+                                    ui,
+                                    pal,
+                                    &spec.rows[i],
+                                    active_rel,
+                                    active_page,
+                                    collapsed,
+                                    &pinned,
+                                    rename_buf,
+                                    spec.id == crate::widgets::PINNED_ID,
+                                    it,
+                                );
+                            } else {
+                                // Show all / Show fewer row.
+                                let label = if capped {
+                                    format!("Show all ({})", spec.total)
+                                } else {
+                                    "Show fewer".to_string()
+                                };
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+                                    egui::Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        crate::tokens::RADIUS_CONTROL,
+                                        pal.hover,
+                                    );
+                                }
+                                ui.painter().text(
+                                    egui::pos2(
+                                        rect.left() + crate::tokens::S1 + icons::ICON_MD
+                                            + crate::tokens::S1 + icons::ICON_MD
+                                            + crate::tokens::S2,
+                                        rect.center().y,
+                                    ),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    crate::tokens::TYPE_UI.font_id(),
+                                    pal.secondary,
+                                );
+                                if resp.clicked() {
+                                    if capped {
+                                        widgets.show_all.insert(spec.id.clone());
+                                    } else {
+                                        widgets.show_all.remove(&spec.id);
+                                    }
+                                    *widgets_changed = true;
+                                }
+                            }
+                        }
                     },
                 );
+                let off = out.state.offset.y;
+                let prev = widgets.inner_scroll.get(&spec.id).copied().unwrap_or(0.0);
+                if (off - prev).abs() > 0.5 {
+                    widgets.inner_scroll.insert(spec.id.clone(), off);
+                    *widgets_changed = true;
+                }
+                if out.content_size.y > out.inner_rect.height() + 1.0
+                    && off + out.inner_rect.height() < out.content_size.y - 1.0
+                {
+                    paint_bottom_fade(ui, out.inner_rect, pal.surface);
+                }
+            });
+    });
+    // Drop highlight + commit for the whole block.
+    if spec.drop != DropKind::None {
+        if let Some(payload) = &hover {
+            let valid = match &spec.drop {
+                DropKind::Folder(dest) => payload
+                    .strip_prefix("entry:")
+                    .is_some_and(|src| src != dest && !dest.starts_with(&format!("{src}/")))
+                    || payload.starts_with("trash:"),
+                DropKind::Pin => payload.starts_with("entry:"),
+                DropKind::Trash => payload.starts_with("entry:"),
+                DropKind::None => false,
+            };
+            if valid {
+                ui.painter().rect_stroke(
+                    zone.response.rect.shrink(1.0),
+                    crate::tokens::RADIUS_CARD,
+                    egui::Stroke::new(1.5_f32, pal.accent),
+                );
+            }
+        }
+        if let Some(payload) = released {
+            match (&spec.drop, payload.strip_prefix("entry:"), payload.strip_prefix("trash:")) {
+                (DropKind::Folder(dest), Some(src), _) => {
+                    it.move_entry = Some((src.to_string(), dest.clone()));
+                }
+                (DropKind::Folder(dest), None, Some(name)) => {
+                    it.restore_trash = Some((name.to_string(), dest.clone()));
+                }
+                (DropKind::Pin, Some(src), _) => {
+                    if !widgets.is_pinned(src) {
+                        it.pin_toggle = Some(src.to_string());
+                    }
+                }
+                (DropKind::Trash, Some(src), _) => {
+                    it.vault_delete = Some(src.to_string());
+                }
+                _ => {}
             }
         }
     }
@@ -288,13 +792,18 @@ impl SutraApp {
         let vault_collapsed = self.vault_collapsed.clone();
         let vault_name = self.vault.as_ref().map(|v| v.display_name());
         let vault_missing = self.vault_missing.clone();
+        let mut widgets = self.widgets.clone();
+        let mut widgets_changed = false;
+        let mut scroll_applied = self.widgets_scroll_applied.clone();
+        let trash_entries = self.trash_entries.clone();
+        let recents = self.recents.clone();
 
         let mut it = Intents::default();
         let mut toggle_left = false;
         let mut cycle_theme = false;
         let mut open_settings = false;
         let mut pick_appearance: Option<Appearance> = None;
-        // Vault switcher popup anchor (bottom row, painted after panel).
+        // Vault switcher popup anchor (vault card, painted after panel).
         let mut switcher_rect: Option<Rect> = None;
         let mut switcher_clicked = false;
         let recent_vaults = self.recent_vaults.clone();
@@ -386,228 +895,381 @@ impl SutraApp {
                         }
                     });
                 });
-                ui.add_space(16.0);
+                ui.add_space(crate::tokens::S3);
 
-                // Reserve room for the bottom vault switcher row
-                // (sync/help/status text live in Settings now).
-                let list_height = if archived_pages.is_empty() {
-                    (ui.available_height() - 52.0).max(80.0)
-                } else {
-                    (ui.available_height() - 86.0).max(80.0)
-                };
-                egui::ScrollArea::vertical()
-                    .max_height(list_height)
-                    .auto_shrink([false, true])
+                // ---- Vault card (fixed): icon, name, status
+                // dot, gear. Click/hover opens the switcher
+                // directly below it (Part C Step 1; replaces the
+                // old bottom switcher row).
+                let card_frame = egui::Frame::none()
+                    .fill(pal.surface)
+                    .rounding(crate::tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
                     .show(ui, |ui| {
-                        // Tree rhythm is exact: 32 px rows with NO
-                        // item_spacing gap between folder/file rows.
-                        // Section gaps below are explicit add_space.
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        // ---- Vault: plain .md files, the record for notes ----
                         ui.horizontal(|ui| {
-                            components::section_label(ui, &pal, "Vault");
-                            if vault_name.is_some() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if components::icon_button(
-                                            ui,
-                                            &pal,
-                                            Icon::Sync,
-                                            "Refresh vault tree",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.vault_refresh = true;
-                                        }
-                                        if components::icon_button(
-                                            ui,
-                                            &pal,
-                                            Icon::Import,
-                                            "Import pages into vault",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.vault_import = true;
-                                        }
-                                        if components::icon_button(
-                                            ui,
-                                            &pal,
-                                            Icon::FolderPlus,
-                                            "New folder",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.vault_new_folder = Some(String::new());
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                        ui.add_space(8.0);
-                        match &vault_name {
-                            None => {
-                                if let Some(path) = &vault_missing {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Vault folder missing:\n{path}\nUse the vault switcher below to open or create a vault."
-                                        ))
-                                        .size(12.0)
-                                        .color(pal.error),
-                                    );
-                                } else {
-                                    ui.label(
-                                        RichText::new(
-                                            "Notes as plain .md files you own. Use the vault switcher below to open or create a vault.",
-                                        )
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                    );
-                                }
-                            }
-                            Some(_name) => {
-                                let active_rel = match &active {
-                                    TabView::Note(rel) => Some(rel.as_str()),
-                                    _ => None,
-                                };
-                                if vault_tree.is_empty() {
-                                    ui.label(
-                                        RichText::new("No notes in this vault yet.")
-                                            .size(12.5)
-                                            .color(pal.muted),
-                                    );
-                                }
-                                render_vault_entries(
-                                    ui,
-                                    &pal,
-                                    &vault_tree,
-                                    0,
-                                    active_rel,
-                                    &vault_collapsed,
-                                    &mut vault_rename_buf,
-                                    &mut it,
-                                );
-                            }
-                        }
-                        ui.add_space(20.0);
-
-                        if !favorites.is_empty() {
-                            components::section_label(ui, &pal, "Pinned");
-                            for fid in &favorites {
-                                let is_active =
-                                    matches!(&active, TabView::Page(p) if p == fid);
-                                if plain_text_row(
-                                    ui,
-                                    &pal,
-                                    &self.page_title(fid),
-                                    is_active,
+                            ui.spacing_mut().item_spacing.x = crate::tokens::S2;
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
+                                egui::Sense::hover(),
+                            );
+                            icons::paint(
+                                ui.painter(),
+                                Icon::Folder,
+                                Rect::from_center_size(
+                                    icon_rect.center(),
+                                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                                ),
+                                pal.secondary,
+                            );
+                            let name = vault_name.as_deref().unwrap_or("No vault");
+                            let name_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .size(crate::tokens::TYPE_UI.size)
+                                        .strong()
+                                        .color(pal.text),
                                 )
-                                .clicked()
-                                {
-                                    it.go = Some(TabView::Page(fid.clone()));
-                                }
+                                .sense(egui::Sense::click()),
+                            );
+                            if name_resp.clicked() {
+                                switcher_clicked = true;
                             }
-                            ui.add_space(20.0);
-                        }
-
+                            let (shape, dot_color, dot_tip) = self.status_dot();
+                            let (dot_rect, dot_resp) = ui.allocate_exact_size(
+                                egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
+                                egui::Sense::hover(),
+                            );
+                            paint_status_mark(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    dot_rect.center(),
+                                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                                ),
+                                shape,
+                                dot_color,
+                            );
+                            dot_resp.on_hover_text(dot_tip);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let gear = components::icon_button(
+                                        ui,
+                                        &pal,
+                                        Icon::Gear,
+                                        if self.update.dot() {
+                                            "Settings — update available"
+                                        } else {
+                                            "Settings"
+                                        },
+                                    );
+                                    if self.update.dot() {
+                                        paint_update_dot(ui, &pal, gear.rect);
+                                    }
+                                    if gear.clicked() {
+                                        open_settings = true;
+                                    }
+                                },
+                            );
+                        });
                     });
+                switcher_rect = Some(card_frame.response.rect);
+                if card_frame.response.hovered() && ctx.input(|i| i.pointer.primary_clicked()) {
+                    // Click anywhere on the card (gear handles
+                    // itself above) pins the switcher open.
+                    let pos = ctx.pointer_latest_pos();
+                    if pos.is_some_and(|p| {
+                        card_frame.response.rect.contains(p)
+                            && p.x < card_frame.response.rect.right() - 44.0
+                    }) {
+                        switcher_clicked = true;
+                    }
+                }
+                ui.add_space(crate::tokens::WIDGET_GAP);
 
-                if !archived_pages.is_empty() {
-                    ui.add_space(4.0);
-                    egui::CollapsingHeader::new(
-                        RichText::new("Archived").size(12.5).color(pal.muted),
-                    )
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for (id, title) in &archived_pages {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(title).size(13.0).color(pal.secondary));
-                                if components::ghost_button(ui, &pal, "Restore").clicked() {
-                                    it.restore = Some(id.clone());
-                                }
+                // ---- Widget stack (scrolls) ----
+                // Reserve the Edit widgets button at the bottom.
+                let stack_height = (ui.available_height() - 44.0).max(80.0);
+                let active_rel = match &active {
+                    TabView::Note(rel) => Some(rel.clone()),
+                    _ => None,
+                };
+                let active_page = match &active {
+                    TabView::Page(id) => Some(id.clone()),
+                    _ => None,
+                };
+                // Build widget specs from the cloned tree.
+                let mut index = std::collections::HashMap::new();
+                tree_index(&vault_tree, &mut index);
+                let mut specs: Vec<WidgetSpec> = Vec::new();
+                if vault_name.is_some() {
+                    // Pinned: pinned vault entries + legacy
+                    // favourite pages.
+                    let mut rows: Vec<RowKind> = Vec::new();
+                    for rel in &widgets.pinned {
+                        match index.get(rel) {
+                            Some(true) => rows.push(RowKind::Folder {
+                                rel: rel.clone(),
+                                name: stem_of(rel),
+                                depth: 0,
+                                empty: false,
+                            }),
+                            Some(false) => rows.push(RowKind::Note {
+                                rel: rel.clone(),
+                                name: stem_of(rel),
+                                depth: 0,
+                            }),
+                            None => {} // stale pin hides
+                        }
+                    }
+                    for fid in &favorites {
+                        rows.push(RowKind::Page {
+                            id: fid.clone(),
+                            title: self.page_title(fid),
+                        });
+                    }
+                    let total = rows.len();
+                    rows.truncate(widgets.visible_cap(crate::widgets::PINNED_ID));
+                    specs.push(WidgetSpec {
+                        id: crate::widgets::PINNED_ID.to_string(),
+                        title: "Pinned".to_string(),
+                        icon: Icon::Pin,
+                        drop: DropKind::Pin,
+                        new_note_folder: Some(String::new()),
+                        folder_rel: None,
+                        contains_active: active_rel
+                            .as_ref()
+                            .is_some_and(|r| widgets.pinned.iter().any(|p| p == r)),
+                        rows,
+                        total,
+                        empty_text: "No pinned notes yet. Right-click a note and choose Pin.",
+                    });
+                    // Recent: last 8 opened vault notes.
+                    let mut rows: Vec<RowKind> = Vec::new();
+                    for entry in &recents {
+                        if rows.len() >= 8 {
+                            break;
+                        }
+                        if let Some(rel) = entry.strip_prefix("note:") {
+                            if index.get(rel) == Some(&false) {
+                                rows.push(RowKind::Note {
+                                    rel: rel.to_string(),
+                                    name: stem_of(rel),
+                                    depth: 0,
+                                });
+                            }
+                        }
+                    }
+                    let total = rows.len();
+                    specs.push(WidgetSpec {
+                        id: crate::widgets::RECENT_ID.to_string(),
+                        title: "Recent".to_string(),
+                        icon: Icon::Clock,
+                        drop: DropKind::None,
+                        new_note_folder: Some(String::new()),
+                        folder_rel: None,
+                        contains_active: active_rel.as_ref().is_some_and(|r| {
+                            rows.iter().any(|row| matches!(row, RowKind::Note { rel, .. } if rel == r))
+                        }),
+                        rows,
+                        total,
+                        empty_text: "Notes you open will show here.",
+                    });
+                    // One widget per top-level folder.
+                    for entry in &vault_tree {
+                        if let crate::vault::VaultEntry::Folder { name, rel_path, children } = entry {
+                            let id = crate::widgets::folder_widget_id(rel_path);
+                            let cap = widgets.visible_cap(&id);
+                            let rows: Vec<RowKind> =
+                                crate::widgets::flatten_rows(children, &vault_collapsed, cap)
+                                    .into_iter()
+                                    .map(|(e, depth)| entry_row(e, depth))
+                                    .collect();
+                            specs.push(WidgetSpec {
+                                total: crate::widgets::count_visible_rows(
+                                    children,
+                                    &vault_collapsed,
+                                ),
+                                contains_active: active_rel
+                                    .as_ref()
+                                    .is_some_and(|r| crate::widgets::tree_contains(children, r)),
+                                id,
+                                title: name.clone(),
+                                icon: Icon::Folder,
+                                drop: DropKind::Folder(rel_path.clone()),
+                                new_note_folder: Some(rel_path.clone()),
+                                folder_rel: Some(rel_path.clone()),
+                                rows,
+                                empty_text: "No notes yet",
                             });
                         }
+                    }
+                    // Notes: files in the vault root.
+                    let mut rows: Vec<RowKind> = Vec::new();
+                    for entry in &vault_tree {
+                        if let crate::vault::VaultEntry::Note { .. } = entry {
+                            rows.push(entry_row(entry, 0));
+                        }
+                    }
+                    let total = rows.len();
+                    rows.truncate(widgets.visible_cap(crate::widgets::NOTES_ID));
+                    specs.push(WidgetSpec {
+                        id: crate::widgets::NOTES_ID.to_string(),
+                        title: "Notes".to_string(),
+                        icon: Icon::Page,
+                        drop: DropKind::Folder(String::new()),
+                        new_note_folder: Some(String::new()),
+                        folder_rel: None,
+                        contains_active: active_rel
+                            .as_ref()
+                            .is_some_and(|r| !r.contains('/')),
+                        rows,
+                        total,
+                        empty_text: "No notes yet",
+                    });
+                    // Trash: .trash top level; drop = delete,
+                    // drag out / right-click = restore.
+                    let mut rows: Vec<RowKind> = trash_entries
+                        .iter()
+                        .map(|(name, is_folder)| RowKind::Trash {
+                            name: name.clone(),
+                            is_folder: *is_folder,
+                        })
+                        .collect();
+                    let total = rows.len();
+                    rows.truncate(widgets.visible_cap(crate::widgets::TRASH_ID));
+                    specs.push(WidgetSpec {
+                        id: crate::widgets::TRASH_ID.to_string(),
+                        title: "Trash".to_string(),
+                        icon: Icon::Trash,
+                        drop: DropKind::Trash,
+                        new_note_folder: None,
+                        folder_rel: None,
+                        contains_active: false,
+                        rows,
+                        total,
+                        empty_text: "Trash is empty.",
                     });
                 }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    // Vault switcher row (Obsidian bottom-left):
-                    // [<>] Vault name [status dot] ........ [gear]
-                    // Sync + help live in Settings; status is the dot.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let switch_resp = components::icon_button(
+                let mut stack_area = egui::ScrollArea::vertical()
+                    .id_salt("widget_stack")
+                    .max_height(stack_height)
+                    .auto_shrink([false, false]);
+                if !scroll_applied.contains("stack") {
+                    stack_area = stack_area.vertical_scroll_offset(widgets.stack_scroll);
+                    scroll_applied.insert("stack".to_string());
+                }
+                let stack_out = stack_area.show_viewport(ui, |ui, viewport| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if vault_name.is_none() {
+                        if let Some(path) = &vault_missing {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Vault folder missing:\n{path}\nUse the vault card above to open or create a vault."
+                                ))
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.error),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "Notes as plain .md files you own. Use the vault card above to open or create a vault.",
+                                )
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.muted),
+                            );
+                        }
+                    }
+                    // C8: only blocks near the stack viewport
+                    // are drawn; the rest reserve their height.
+                    let mut block_y = ui.cursor().min.y - ui.max_rect().min.y;
+                    for (i, spec) in specs.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(crate::tokens::WIDGET_GAP);
+                            block_y += crate::tokens::WIDGET_GAP;
+                        }
+                        let h = widget_height(spec, &widgets);
+                        let visible = block_y + h >= viewport.top() - 200.0
+                            && block_y <= viewport.bottom() + 200.0;
+                        block_y += h;
+                        if !visible {
+                            ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), h),
+                                egui::Sense::hover(),
+                            );
+                            continue;
+                        }
+                        render_widget(
                             ui,
                             &pal,
-                            Icon::Switch,
-                            "Switch vault",
+                            spec,
+                            &mut widgets,
+                            &mut widgets_changed,
+                            &mut scroll_applied,
+                            active_rel.as_deref(),
+                            active_page.as_deref(),
+                            &vault_collapsed,
+                            &mut vault_rename_buf,
+                            &mut it,
                         );
-                        if switch_resp.clicked() {
-                            switcher_clicked = true;
-                        }
-                        let name = vault_name.as_deref().unwrap_or("No vault");
-                        let name_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(name).size(13.0).color(pal.text),
-                            )
-                            .sense(egui::Sense::click()),
-                        );
-                        if name_resp.clicked() {
-                            switcher_clicked = true;
-                        }
-                        // The trigger is icon + name as one rect,
-                        // full row height: hover opens the popup,
-                        // click pins it (Final Phase 2).
-                        switcher_rect = Some(
-                            switch_resp
-                                .rect
-                                .union(name_resp.rect)
-                                .expand2(egui::vec2(0.0, 2.0)),
-                        );
-                        // Status dot: green saved/synced, orange
-                        // unsynced/pending, red not connected/error.
-                        let (shape, dot_color, dot_tip) = self.status_dot();
-                        let (dot_rect, dot_resp) = ui.allocate_exact_size(
-                            egui::vec2(16.0, 16.0),
-                            egui::Sense::hover(),
-                        );
-                        // Shape as well as colour (skill §6):
-                        // circle ok, ring pending, triangle error.
-                        paint_status_mark(ui.painter(), dot_rect, shape, dot_color);
-                        dot_resp.on_hover_text(dot_tip);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                let gear = components::icon_button(
-                                    ui,
-                                    &pal,
-                                    Icon::Gear,
-                                    if self.update.dot() {
-                                        "Settings — update available"
-                                    } else {
-                                        "Settings"
-                                    },
-                                );
-                                if self.update.dot() {
-                                    paint_update_dot(ui, &pal, gear.rect);
-                                }
-                                if gear.clicked() {
-                                    open_settings = true;
-                                }
-                            },
-                        );
-                    });
+                    }
+                    if !archived_pages.is_empty() {
+                        ui.add_space(crate::tokens::S3);
+                        egui::CollapsingHeader::new(
+                            RichText::new("Archived")
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.muted),
+                        )
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for (id, title) in &archived_pages {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(title)
+                                            .size(crate::tokens::TYPE_UI.size)
+                                            .color(pal.secondary),
+                                    );
+                                    if components::ghost_button(ui, &pal, "Restore").clicked() {
+                                        it.restore = Some(id.clone());
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    ui.add_space(crate::tokens::S3);
                 });
+                let stack_off = stack_out.state.offset.y;
+                if (stack_off - widgets.stack_scroll).abs() > 0.5 {
+                    widgets.stack_scroll = stack_off;
+                    widgets_changed = true;
+                }
+                if stack_out.content_size.y > stack_out.inner_rect.height() + 1.0
+                    && stack_off + stack_out.inner_rect.height()
+                        < stack_out.content_size.y - 1.0
+                {
+                    paint_bottom_fade(ui, stack_out.inner_rect, pal.sidebar);
+                }
+                ui.add_space(crate::tokens::WIDGET_GAP);
+                // Edit widgets: Step 2 wires this up. Honestly
+                // disabled until then (skill §8: tooltip says why).
+                let edit_btn = ui.add_enabled(
+                    false,
+                    egui::Button::new(
+                        RichText::new("Edit widgets")
+                            .size(crate::tokens::TYPE_UI.size)
+                            .color(pal.secondary),
+                    )
+                    .min_size(egui::vec2(ui.available_width(), crate::tokens::CONTROL_H)),
+                );
+                edit_btn.on_disabled_hover_text(
+                    "Reorder, hide and layouts arrive in the next step",
+                );
             });
 
-        // Vault switcher popup (Final Phase 2): directly above
-        // the trigger, 4px gap, left edges aligned — anchored
-        // by its bottom-left pivot, so its real height decides
-        // where the top lands (the old height estimate floated
-        // it far above the button). Trigger + gap + popover are
-        // one hover area with a ~300ms close delay; clicking
-        // the trigger pins it; Esc/outside click closes it.
+        // Vault switcher popup: directly BELOW the vault card
+        // (Part C Step 1), 4px gap, left edges aligned.
+        // Trigger + gap + popover are one hover area with a
+        // ~300ms close delay; clicking the card pins it;
+        // Esc/outside click closes it.
         let now = ctx.input(|i| i.time);
         self.vault_popup.tick(now);
         if let Some(trigger) = switcher_rect {
@@ -627,10 +1289,10 @@ impl SutraApp {
                     crate::motion::popup_t(ctx, egui::Id::new("vault_switcher_menu"));
                 let area = egui::Area::new(egui::Id::new("vault_switcher_menu"))
                     .order(egui::Order::Foreground)
-                    .pivot(Align2::LEFT_BOTTOM)
+                    .pivot(Align2::LEFT_TOP)
                     .fixed_pos(egui::pos2(
                         trigger.left(),
-                        trigger.top() - crate::tokens::POPUP_GAP + rise,
+                        trigger.bottom() + crate::tokens::POPUP_GAP - rise,
                     ))
                     .show(ctx, |ui| {
                         ui.set_opacity(fade);
@@ -734,6 +1396,20 @@ impl SutraApp {
                                     it.vault_create_career = true;
                                     close_menu = true;
                                 }
+                                if vault_name.is_some() {
+                                    if item(ui, Icon::FolderPlus, "New folder") {
+                                        it.vault_new_folder = Some(String::new());
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Import, "Import pages into vault") {
+                                        it.vault_import = true;
+                                        close_menu = true;
+                                    }
+                                    if item(ui, Icon::Sync, "Refresh vault tree") {
+                                        it.vault_refresh = true;
+                                        close_menu = true;
+                                    }
+                                }
                             });
                     });
                 // One hover area: trigger, the gap between, and
@@ -764,6 +1440,12 @@ impl SutraApp {
         }
 
         // ---- apply intents ----
+        self.widgets_scroll_applied = scroll_applied;
+        if widgets_changed {
+            self.widgets = widgets;
+            self.widgets_dirty = true;
+        }
+        self.save_widgets(false);
         if open_settings {
             self.settings_open = true;
         }
@@ -817,6 +1499,7 @@ impl SutraApp {
             if !self.vault_collapsed.remove(&rel) {
                 self.vault_collapsed.insert(rel);
             }
+            self.widgets_dirty = true;
         }
         if let Some(rel) = it.vault_start_rename {
             let stem = rel
@@ -834,6 +1517,20 @@ impl SutraApp {
         }
         if let Some(rel) = it.vault_delete {
             self.vault_delete(&rel);
+        }
+        if let Some((rel, dest)) = it.move_entry {
+            self.vault_move(&rel, &dest);
+        }
+        if let Some(rel) = it.pin_toggle {
+            self.toggle_pin_note(&rel);
+        }
+        if let Some((name, dest)) = it.restore_trash {
+            self.vault_restore_trash(&name, &dest);
+        }
+        if let Some(rel) = it.reveal_folder {
+            let id = crate::widgets::folder_widget_id(&rel);
+            self.widgets.folded.insert(id, false);
+            self.widgets_dirty = true;
         }
         if let Some(view) = it.go {
             self.open_view(view);

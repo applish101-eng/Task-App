@@ -52,6 +52,9 @@ pub enum Icon {
     Dock,
     ListChecks,
     Grip,
+    Folder,
+    Pin,
+    Trash,
 }
 
 /// Original Lucide SVG inner markup per icon (24×24 viewBox,
@@ -93,6 +96,9 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::Dock, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" /> <path d="m8 9 3 3-3 3" />"#), // panel-right-close
     (Icon::ListChecks, r#"<path d="M3 17l2 2 4-4" /> <path d="M3 7l2 2 4-4" /> <path d="M13 6h8" /> <path d="M13 12h8" /> <path d="M13 18h8" />"#), // list-checks
     (Icon::Grip, r#"<circle cx="9" cy="5" r="1" /> <circle cx="9" cy="12" r="1" /> <circle cx="9" cy="19" r="1" /> <circle cx="15" cy="5" r="1" /> <circle cx="15" cy="12" r="1" /> <circle cx="15" cy="19" r="1" />"#), // grip-vertical
+    (Icon::Folder, r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />"#), // folder
+    (Icon::Pin, r#"<path d="M12 17v5" /> <path d="M9 3h6l1 7 3 3H5l3-3z" />"#), // pin (simplified Lucide)
+    (Icon::Trash, r#"<path d="M3 6h18" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /> <line x1="10" x2="10" y1="11" y2="17" /> <line x1="14" x2="14" y1="11" y2="17" />"#), // trash-2
 ];
 
 type Polyline = Vec<(f32, f32)>;

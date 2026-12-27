@@ -112,6 +112,14 @@ pub const MOTION_STAGGER_SECS: f32 = 0.150;
 pub const LEFT_PANEL_MIN: f32 = 180.0;
 pub const LEFT_PANEL_MAX: f32 = 340.0;
 pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
+/// Sidebar widgets (Part C Step 1): raised block, 12 radius /
+/// padding, 8 between blocks; a block grows to 280px of rows
+/// then scrolls inside; tree indent 16px per level.
+pub const WIDGET_PAD: f32 = S3;
+pub const WIDGET_GAP: f32 = S2;
+pub const WIDGET_MAX_BODY_H: f32 = 280.0;
+pub const WIDGET_INDENT: f32 = S4;
+pub const WIDGET_FADE_H: f32 = S5;
 pub const RIGHT_PANEL_MIN: f32 = 220.0;
 pub const RIGHT_PANEL_MAX: f32 = 420.0;
 pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;

@@ -465,6 +465,16 @@ pub struct SutraApp {
     pub vault_missing: Option<String>,
     pub vault_tree: Vec<crate::vault::VaultEntry>,
     pub vault_collapsed: std::collections::HashSet<String>,
+    /// Sidebar widgets (Part C Step 1): fold/limit/pin/scroll
+    /// state from `vault/.lifeos/widgets.json`.
+    pub widgets: crate::widgets::WidgetState,
+    pub widgets_dirty: bool,
+    pub widgets_last_save: Option<Instant>,
+    /// Widgets whose saved inner scroll was already applied
+    /// this session (applying every frame would fight the wheel).
+    pub widgets_scroll_applied: std::collections::HashSet<String>,
+    /// Cached `.trash/` top level for the Trash widget.
+    pub trash_entries: Vec<(String, bool)>,
     pub vault_renaming: Option<(String, String)>, // (rel_path, edit buffer)
     pub open_note: Option<String>,                // vault-relative path
     pub note_mtime: Option<std::time::SystemTime>,
@@ -784,6 +794,11 @@ impl SutraApp {
             vault_missing: None,
             vault_tree: Vec::new(),
             vault_collapsed: std::collections::HashSet::new(),
+            widgets: crate::widgets::WidgetState::default(),
+            widgets_dirty: false,
+            widgets_last_save: None,
+            widgets_scroll_applied: std::collections::HashSet::new(),
+            trash_entries: Vec::new(),
             vault_renaming: None,
             open_note: None,
             note_mtime: None,
@@ -1833,6 +1848,9 @@ impl SutraApp {
                 let vault = crate::vault::Vault::new(PathBuf::from(&path));
                 if vault.exists() {
                     self.vault_tree = vault.scan();
+                    self.widgets = crate::widgets::WidgetState::load(&vault.root);
+                    self.vault_collapsed = self.widgets.collapsed_folders.clone();
+                    self.trash_entries = vault.trash_entries();
                     self.vault = Some(vault);
                     if !self.recent_vaults.contains(&path) {
                         self.recent_vaults.insert(0, path);
@@ -2687,8 +2705,126 @@ impl SutraApp {
     pub fn rescan_vault(&mut self) {
         if let Some(vault) = &self.vault {
             self.vault_tree = vault.scan();
+            self.trash_entries = vault.trash_entries();
         } else {
             self.vault_tree = Vec::new();
+            self.trash_entries = Vec::new();
+        }
+    }
+
+    /// Persist widget state into `.lifeos/widgets.json`.
+    /// Throttled: scroll changes mark dirty every frame, the
+    /// file write happens at most once a second (forced on
+    /// vault switch / exit). Losing it only resets the look.
+    pub fn save_widgets(&mut self, force: bool) {
+        if !self.widgets_dirty && !force {
+            return;
+        }
+        let due = force
+            || self
+                .widgets_last_save
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+        if !due {
+            return;
+        }
+        self.widgets.collapsed_folders = self.vault_collapsed.clone();
+        if let Some(vault) = &self.vault {
+            let _ = self.widgets.save(&vault.root);
+        }
+        self.widgets_dirty = false;
+        self.widgets_last_save = Some(Instant::now());
+    }
+
+    fn load_widgets_for(&mut self, root: &std::path::Path) {
+        self.widgets = crate::widgets::WidgetState::load(root);
+        self.vault_collapsed = self.widgets.collapsed_folders.clone();
+        self.widgets_dirty = false;
+        self.widgets_scroll_applied.clear();
+    }
+
+    /// Rewrite every stored reference after a rename/move.
+    fn remap_note_refs(&mut self, old: &str, new: &str) {
+        let map = |s: &str| -> Option<String> {
+            if s == old {
+                Some(new.to_string())
+            } else {
+                s.strip_prefix(&format!("{old}/"))
+                    .map(|rest| format!("{new}/{rest}"))
+            }
+        };
+        for tab in self.tabs.iter_mut() {
+            if let TabView::Note(r) = tab {
+                if let Some(n) = map(r) {
+                    *r = n;
+                }
+            }
+        }
+        if let Some(open) = &self.open_note {
+            if let Some(n) = map(open) {
+                self.open_note = Some(n);
+            }
+        }
+        for r in self.recents.iter_mut() {
+            if let Some(rel) = r.strip_prefix("note:") {
+                if let Some(n) = map(rel) {
+                    *r = format!("note:{n}");
+                }
+            }
+        }
+        self.vault_collapsed = self
+            .vault_collapsed
+            .iter()
+            .map(|s| map(s).unwrap_or_else(|| s.clone()))
+            .collect();
+        self.widgets.remap_prefix(old, new);
+        self.widgets_dirty = true;
+        self.layout_dirty = true;
+    }
+
+    /// Drag between widgets: move the real file/folder, never
+    /// overwrite. Refusals land in the status line.
+    pub fn vault_move(&mut self, rel: &str, dest_folder: &str) {
+        let Some(vault) = self.vault.clone() else { return };
+        // Persist pending edits first if the open note moves.
+        if self.dirty
+            && self
+                .open_note
+                .as_deref()
+                .is_some_and(|o| o == rel || o.starts_with(&format!("{rel}/")))
+        {
+            self.save_current();
+        }
+        match vault.move_entry(rel, dest_folder) {
+            Ok(new_rel) => {
+                if new_rel != rel {
+                    self.remap_note_refs(rel, &new_rel);
+                    self.status = format!("Moved to {new_rel}");
+                }
+                self.rescan_vault();
+            }
+            Err(msg) => self.status = msg,
+        }
+    }
+
+    pub fn toggle_pin_note(&mut self, rel: &str) {
+        let pinned = self.widgets.toggle_pin(rel);
+        self.widgets_dirty = true;
+        self.status = if pinned {
+            format!("Pinned {}", rel.rsplit('/').next().unwrap_or(rel))
+        } else {
+            format!("Unpinned {}", rel.rsplit('/').next().unwrap_or(rel))
+        };
+    }
+
+    /// Restore from the Trash widget into a folder ("" = root).
+    pub fn vault_restore_trash(&mut self, name: &str, dest_folder: &str) {
+        let Some(vault) = self.vault.clone() else { return };
+        match vault.restore_trash(name, dest_folder) {
+            Ok(rel) => {
+                self.rescan_vault();
+                self.status = format!("Restored {rel}");
+            }
+            Err(msg) => self.status = msg,
         }
     }
 
@@ -2703,6 +2839,7 @@ impl SutraApp {
             if self.dirty && self.open_note.is_some() {
                 self.save_current();
             }
+            self.save_widgets(true);
             self.tabs.retain(|t| !matches!(t, TabView::Note(_)));
             if self.tabs.is_empty() {
                 self.tabs.push(TabView::Home);
@@ -2725,6 +2862,7 @@ impl SutraApp {
             let _ = db.set_setting(RECENT_VAULTS_KEY, &json);
         }
         self.vault_missing = None;
+        self.load_widgets_for(&root);
         self.vault = Some(crate::vault::Vault::new(root));
         self.rescan_vault();
         if changed {
@@ -2880,23 +3018,7 @@ impl SutraApp {
         match vault.rename(&rel, &new_name) {
             Ok(new_rel) => {
                 if new_rel != rel {
-                    for tab in self.tabs.iter_mut() {
-                        if let TabView::Note(r) = tab {
-                            if *r == rel {
-                                *r = new_rel.clone();
-                            } else if let Some(rest) = r.strip_prefix(&format!("{rel}/")) {
-                                *r = format!("{new_rel}/{rest}");
-                            }
-                        }
-                    }
-                    if let Some(open) = &self.open_note {
-                        if *open == rel {
-                            self.open_note = Some(new_rel.clone());
-                        } else if let Some(rest) = open.strip_prefix(&format!("{rel}/")) {
-                            self.open_note = Some(format!("{new_rel}/{rest}"));
-                        }
-                    }
-                    self.layout_dirty = true;
+                    self.remap_note_refs(&rel, &new_rel);
                 }
                 self.rescan_vault();
             }
@@ -2929,6 +3051,8 @@ impl SutraApp {
                     self.active_tab = self.tabs.len() - 1;
                 }
                 self.layout_dirty = true;
+                self.widgets.forget_prefix(rel);
+                self.widgets_dirty = true;
                 self.rescan_vault();
                 self.sync_editor_to_active();
                 self.status = "Moved to vault .trash".to_string();

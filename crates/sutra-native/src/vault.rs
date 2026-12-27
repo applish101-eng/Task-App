@@ -245,6 +245,87 @@ impl Vault {
         std::fs::rename(self.abs(rel_path), self.abs(&dest_rel))
     }
 
+    /// Move a note or folder into `dest_folder_rel` ("" = root).
+    /// Never overwrites: a name clash, a move into itself or a
+    /// descendant, or a missing destination is refused with a
+    /// message the UI can show. Returns the new rel path.
+    pub fn move_entry(&self, rel_path: &str, dest_folder_rel: &str) -> Result<String, String> {
+        let src = self.abs(rel_path);
+        if !src.exists() {
+            return Err(format!("\"{rel_path}\" no longer exists."));
+        }
+        if dest_folder_rel == rel_path
+            || dest_folder_rel.starts_with(&format!("{rel_path}/"))
+        {
+            return Err("A folder cannot move inside itself.".to_string());
+        }
+        let (parent_rel, name) = split_rel(rel_path);
+        if parent_rel == dest_folder_rel {
+            return Ok(rel_path.to_string()); // already there: no-op
+        }
+        let dest_dir = self.abs(dest_folder_rel);
+        if !dest_dir.is_dir() {
+            return Err(format!("Destination folder \"{dest_folder_rel}\" does not exist."));
+        }
+        let dest_rel = join_rel(dest_folder_rel, name);
+        if self.abs(&dest_rel).exists() {
+            return Err(format!(
+                "Not moved: \"{name}\" already exists in {}. Nothing was overwritten.",
+                if dest_folder_rel.is_empty() { "the vault root" } else { dest_folder_rel }
+            ));
+        }
+        std::fs::rename(&src, self.abs(&dest_rel))
+            .map_err(|e| format!("Move failed: {e}"))?;
+        Ok(dest_rel)
+    }
+
+    /// Top level of `.trash/`: (name, is_folder), folders first.
+    /// The Trash widget lists these; restore moves them back.
+    pub fn trash_entries(&self) -> Vec<(String, bool)> {
+        let trash = self.root.join(".trash");
+        let mut folders = Vec::new();
+        let mut notes = Vec::new();
+        if let Ok(read) = std::fs::read_dir(&trash) {
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(".lifeos-tmp") {
+                    continue;
+                }
+                if entry.path().is_dir() {
+                    folders.push((name, true));
+                } else if is_markdown(&entry.path()) {
+                    notes.push((name, false));
+                }
+            }
+        }
+        folders.sort();
+        notes.sort();
+        folders.extend(notes);
+        folders
+    }
+
+    /// Restore a trashed entry into `dest_folder_rel` ("" = root).
+    /// Never overwrites: a clash is refused with a message.
+    pub fn restore_trash(&self, name: &str, dest_folder_rel: &str) -> Result<String, String> {
+        let src = self.root.join(".trash").join(name);
+        if !src.exists() {
+            return Err(format!("\"{name}\" is no longer in Trash."));
+        }
+        let dest_rel = join_rel(dest_folder_rel, name);
+        if self.abs(&dest_rel).exists() {
+            return Err(format!(
+                "Not restored: \"{name}\" already exists in {}. Nothing was overwritten.",
+                if dest_folder_rel.is_empty() { "the vault root" } else { dest_folder_rel }
+            ));
+        }
+        if !self.abs(dest_folder_rel).is_dir() {
+            return Err(format!("Destination folder \"{dest_folder_rel}\" does not exist."));
+        }
+        std::fs::rename(&src, self.abs(&dest_rel))
+            .map_err(|e| format!("Restore failed: {e}"))?;
+        Ok(dest_rel)
+    }
+
     /// Filename + content substring search, case-insensitive, capped.
     /// Returns (rel_path, snippet line) pairs.
     pub fn search(&self, query: &str) -> Vec<(String, String)> {
@@ -563,6 +644,31 @@ mod tests {
         assert!(imported.contains("Hello vault"));
         let _ = std::fs::remove_dir_all(&v.root);
     }
+    #[test]
+    fn move_never_overwrites_and_trash_restores() {
+        let v = temp_vault();
+        v.create_note("A", "Ideas").unwrap();
+        v.create_note("B", "Ideas").unwrap();
+        // Clash in B: refused, both files untouched.
+        let err = v.move_entry("A/Ideas.md", "B").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert!(v.note_exists("A/Ideas.md") && v.note_exists("B/Ideas.md"));
+        // Into itself / descendant: refused.
+        assert!(v.move_entry("A", "A").is_err());
+        v.create_folder("A", "Sub").unwrap();
+        assert!(v.move_entry("A", "A/Sub").is_err());
+        // Same parent: no-op success.
+        assert_eq!(v.move_entry("A/Ideas.md", "A").unwrap(), "A/Ideas.md");
+        // Real move to root, then trash + restore.
+        assert_eq!(v.move_entry("A/Ideas.md", "").unwrap(), "Ideas.md");
+        v.delete_to_trash("Ideas.md").unwrap();
+        assert_eq!(v.trash_entries(), vec![("Ideas.md".to_string(), false)]);
+        assert_eq!(v.restore_trash("Ideas.md", "B").unwrap_err().contains("already exists"), true);
+        assert_eq!(v.restore_trash("Ideas.md", "").unwrap(), "Ideas.md");
+        assert!(v.trash_entries().is_empty());
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
     #[test]
     fn external_edit_changes_mtime_for_conflict_guard() {
         // save_note refuses to overwrite when disk mtime differs
