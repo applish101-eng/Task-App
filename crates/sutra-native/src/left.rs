@@ -96,7 +96,7 @@ impl WidgetSpec {
             crate::widgets::WidgetLayout::Detailed => {
                 crate::tokens::WIDGET_DETAILED_ROW_H
             }
-            _ => crate::tokens::ROW_H,
+            _ => crate::tokens::WIDGET_ROW_H,
         }
     }
 }
@@ -198,6 +198,7 @@ fn render_row(
     pinned: &[String],
     rename_buf: &mut Option<(String, String)>,
     reveal_top_folders: bool,
+    highlight_active: bool,
     layout: crate::widgets::WidgetLayout,
     details: &std::collections::HashMap<String, crate::widgets::NoteDetail>,
     detail_wanted: &mut std::collections::HashSet<String>,
@@ -209,7 +210,7 @@ fn render_row(
     let row_h = match layout {
         crate::widgets::WidgetLayout::Compact => crate::tokens::WIDGET_COMPACT_ROW_H,
         crate::widgets::WidgetLayout::Detailed => crate::tokens::WIDGET_DETAILED_ROW_H,
-        _ => crate::tokens::ROW_H,
+        _ => crate::tokens::WIDGET_ROW_H,
     };
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_h),
@@ -231,9 +232,18 @@ fn render_row(
         RowKind::Page { id, .. } => active_page == Some(id.as_str()),
         _ => false,
     };
-    if is_active {
+    if is_active && highlight_active {
         ui.painter().rect_filled(rect, crate::tokens::RADIUS_CONTROL, pal.accent_bg);
     } else {
+        if is_active {
+            // Quiet dot elsewhere (Round 5 C): the open note
+            // is highlighted in its folder block only.
+            ui.painter().circle_filled(
+                egui::pos2(rect.right() - crate::tokens::S2, rect.center().y),
+                3.0,
+                pal.accent,
+            );
+        }
         let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
         if t > 0.0 {
             ui.painter().rect_filled(
@@ -1041,6 +1051,7 @@ fn render_widget(
                                     &pinned,
                                     rename_buf,
                                     spec.id == crate::widgets::PINNED_ID,
+                                    spec.folder_rel.is_some(),
                                     spec.layout,
                                     details,
                                     detail_wanted,
@@ -1424,7 +1435,6 @@ impl SutraApp {
                 // at the narrowest sidebar collapse steps down
                 // to the second row and appearance (also in
                 // Settings) steps aside instead of clipping.
-                let wide = ui.available_width() >= 176.0;
                 let nav = [
                     (Icon::Home, "Home (Ctrl+H)", TabView::Home),
                     (Icon::Board, "Kanban", TabView::Board),
@@ -1446,79 +1456,23 @@ impl SutraApp {
                             it.go = Some(view.clone());
                         }
                     }
-                    if wide {
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if components::icon_button(
-                                    ui,
-                                    &pal,
-                                    Icon::PanelLeft,
-                                    "Collapse sidebar (Ctrl+Shift+B)",
-                                )
-                                .clicked()
-                                {
-                                    toggle_left = true;
-                                }
-                            },
-                        );
-                    }
-                });
-                ui.add_space(crate::tokens::S1);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = crate::tokens::S1;
-                    if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)")
-                        .clicked()
-                    {
-                        it.open_search = true;
-                    }
-                    if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)")
-                        .clicked()
-                    {
-                        it.new_note = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if wide {
-                            let theme_icon = match self.appearance {
-                                Appearance::Light => Icon::Sun,
-                                Appearance::Dark => Icon::Moon,
-                                Appearance::Glass => Icon::Glass,
-                            };
-                            let theme_resp = components::icon_button(
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if components::icon_button(
                                 ui,
                                 &pal,
-                                theme_icon,
-                                &format!("Appearance: {} — click to switch, right-click for options", self.appearance.name()),
-                            );
-                            if theme_resp.clicked() {
-                                cycle_theme = true;
+                                Icon::PanelLeft,
+                                "Collapse sidebar (Ctrl+Shift+B)",
+                            )
+                            .clicked()
+                            {
+                                toggle_left = true;
                             }
-                            theme_resp.context_menu(|ui| {
-                                for a in [Appearance::Light, Appearance::Dark, Appearance::Glass] {
-                                    let label = if a == self.appearance {
-                                        format!("✓ {}", a.name())
-                                    } else {
-                                        format!("   {}", a.name())
-                                    };
-                                    if ui.button(label).clicked() {
-                                        pick_appearance = Some(a);
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
-                        } else if components::icon_button(
-                            ui,
-                            &pal,
-                            Icon::PanelLeft,
-                            "Collapse sidebar (Ctrl+Shift+B)",
-                        )
-                        .clicked()
-                        {
-                            toggle_left = true;
-                        }
-                    });
+                        },
+                    );
                 });
-                ui.add_space(crate::tokens::S3);
+                ui.add_space(crate::tokens::S2);
 
                 // ---- Vault card (fixed): icon, name, status
                 // dot, gear. Click/hover opens the switcher
@@ -1527,10 +1481,10 @@ impl SutraApp {
                 let card_frame = egui::Frame::none()
                     .fill(pal.surface)
                     .rounding(crate::tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
+                    .inner_margin(egui::Margin::symmetric(crate::tokens::S2, 6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = crate::tokens::S2;
+                            ui.spacing_mut().item_spacing.x = crate::tokens::S1;
                             let (icon_rect, _) = ui.allocate_exact_size(
                                 egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
                                 egui::Sense::hover(),
@@ -1591,6 +1545,12 @@ impl SutraApp {
                                     if gear.clicked() {
                                         open_settings = true;
                                     }
+                                    if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)").clicked() {
+                                        it.new_note = true;
+                                    }
+                                    if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)").clicked() {
+                                        it.open_search = true;
+                                    }
                                 },
                             );
                         });
@@ -1602,7 +1562,7 @@ impl SutraApp {
                     let pos = ctx.pointer_latest_pos();
                     if pos.is_some_and(|p| {
                         card_frame.response.rect.contains(p)
-                            && p.x < card_frame.response.rect.right() - 44.0
+                            && p.x < card_frame.response.rect.right() - 108.0
                     }) {
                         switcher_clicked = true;
                     }
@@ -1652,6 +1612,7 @@ impl SutraApp {
                     }
                     let total = rows.len();
                     rows.truncate(widgets.visible_cap(crate::widgets::PINNED_ID));
+                    if total > 0 {
                     specs.push(WidgetSpec {
                         id: crate::widgets::PINNED_ID.to_string(),
                         title: "Pinned".to_string(),
@@ -1668,10 +1629,11 @@ impl SutraApp {
                         layout: widgets.layout(crate::widgets::PINNED_ID),
                         extra: false,
                     });
-                    // Recent: last 8 opened vault notes.
+                    }
+                    // Recent: last 5 opened vault notes (Round 5 C).
                     let mut rows: Vec<RowKind> = Vec::new();
                     for entry in &recents {
-                        if rows.len() >= 8 {
+                        if rows.len() >= 5 {
                             break;
                         }
                         if let Some(rel) = entry.strip_prefix("note:") {

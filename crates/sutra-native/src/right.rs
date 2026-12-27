@@ -417,20 +417,16 @@ impl SutraApp {
                     .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
-                // Icon row: panel toggles, separator, centre
-                // openers, collapse. Seven 32px icon buttons are
-                // 224px + separator/gaps; at the 220px panel
-                // minimum (196px content) they cannot share one
-                // row, so the centre openers + collapse move
-                // into a "..." menu and the row never wraps
-                // (Part A A2).
-                let row_w = ui.available_width();
-                let one_row = row_w >= 240.0;
+                // Icon row (Round 5 B): only the panel
+                // switches (Today / Calendar / To Do / Timer)
+                // and collapse. View navigation lives on the
+                // left only — no duplicate icons.
                 let open_states: Vec<(SidePanelKind, bool)> = SidePanelKind::ALL
                     .iter()
                     .map(|k| (*k, self.panel_open(*k)))
                     .collect();
-                let mut toggles = |ui: &mut egui::Ui, it: &mut PanelIntents| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S1;
                     for (kind, open) in &open_states {
                         let tip = if *open {
                             format!("Hide {} panel", kind.label())
@@ -443,95 +439,14 @@ impl SutraApp {
                             it.toggle_panel = Some(*kind);
                         }
                     }
-                };
-                let mut openers = |ui: &mut egui::Ui,
-                                   it: &mut PanelIntents,
-                                   collapse: &mut bool| {
-                    if components::icon_button_active(
-                        ui,
-                        &pal,
-                        Icon::ListChecks,
-                        "To Do — open as tab",
-                        active == TabView::Tasks,
-                    )
-                    .clicked()
-                    {
-                        it.go = Some(TabView::Tasks);
-                    }
-                    if components::icon_button_active(
-                        ui,
-                        &pal,
-                        Icon::Board,
-                        "Kanban — open as tab",
-                        active == TabView::Board,
-                    )
-                    .clicked()
-                    {
-                        it.go = Some(TabView::Board);
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::PanelLeft, "Collapse panel")
                             .clicked()
                         {
-                            *collapse = true;
+                            collapse = true;
                         }
                     });
-                };
-                if one_row {
-                    let gap = ((row_w - 224.0 - tokens::S2) / 7.0).clamp(0.0, tokens::S1);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        toggles(ui, &mut it);
-                        let (sep, _) = ui.allocate_exact_size(
-                            egui::vec2(tokens::S2, tokens::ICON_BTN),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().vline(
-                            sep.center().x,
-                            sep.top() + 5.0..=sep.bottom() - 5.0,
-                            Stroke::new(1.0, pal.border),
-                        );
-                        openers(ui, &mut it, &mut collapse);
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tokens::S1;
-                        toggles(ui, &mut it);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                let mut menu_go: Option<TabView> = None;
-                                let mut menu_collapse = false;
-                                components::more_menu_button(
-                                    ui,
-                                    &pal,
-                                    "More: open a tab, collapse panel",
-                                    |ui| {
-                                        if ui.button("To Do — open as tab").clicked() {
-                                            menu_go = Some(TabView::Tasks);
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Kanban — open as tab").clicked() {
-                                            menu_go = Some(TabView::Board);
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Collapse panel").clicked() {
-                                            menu_collapse = true;
-                                            ui.close_menu();
-                                        }
-                                    },
-                                );
-                                if menu_go.is_some() {
-                                    it.go = menu_go;
-                                }
-                                if menu_collapse {
-                                    collapse = true;
-                                }
-                            },
-                        );
-                    });
-                }
+                });
                 ui.add_space(tokens::S1);
 
                 // Three zones (Round 3 §2.1): Calendar fixed
@@ -961,14 +876,15 @@ impl SutraApp {
                     .x
                 })
                 + tokens::S2;
+            // "..." menu + one extra (plus / Week-Month).
             let right_buttons = if matches!(
                 kind,
                 SidePanelKind::Today | SidePanelKind::Todo
             ) || (kind == SidePanelKind::Calendar && !folded)
             {
-                3.0
+                2.5
             } else {
-                2.0
+                1.0
             };
             let right_w = right_buttons * tokens::ICON_BTN
                 + (right_buttons - 1.0) * tokens::S1;
@@ -1143,56 +1059,56 @@ impl SutraApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S1;
-                    if components::icon_button(
+                    // Detach / dock / close live in "..."
+                    // (Round 5 B); header keeps fold + title.
+                    let mut menu_action: Option<&str> = None;
+                    components::more_menu_button(
                         ui,
                         pal,
-                        Icon::X,
-                        &format!("Close {} panel", kind.label()),
-                    )
-                    .clicked()
-                    {
-                        it.close_panel = Some(kind);
+                        &format!("{} panel options", kind.label()),
+                        |ui| {
+                            if detached {
+                                if ui.button("Dock panel back").clicked() {
+                                    menu_action = Some("dock");
+                                    ui.close_menu();
+                                }
+                            } else if ui.button("Detach panel").clicked() {
+                                menu_action = Some("detach");
+                                ui.close_menu();
+                            }
+                            if ui.button("Close panel").clicked() {
+                                menu_action = Some("close");
+                                ui.close_menu();
+                            }
+                        },
+                    );
+                    match menu_action {
+                        Some("dock") => it.redock_panel = Some(kind),
+                        Some("detach") => it.detach_panel = Some(kind),
+                        Some("close") => it.close_panel = Some(kind),
+                        _ => {}
                     }
-                    if detached {
-                        if components::icon_button(
-                            ui,
-                            pal,
-                            Icon::Dock,
-                            &format!("Dock {} panel back", kind.label()),
-                        )
-                        .clicked()
-                        {
-                            it.redock_panel = Some(kind);
-                        }
-                    } else if components::icon_button(
-                        ui,
-                        pal,
-                        Icon::Detach,
-                        &format!("Detach {} panel", kind.label()),
-                    )
-                    .clicked()
-                    {
-                        it.detach_panel = Some(kind);
-                    }
-                    // Per-panel header extras, left of detach/close.
-                    // (B5: Calendar used to add a second, identical
-                    // detach icon here to open the workspace; the
-                    // panel title click does that now, leaving one
-                    // detach icon with one meaning.)
                     match kind {
                         SidePanelKind::Calendar if !folded => {
-                            // Chevron: expand the month /
-                            // fold back to one week. The choice
-                            // is remembered in ui.layout.
-                            let (chev, tip) = if cal.one_week {
-                                (Icon::ChevronDown, "Show full month")
-                            } else {
-                                (Icon::ChevronUp, "Show one week")
+                            // Small Week / Month switch instead
+                            // of a second look-alike chevron.
+                            let mut seg = |ui: &mut egui::Ui, label: &str, active: bool| {
+                                let btn = egui::Button::new(
+                                    RichText::new(label)
+                                        .size(tokens::TYPE_CAPTION.size)
+                                        .color(if active { pal.text } else { pal.muted }),
+                                )
+                                .fill(if active { pal.accent_bg } else { egui::Color32::TRANSPARENT })
+                                .rounding(tokens::RADIUS_CONTROL)
+                                .min_size(egui::vec2(40.0, 24.0));
+                                ui.add(btn).clicked()
                             };
-                            if components::icon_button(ui, pal, chev, tip)
-                                .clicked()
-                            {
-                                it.cal_month_choice = Some(cal.one_week);
+                            // right-to-left layout: Month first.
+                            if seg(ui, "Month", !cal.one_week) && cal.one_week {
+                                it.cal_month_choice = Some(true);
+                            }
+                            if seg(ui, "Week", cal.one_week) && !cal.one_week {
+                                it.cal_month_choice = Some(false);
                             }
                         }
                         SidePanelKind::Today => {

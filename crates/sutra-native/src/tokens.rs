@@ -113,7 +113,7 @@ pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
 /// Sidebar widgets (Part C Step 1): raised block, 12 radius /
 /// padding, 8 between blocks; a block grows to 280px of rows
 /// then scrolls inside; tree indent 16px per level.
-pub const WIDGET_PAD: f32 = S3;
+pub const WIDGET_PAD: f32 = S2;
 pub const WIDGET_GAP: f32 = S2;
 pub const WIDGET_MAX_BODY_H: f32 = 280.0;
 pub const WIDGET_INDENT: f32 = S4;
@@ -122,6 +122,7 @@ pub const WIDGET_FADE_H: f32 = S5;
 /// caption-height line tighter than the shared row; Detailed
 /// rows carry name + first line + edited date (two text
 /// lines plus padding). Link is header-only.
+pub const WIDGET_ROW_H: f32 = 30.0;
 pub const WIDGET_COMPACT_ROW_H: f32 = S6;
 pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
 /// Edit-widgets card: grip + name/layout line + limit/eye row.
