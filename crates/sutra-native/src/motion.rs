@@ -794,13 +794,13 @@ pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) 
     let mut child = ui.child_ui(rect, *ui.layout(), None);
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.set_opacity(t);
-    let out = child.scope(body);
-    let h = out.response.rect.height();
-    if h > 0.0 {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(id.with("collapse_h"), CollapseAnim { full_h: h });
-        });
-    }
+    let _out = child.scope(body);
+    // Do NOT re-measure full_h here: the scope rect is the
+    // clipped animated height, so storing it would shrink
+    // known_h every frame and the fold would collapse
+    // exponentially (near-instant, then a pop) instead of
+    // gliding over MOTION_PANEL_SECS. full_h is measured
+    // only fully open / on first open, above.
     true
 }
 
