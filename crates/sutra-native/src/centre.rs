@@ -2386,8 +2386,7 @@ impl SutraApp {
             .filter(|t| {
                 let done = t.status == "done";
                 task_group(done, t.due_date.as_deref(), &today_iso) == TaskGroup::Overdue
-                    || (done
-                        && crate::motion::tick_holding(&ctx, &t.id)
+                    || (crate::motion::tick_holding_from(&ctx, &t.id) == Some(false)
                         && t.due_date.as_deref().is_some_and(|d| d < today_iso.as_str()))
             })
             .map(|t| {
@@ -2927,10 +2926,11 @@ impl SutraApp {
             .iter()
             .map(|t| {
                 let done = t.status == "done";
-                let group = if crate::motion::tick_holding(&ctx, &t.id) {
-                    task_group(!done, t.due_date.as_deref(), &today_iso)
-                } else {
-                    task_group(done, t.due_date.as_deref(), &today_iso)
+                let group = match crate::motion::tick_group_done(&ctx, &t.id) {
+                    Some(old_done) => {
+                        task_group(old_done, t.due_date.as_deref(), &today_iso)
+                    }
+                    None => task_group(done, t.due_date.as_deref(), &today_iso),
                 };
                 Row {
                     id: t.id.clone(),

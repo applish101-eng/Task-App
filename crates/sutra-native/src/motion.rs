@@ -552,8 +552,10 @@ pub fn enter_t(ctx: &egui::Context, id: Id, secs: f32) -> f32 {
     if !m.enabled() {
         return 1.0;
     }
-    if let Some(q) = qa_t() {
-        return ease_out(q);
+    if qa_scene().is_none() {
+        if let Some(q) = qa_t() {
+            return ease_out(q);
+        }
     }
     let now = ctx.input(|i| i.time);
     let frame = frame_nr(ctx);
@@ -633,8 +635,17 @@ pub fn view_t(ctx: &egui::Context, key: &str) -> (f32, f32) {
         d.insert_temp(id, st.clone());
         st
     });
-    let e = if let Some(q) = qa_t() {
-        ease_out(q)
+    let e = if qa_scene().is_none() {
+        if let Some(q) = qa_t() {
+            ease_out(q)
+        } else {
+            let t = ((now - state.start) as f32 / m.scaled(tokens::MOTION_VIEW_SECS))
+                .clamp(0.0, 1.0);
+            if t < 1.0 {
+                ctx.request_repaint();
+            }
+            ease_out(t)
+        }
     } else {
         let t = ((now - state.start) as f32 / m.scaled(tokens::MOTION_VIEW_SECS)).clamp(0.0, 1.0);
         if t < 1.0 {
@@ -998,11 +1009,38 @@ pub fn delete_ghosts(ctx: &egui::Context) -> Vec<(TaskSnap, f32)> {
 /// True while a ticking row still belongs to its old group
 /// (it has not reached the switch point of the sequence).
 pub fn tick_holding(ctx: &egui::Context, task_id: &str) -> bool {
+    tick_holding_from(ctx, task_id).is_some()
+}
+
+/// While a ticking row holds its old group, the `done` value
+/// that group is computed from (false when ticking to done,
+/// true when unticking). Derived from the animation, not the
+/// record, so the QA-seeded tick (no data change) also holds.
+/// The `done` value a ticking row's group is computed from
+/// for the whole sequence: old group before the switch point,
+/// new group after. (In real use the record already flipped;
+/// this also makes the QA-seeded tick group correctly.)
+pub fn tick_group_done(ctx: &egui::Context, task_id: &str) -> Option<bool> {
     match row_anim(ctx, task_id) {
-        Some((RowAnimKind::Tick { to_done }, t)) => {
-            !tick_phases(t, to_done, mode(ctx)).switched
+        Some((RowAnimKind::Tick { to_done }, t)) => Some(
+            if tick_phases(t, to_done, mode(ctx)).switched {
+                to_done
+            } else {
+                !to_done
+            },
+        ),
+        _ => None,
+    }
+}
+
+pub fn tick_holding_from(ctx: &egui::Context, task_id: &str) -> Option<bool> {
+    match row_anim(ctx, task_id) {
+        Some((RowAnimKind::Tick { to_done }, t))
+            if !tick_phases(t, to_done, mode(ctx)).switched =>
+        {
+            Some(!to_done)
         }
-        _ => false,
+        _ => None,
     }
 }
 

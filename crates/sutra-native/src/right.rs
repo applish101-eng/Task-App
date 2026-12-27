@@ -215,7 +215,7 @@ impl SutraApp {
             .filter(|t| {
                 t.due_date.is_none()
                     && (t.status != "done"
-                        || crate::motion::tick_holding(ctx, &t.id))
+                        || crate::motion::tick_holding_from(ctx, &t.id) == Some(false))
             })
             .take(6)
             .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", None))

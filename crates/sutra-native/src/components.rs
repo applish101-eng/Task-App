@@ -866,7 +866,7 @@ pub fn task_row_due(
         ui.painter().rect_filled(
             alloc_rect,
             tokens::RADIUS_CONTROL,
-            motion::lerp(Color32::TRANSPARENT, pal.accent, glow * 0.45),
+            motion::lerp(Color32::TRANSPARENT, pal.accent, glow * 0.30),
         );
     }
     paint_row_bg(
@@ -1147,10 +1147,12 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
     clicked
 }
 
-/// Thin progress bar (timer): track + accent fill.
+/// Thin progress bar (timer, §3: fills once per second):
+/// visible track + accent fill. The track is accent_bg, not
+/// faint — faint vanished on the sidebar.
 pub fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, pal.faint);
+    ui.painter().rect_filled(rect, 3.0, pal.accent_bg);
     let w = rect.width() * frac.clamp(0.0, 1.0);
     if w > 0.5 {
         let fill_rect = Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));

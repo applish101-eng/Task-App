@@ -2596,6 +2596,10 @@ impl SutraApp {
         let mut do_undo = false;
         egui::Area::new(egui::Id::new("todo_drawer"))
             .order(egui::Order::Middle)
+            // constrain(false): egui otherwise clamps the area
+            // fully on-screen, which silently ate the slide-in
+            // (the drawer appeared at its final x instantly).
+            .constrain(false)
             .fixed_pos(drawer_rect.min)
             .show(ctx, |ui| {
                 ui.set_opacity(drawer_opacity);
