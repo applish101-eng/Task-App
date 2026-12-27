@@ -11,10 +11,13 @@
 //! line with CONTROL_GAP (8) gaps — callers put them in a
 //! centre-aligned row and set item_spacing.x to the gap token.
 //!
-//! Motion (motion.rs): hover fades and press shades over
-//! 100ms, the segmented highlight slides over 150ms, the
-//! checkbox tick draws then strikes over 200ms. Hover never
-//! moves layout. With Animations off everything is instant.
+//! Motion (motion.rs, Round 3 §3): hover fill fades 120ms
+//! (cards lift 2px), press darkens and travels 1px over
+//! 80ms, the segmented highlight slides 180ms, ticking pops,
+//! draws, strikes and slides to Completed over 450ms, added
+//! rows open and glow, deleted rows fade as the gap closes.
+//! Movement is visual-only: layout and hit rects never move
+//! on hover. Animations Off = instant; Subtle = fades only.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui};
 
@@ -101,11 +104,10 @@ pub fn icon_button_active(
 ) -> Response {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN), Sense::click());
-    if active {
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+    let (fill, press) = if active {
+        (pal.accent_bg, motion::press_t(ui, resp.id, resp.is_pointer_button_down_on()))
     } else {
-        let fill = motion::state_fill(
+        motion::state_fill_press(
             ui,
             resp.id,
             Color32::TRANSPARENT,
@@ -113,22 +115,26 @@ pub fn icon_button_active(
             pal.accent_bg,
             resp.hovered(),
             resp.is_pointer_button_down_on(),
-        );
+        )
+    };
+    // Press: down 1px and darken (80ms, Lively travel only).
+    let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
+    motion::translate(ui, egui::vec2(0.0, dy), |ui| {
         if fill.a() > 0 {
             ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, fill);
         }
-    }
-    let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
-    icons::paint(
-        ui.painter(),
-        icon,
-        icon_rect,
-        if active || resp.hovered() {
-            pal.text
-        } else {
-            pal.secondary
-        },
-    );
+        let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
+        icons::paint(
+            ui.painter(),
+            icon,
+            icon_rect,
+            if active || resp.hovered() {
+                pal.text
+            } else {
+                pal.secondary
+            },
+        );
+    });
     resp.on_hover_text(tooltip)
 }
 
@@ -172,7 +178,7 @@ fn painted_button_capped(
     }
     .min(max_w);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
-    let fill = motion::state_fill(
+    let (fill, press) = motion::state_fill_press(
         ui,
         resp.id,
         tone.base,
@@ -181,12 +187,23 @@ fn painted_button_capped(
         resp.hovered(),
         resp.is_pointer_button_down_on(),
     );
+    // Press travel is applied to the painting below (visual
+    // only): down 1px while held, Lively only.
+    let press_dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
     let p = ui.painter();
     if fill.a() > 0 {
-        p.rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+        p.rect_filled(
+            rect.translate(egui::vec2(0.0, press_dy)),
+            tokens::RADIUS_CONTROL,
+            fill,
+        );
     }
     if let Some(s) = tone.stroke {
-        p.rect_stroke(rect, tokens::RADIUS_CONTROL, s);
+        p.rect_stroke(
+            rect.translate(egui::vec2(0.0, press_dy)),
+            tokens::RADIUS_CONTROL,
+            s,
+        );
     }
     let text_color = match tone.hover_text {
         Some(ht) => motion::lerp(
@@ -211,10 +228,10 @@ fn painted_button_capped(
     job.wrap.max_width = w.max(0.0);
     job.wrap.max_rows = 1;
     let galley = ui.fonts(|f| f.layout_job(job));
-    p.with_clip_rect(rect).galley(
+    p.with_clip_rect(rect.translate(egui::vec2(0.0, press_dy))).galley(
         egui::pos2(
             rect.center().x - galley.size().x / 2.0,
-            rect.center().y - galley.size().y / 2.0,
+            rect.center().y - galley.size().y / 2.0 + press_dy,
         ),
         galley,
         text_color,
@@ -433,32 +450,32 @@ pub fn dropdown<R>(
         .inner
 }
 
-/// Paint the shared checkbox box (16 visual, RADIUS_CHIP) with
-/// the tick drawing itself over MOTION_CHECK_SECS: fill fades
-/// in while the tick strokes on. `id` must be stable for the
-/// thing being ticked (task id), not its row position, so the
-/// animation survives regrouping.
-pub fn paint_checkbox(
+/// Paint the shared checkbox box (16 visual, RADIUS_CHIP) at
+/// tick-draw progress `draw` (0..1) and pop `scale` (1 = rest;
+/// the §3 tick pop swells it briefly, Lively only). Fill fades
+/// in as the tick strokes on, by arc length.
+pub fn paint_checkbox_t(
     ui: &Ui,
     pal: &Palette,
     box_rect: Rect,
-    checked: bool,
+    draw: f32,
+    scale: f32,
     hovered: bool,
-    id: egui::Id,
-) -> f32 {
-    let t = motion::bool_t(ui.ctx(), id.with("check"), checked, tokens::MOTION_CHECK_SECS);
+) {
+    let t = draw.clamp(0.0, 1.0);
+    let box_rect = Rect::from_center_size(box_rect.center(), box_rect.size() * scale);
     let p = ui.painter();
     if t > 0.0 {
         p.rect_filled(
             box_rect,
-            tokens::RADIUS_CHIP,
+            tokens::RADIUS_CHIP * scale,
             motion::lerp(Color32::TRANSPARENT, pal.accent, t),
         );
     }
     if t < 1.0 {
         p.rect_stroke(
             box_rect,
-            tokens::RADIUS_CHIP,
+            tokens::RADIUS_CHIP * scale,
             Stroke::new(
                 1.4_f32,
                 motion::lerp(
@@ -469,18 +486,14 @@ pub fn paint_checkbox(
             ),
         );
     }
-    // Tick polyline, drawn by arc length: short leg first.
-    // The first half of the progress draws the tick; the
-    // second half is the strike-through's turn (task_row).
-    let draw = (t * 2.0).clamp(0.0, 1.0);
-    if draw > 0.0 {
-        let a = box_rect.left_top() + egui::vec2(4.0, 8.0);
-        let b = box_rect.left_top() + egui::vec2(7.0, 11.0);
-        let c = box_rect.left_top() + egui::vec2(12.0, 4.5);
-        let stroke = Stroke::new(1.8_f32, tokens::color::today_disc(pal.dark).1);
+    if t > 0.0 {
+        let a = box_rect.left_top() + egui::vec2(4.0, 8.0) * scale;
+        let b = box_rect.left_top() + egui::vec2(7.0, 11.0) * scale;
+        let c = box_rect.left_top() + egui::vec2(12.0, 4.5) * scale;
+        let stroke = Stroke::new(1.8_f32 * scale, tokens::color::today_disc(pal.dark).1);
         let l1 = a.distance(b);
         let l2 = b.distance(c);
-        let total = (l1 + l2) * draw;
+        let total = (l1 + l2) * t;
         if total <= l1 {
             p.line_segment([a, a + (b - a) * (total / l1)], stroke);
         } else {
@@ -488,7 +501,46 @@ pub fn paint_checkbox(
             p.line_segment([b, b + (c - b) * ((total - l1) / l2)], stroke);
         }
     }
+}
+
+/// Shared checkbox for settings/markdown (no row sequence):
+/// the tick draws over 250ms. `id` must be stable.
+pub fn paint_checkbox(
+    ui: &Ui,
+    pal: &Palette,
+    box_rect: Rect,
+    checked: bool,
+    hovered: bool,
+    id: egui::Id,
+) -> f32 {
+    let t = motion::bool_t(ui.ctx(), id.with("check"), checked, tokens::MOTION_ADD_SECS);
+    paint_checkbox_t(ui, pal, box_rect, t, 1.0, hovered);
     t
+}
+
+/// Checkbox for a to-do row/card: driven by the §3 tick
+/// sequence (pop + draw) when the row registry is animating
+/// this task, instant otherwise. Returns (draw, strike).
+pub fn paint_checkbox_task(
+    ui: &Ui,
+    pal: &Palette,
+    box_rect: Rect,
+    done: bool,
+    hovered: bool,
+    task_id: &str,
+) -> (f32, f32) {
+    match motion::row_anim(ui.ctx(), task_id) {
+        Some((motion::RowAnimKind::Tick { to_done }, t)) => {
+            let ph = motion::tick_phases(t, to_done, motion::mode(ui.ctx()));
+            paint_checkbox_t(ui, pal, box_rect, ph.draw, ph.pop_scale, hovered);
+            (ph.draw, ph.strike)
+        }
+        _ => {
+            let t = if done { 1.0 } else { 0.0 };
+            paint_checkbox_t(ui, pal, box_rect, t, 1.0, hovered);
+            (t, t)
+        }
+    }
 }
 
 /// Optical centre of a text line, relative to its baseline:
@@ -753,13 +805,17 @@ pub struct RowAction {
     pub delete: bool,
 }
 
-/// Task row: ROW_H (32), hover fill fades in, 16px checkbox
-/// visual in a HIT_MIN hit area centred on the title's first
-/// line, meta right-aligned. With a `DueState` the meta renders
-/// as a due badge (tokens, 4.5:1); without one it is quiet
-/// secondary text. Ticking draws the tick, then strikes the
-/// title through (200ms); unticking reverses it. `id` is the
-/// task's stable id so the tick animation survives regrouping.
+/// Task row: ROW_H (32), hover fill fades in (120ms), 16px
+/// checkbox visual in a HIT_MIN hit area centred on the
+/// title's first line, meta right-aligned. With a `DueState`
+/// the meta renders as a due badge (tokens, 4.5:1); without
+/// one it is quiet secondary text. Row animations (§3) come
+/// from the motion registry, keyed by the task's stable `id`:
+/// added rows open from zero height and glow once, ticking
+/// pops/draws/strikes then slides to Completed (the caller
+/// holds the old group until the switch point), deleted
+/// ghosts fade as the gap closes. Height is the only layout
+/// an animation ever moves, and only for its own row.
 #[allow(clippy::too_many_arguments)]
 pub fn task_row_due(
     ui: &mut Ui,
@@ -770,10 +826,49 @@ pub fn task_row_due(
     meta: Option<&str>,
     due_state: Option<DueState>,
 ) -> RowAction {
-    let (rect, row_resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), tokens::ROW_H),
+    // Row animation state (§3): height fraction, opacity,
+    // glow and slide for add/tick/delete; rest otherwise.
+    let anim = motion::row_anim(ui.ctx(), id);
+    let mode = motion::mode(ui.ctx());
+    let (height_frac, opacity, glow, slide_x, tick) = match anim {
+        Some((motion::RowAnimKind::Add, t)) => {
+            let (h, o, g) = motion::add_phases(t, mode);
+            (h, o, g, 0.0, None)
+        }
+        Some((motion::RowAnimKind::Delete, t)) => {
+            let (h, o) = motion::delete_phases(t, mode);
+            (h, o, 0.0, 0.0, None)
+        }
+        Some((motion::RowAnimKind::Tick { to_done }, t)) => {
+            let ph = motion::tick_phases(t, to_done, mode);
+            (ph.height_frac, ph.opacity, ph.glow, ph.slide_x, Some(ph))
+        }
+        None => (1.0, 1.0, 0.0, 0.0, None),
+    };
+    let deleting = matches!(anim, Some((motion::RowAnimKind::Delete, _)));
+    let (alloc_rect, row_resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tokens::ROW_H * height_frac),
         Sense::click(),
     );
+    // Content paints at full row height, clipped to the
+    // animated allocation, so opening/closing reveals the row
+    // instead of squashing it. Opacity/clip are restored
+    // before returning so siblings are untouched.
+    let prev_opacity = ui.opacity();
+    let prev_clip = ui.clip_rect();
+    ui.multiply_opacity(opacity);
+    ui.set_clip_rect(prev_clip.intersect(alloc_rect.expand(2.0)));
+    let rect = Rect::from_min_size(
+        alloc_rect.min + egui::vec2(slide_x, 0.0),
+        egui::vec2(alloc_rect.width(), tokens::ROW_H),
+    );
+    if glow > 0.0 {
+        ui.painter().rect_filled(
+            alloc_rect,
+            tokens::RADIUS_CONTROL,
+            motion::lerp(Color32::TRANSPARENT, pal.accent, glow * 0.45),
+        );
+    }
     paint_row_bg(
         ui,
         row_resp.id,
@@ -803,9 +898,8 @@ pub fn task_row_due(
     // centred on the row (line_height from the UI role). Colour
     // quiets as the tick draws; the strike-through sweeps in
     // the second half of the check progress.
-    let check_id = egui::Id::new(("task_check", id));
-    let check_t_pre = motion::bool_t(ui.ctx(), check_id.with("check"), done, tokens::MOTION_CHECK_SECS);
-    let title_color = motion::lerp(pal.text, pal.secondary, check_t_pre);
+    let draw_t = tick.map(|ph| ph.draw).unwrap_or(if done { 1.0 } else { 0.0 });
+    let title_color = motion::lerp(pal.text, pal.secondary, draw_t);
     let title_x = rect.left() + tokens::S2 + 16.0 + tokens::S2;
     let reserve = if meta.is_some() {
         meta_w + 2.0 * tokens::S2
@@ -847,7 +941,14 @@ pub fn task_row_due(
     // The row response alone decides, by click position below.
     let cb_hovered = ui.rect_contains_pointer(hit);
     let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
-    let check_t = paint_checkbox(ui, pal, box_rect, done, cb_hovered, check_id);
+    paint_checkbox_t(
+        ui,
+        pal,
+        box_rect,
+        draw_t,
+        tick.map(|ph| ph.pop_scale).unwrap_or(1.0),
+        cb_hovered,
+    );
     if cb_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -880,7 +981,9 @@ pub fn task_row_due(
     }
     ui.painter()
         .galley(egui::pos2(title_x, title_y), galley, title_color);
-    let strike_t = ((check_t - 0.5) * 2.0).clamp(0.0, 1.0);
+    let strike_t = tick
+        .map(|ph| ph.strike)
+        .unwrap_or(if done { 1.0 } else { 0.0 });
     if strike_t > 0.0 {
         ui.painter().hline(
             title_x..=(title_x + title_w * strike_t),
@@ -903,7 +1006,15 @@ pub fn task_row_due(
         ui.interact(title_rect, ui.next_auto_id(), Sense::hover())
             .on_hover_text(title);
     }
+    // Restore painter state before the context menu (its own
+    // layer) and before siblings paint.
+    ui.set_opacity(prev_opacity);
+    ui.set_clip_rect(prev_clip);
     let mut action = RowAction::default();
+    if deleting {
+        // A fading ghost: visible, not interactive.
+        return action;
+    }
     if row_resp.clicked() {
         let on_checkbox = row_resp
             .interact_pointer_pos()
@@ -960,7 +1071,7 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
 
 /// Segmented control: equal segments on a faint track; the
 /// selected segment is an elevated pill that slides to the new
-/// segment over 150ms. CONTROL_H outside, SEGMENT_H segments,
+/// segment over 180ms. CONTROL_H outside, SEGMENT_H segments,
 /// so it shares a centre line with buttons and inputs in the
 /// same toolbar row. Width is the caller's available width.
 /// Returns the clicked index.
@@ -972,20 +1083,26 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
     ui.painter()
         .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
     let seg_w = rect.width() / labels.len() as f32;
-    // Highlight slides between segments (index space, so a
-    // resize mid-slide still lands exactly).
-    let anim = motion::value(
+    // Highlight slides between segments (§3: 180ms, ease-out;
+    // index space, so a resize mid-slide still lands exactly).
+    // Subtle snaps it — opacity only.
+    let anim = motion::glide_travel(
         ui.ctx(),
         resp.id.with("segment"),
         selected as f32,
-        tokens::MOTION_SLIDE_SECS,
+        tokens::MOTION_SEGMENT_SECS,
     );
     let hl = Rect::from_min_size(
         rect.min + egui::vec2(seg_w * anim + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
         egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
     );
-    ui.painter()
-        .rect_filled(hl, tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD, pal.elevated);
+    // Press darkens the highlight while held (80ms).
+    let seg_press = motion::press_t(ui, resp.id, resp.is_pointer_button_down_on());
+    ui.painter().rect_filled(
+        hl,
+        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        motion::lerp(pal.elevated, pal.accent_bg, seg_press),
+    );
     ui.painter().rect_stroke(
         hl,
         tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,

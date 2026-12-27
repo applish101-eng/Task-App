@@ -354,6 +354,13 @@ impl SutraApp {
         // s4 between the toolbar and the day headers / month grid:
         // the headers were crowding the controls above them.
         ui.add_space(tokens::S4);
+        // Week/Month/Day switch fades in (§3 view switch).
+        let cal_fade = crate::motion::enter_t(
+            ui.ctx(),
+            egui::Id::new(("cal_mode_anim", self.cal_mode)),
+            tokens::MOTION_VIEW_SECS,
+        );
+        ui.set_opacity(cal_fade);
         match self.cal_mode {
             0 => {
                 let days = self.week_days();

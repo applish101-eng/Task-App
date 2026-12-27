@@ -328,9 +328,10 @@ impl SutraApp {
                 self.schedule_anchor = add_days(self.schedule_anchor, -1);
             }
         }
-        // Settle on the target edge (instant when animations off).
+        // Settle on the target edge (Lively glide; Subtle and
+        // Off snap — Subtle is opacity only).
         if (self.schedule_offset - self.schedule_offset_target).abs() > 0.5 {
-            if self.animations {
+            if self.anim_mode.movement() {
                 let dt = ui.input(|i| i.stable_dt).min(0.05);
                 let t = 1.0 - (-dt * 14.0).exp();
                 self.schedule_offset +=
@@ -628,7 +629,7 @@ impl SutraApp {
                                                         inner_w
                                                             - 2.0
                                                                 * crate::tokens::S3,
-                                                        lifted,
+                                                        if lifted { 1.0 } else { 0.0 },
                                                     );
                                                 },
                                             );
@@ -752,8 +753,8 @@ impl SutraApp {
                     for card in &cards {
                         let done = card.status == "done";
                         // One ROW_H row, hover fades in; the
-                        // shared checkbox draws its tick and the
-                        // title strikes through (200ms).
+                        // shared checkbox pops/draws its tick
+                        // and the title strikes through (§3).
                         // Reserve scrollbar room so the priority
                         // dot at the right edge is never cut.
                         let (row_rect, row_resp) = ui.allocate_exact_size(
@@ -796,14 +797,15 @@ impl SutraApp {
                                 egui::pos2(hit.center().x, hit.center().y - 2.0),
                                 egui::vec2(16.0, 16.0),
                             );
-                            let check_t = components::paint_checkbox(
-                                ui,
-                                &pal,
-                                box_rect,
-                                done,
-                                cb_resp.hovered(),
-                                egui::Id::new(("task_check", &card.task_id)),
-                            );
+                            let (check_t, strike_phase) =
+                                components::paint_checkbox_task(
+                                    ui,
+                                    &pal,
+                                    box_rect,
+                                    done,
+                                    cb_resp.hovered(),
+                                    &card.task_id,
+                                );
                             if cb_resp.clicked() {
                                 toggle = Some(card.task_id.clone());
                             }
@@ -817,7 +819,7 @@ impl SutraApp {
                                 )
                                 .sense(egui::Sense::click()),
                             );
-                            let strike_t = ((check_t - 0.5) * 2.0).clamp(0.0, 1.0);
+                            let strike_t = strike_phase;
                             if strike_t > 0.0 {
                                 ui.painter().hline(
                                     resp.rect.left()

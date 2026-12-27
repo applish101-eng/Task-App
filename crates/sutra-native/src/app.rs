@@ -12,6 +12,7 @@ use sutra_db::{now_ms, BlockIn, BoardCard, BoardColumn, ConflictOut, Db, EventOu
 use crate::calendar::{today_ad, CalState};
 use crate::components;
 use crate::icons::Icon;
+use crate::motion::AnimMode;
 use crate::pomodoro::Pomodoro;
 use crate::theme::{self, Appearance, Palette};
 use crate::tokens;
@@ -511,12 +512,14 @@ pub struct SutraApp {
     /// away and the tab strip / window edges take over moving,
     /// maximising and resizing (main.rs + centre.rs).
     pub hide_title_bar: bool,
-    /// Settings → Appearance → Animations (Final Phase 5),
-    /// persisted in ui.layout, on by default. Off = every
-    /// change instant. The Windows reduced-motion setting is
-    /// not readable without a new dependency (see motion.rs),
-    /// so this toggle is the switch.
-    pub animations: bool,
+    /// Settings → Appearance → Animations: Off / Subtle /
+    /// Lively (Round 3 §3), default Lively, persisted in
+    /// ui.layout as `animations_mode` (the old Phase-5 boolean
+    /// migrates on→Lively, off→Off). The Windows
+    /// reduced-motion setting is not readable without a new
+    /// dependency (see motion.rs), so this setting is the
+    /// switch.
+    pub anim_mode: AnimMode,
     /// Displayed panel widths while they glide open/closed
     /// (200ms). None until the first frame snaps them to the
     /// saved state, so launch never animates.
@@ -796,10 +799,9 @@ impl SutraApp {
             left_width: tokens::LEFT_PANEL_DEFAULT,
             right_width: tokens::RIGHT_PANEL_DEFAULT,
             hide_title_bar: false,
-            // QA hook: SUTRA_ANIMATIONS=0|1 forces the toggle.
-            animations: std::env::var("SUTRA_ANIMATIONS")
-                .map(|v| v != "0")
-                .unwrap_or(true),
+            // QA hooks: SUTRA_ANIM_MODE=off|subtle|lively (or
+            // legacy SUTRA_ANIMATIONS=0|1) force the setting.
+            anim_mode: AnimMode::from_env().unwrap_or_default(),
             left_disp: None,
             right_disp: None,
             panel_closing: Vec::new(),
@@ -996,6 +998,11 @@ impl SutraApp {
         // decorations choice, so only a later toggle sends a
         // command (no first-frame title-bar flash either way).
         app.decorations_applied = Some(!app.hide_title_bar);
+        // QA hook: SUTRA_QA_TIMER=1 starts the focus timer so
+        // the running progress bar / 1s repaint can be checked.
+        if std::env::var("SUTRA_QA_TIMER").as_deref() == Ok("1") {
+            app.pomodoro.start();
+        }
         // QA hook: SUTRA_DETACH=<panel id> floats that panel over the
         // centre so detached rendering can be screenshot-verified.
         if let Ok(v) = std::env::var("SUTRA_DETACH") {
@@ -1586,9 +1593,14 @@ impl SutraApp {
                     .clamp(tokens::RIGHT_PANEL_MIN, tokens::RIGHT_PANEL_MAX);
                 self.hide_title_bar =
                     v["hide_title_bar"].as_bool().unwrap_or(false);
-                // Animations default on; QA env hook wins.
-                if std::env::var("SUTRA_ANIMATIONS").is_err() {
-                    self.animations = v["animations"].as_bool().unwrap_or(true);
+                // Animations: Off/Subtle/Lively, default
+                // Lively; the old boolean migrates (on→Lively,
+                // off→Off). QA env hook wins.
+                if AnimMode::from_env().is_none() {
+                    self.anim_mode = AnimMode::migrate(
+                        v["animations_mode"].as_str(),
+                        v["animations"].as_bool(),
+                    );
                 }
                 self.dark = v["dark"].as_bool().unwrap_or(false);
                 self.appearance = match v["appearance"].as_str() {
@@ -1798,7 +1810,9 @@ impl SutraApp {
             "left_width": self.left_width,
             "right_width": self.right_width,
             "hide_title_bar": self.hide_title_bar,
-            "animations": self.animations,
+            "animations_mode": self.anim_mode.name(),
+            // Kept in step for older builds reading ui.layout.
+            "animations": self.anim_mode.enabled(),
             "dark": self.dark,
             "appearance": if self.follow_system {
                 "system"
@@ -3285,7 +3299,19 @@ impl SutraApp {
                                         top: 0.0,
                                         bottom: tokens::S6,
                                     })
-                                    .show(ui, |ui| match self.settings_section {
+                                    .show(ui, |ui| {
+                                        // Section switch fades in
+                                        // (§3 view switch, opacity).
+                                        let fade = crate::motion::enter_t(
+                                            ui.ctx(),
+                                            egui::Id::new((
+                                                "settings_section",
+                                                self.settings_section.label(),
+                                            )),
+                                            tokens::MOTION_VIEW_SECS,
+                                        );
+                                        ui.set_opacity(fade);
+                                        match self.settings_section {
                                         SettingsSection::Editor => {
                                             self.settings_editor(ui, &pal)
                                         }
@@ -3303,6 +3329,7 @@ impl SutraApp {
                                         }
                                         SettingsSection::Shortcuts => {
                                             self.settings_shortcuts(ui, &pal)
+                                        }
                                         }
                                     });
                             });
@@ -3426,14 +3453,25 @@ impl SutraApp {
             }
         }
         ui.add_space(tokens::S4);
-        if components::checkbox(ui, pal, self.animations, "Animations") {
-            self.animations = !self.animations;
-            self.layout_dirty = true;
+        ui.label(
+            RichText::new("Animations")
+                .size(tokens::TYPE_UI.size)
+                .color(pal.text),
+        );
+        ui.add_space(tokens::S2);
+        if let Some(idx) =
+            components::segmented(ui, pal, &["Off", "Subtle", "Lively"], self.anim_mode.index())
+        {
+            let mode = AnimMode::from_index(idx);
+            if mode != self.anim_mode {
+                self.anim_mode = mode;
+                self.layout_dirty = true;
+            }
         }
         settings_helper(
             ui,
             pal,
-            "Smooth hover, panels and popups. Off makes every change instant.",
+            "Lively: views rise, rows slide, the tick pops. Subtle: fades only, shorter. Off: every change is instant.",
         );
         ui.add_space(tokens::S4);
         if components::checkbox(ui, pal, self.hide_title_bar, "Hide title bar") {

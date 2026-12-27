@@ -65,28 +65,45 @@ pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 pub const HIT_MIN: f32 = 28.0;
 
 // ---------------------------------------------------------------------------
-// Motion (Final Phase 5, skill §10): calm, light, ease-out.
-// Every duration lives here; motion.rs is the only consumer.
-// Animations never delay input and never shift layout on hover;
-// repaint happens only while something is moving.
+// Motion (Round 3 §3, skill §10): visible, ease-out, tiny
+// overshoot only on the tick pop and the kanban card drop.
+// Durations below are the Lively values from the §3 table;
+// Subtle scales them (motion::AnimMode) and drops movement,
+// Off is instant. Every duration lives here; motion.rs is the
+// only consumer. Animations never delay input, never shift
+// neighbours on hover; repaint only while something moves.
 // ---------------------------------------------------------------------------
 
-/// Buttons and rows: hover fade, press shade.
-pub const MOTION_HOVER_SECS: f32 = 0.100;
-/// Tabs and segmented controls: underline/highlight slides.
-pub const MOTION_SLIDE_SECS: f32 = 0.150;
-/// Popups and search: fade and a small rise.
-pub const MOTION_POPUP_SECS: f32 = 0.150;
-/// How far a popup rises as it fades in.
-pub const POPUP_RISE: f32 = S1;
-/// Panels and folders: smooth open and close.
-pub const MOTION_PANEL_SECS: f32 = 0.200;
-/// Checkbox: tick draws, then the text strikes through.
-pub const MOTION_CHECK_SECS: f32 = 0.200;
-/// Kanban drag: card lifts, others make room.
-pub const MOTION_DRAG_SECS: f32 = 0.150;
-/// Outline click: smooth scroll to the heading, at most this.
-pub const MOTION_SCROLL_SECS: f32 = 0.250;
+/// Hover row/card: fill fades in (card also lifts 2px).
+pub const MOTION_HOVER_SECS: f32 = 0.120;
+/// Press button: down 1px and darkens.
+pub const MOTION_PRESS_SECS: f32 = 0.080;
+/// Switch tab/view: content fades in and rises 8px.
+pub const MOTION_VIEW_SECS: f32 = 0.220;
+/// Tab underline slides to the new tab.
+pub const MOTION_TAB_SECS: f32 = 0.220;
+/// Segmented control: highlight slides between segments.
+pub const MOTION_SEGMENT_SECS: f32 = 0.180;
+/// Popups and search: fade and rise 8px.
+pub const MOTION_POPUP_SECS: f32 = 0.160;
+/// How far a popup/view rises as it fades in (Lively).
+pub const POPUP_RISE: f32 = S2;
+/// Drawer, side columns, folders: slide or unfold.
+pub const MOTION_PANEL_SECS: f32 = 0.240;
+/// Tick a to-do: pop, tick draws, strike, slide to Completed.
+pub const MOTION_CHECK_SECS: f32 = 0.450;
+/// Add a to-do: row opens from zero height, glows once.
+pub const MOTION_ADD_SECS: f32 = 0.250;
+/// Delete a to-do: fades and the gap closes.
+pub const MOTION_DELETE_SECS: f32 = 0.200;
+/// Kanban drag: lift, neighbours apart, settle on drop.
+pub const MOTION_DRAG_SECS: f32 = 0.180;
+/// Outline click: smooth scroll; heading flashes once.
+pub const MOTION_SCROLL_SECS: f32 = 0.300;
+/// Home opens: sections stagger 30ms apart, at most 6,
+/// 300ms total (last starts at 150ms, runs 150ms).
+pub const MOTION_STAGGER_STEP_SECS: f32 = 0.030;
+pub const MOTION_STAGGER_SECS: f32 = 0.150;
 
 // Side panels (Final Phase 3): drag the divider to resize, drag
 // well past the minimum to collapse to the rail. Widths and the

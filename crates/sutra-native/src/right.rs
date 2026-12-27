@@ -197,29 +197,48 @@ pub fn middle_height(available: f32, timer_reserve: f32) -> f32 {
 }
 
 impl SutraApp {
-    fn panel_data(&self) -> PanelData {
+    fn panel_data(&self, ctx: &egui::Context) -> PanelData {
         let selected_iso = self.selected_ad_iso();
         let today = today_ad();
         let today_iso = format!("{:04}-{:02}-{:02}", today.year, today.month, today.day);
-        let due_tasks = self
+        let mut due_tasks: Vec<(String, String, bool, Option<String>)> = self
             .tasks
             .iter()
             .filter(|t| t.due_date.as_deref() == Some(selected_iso.as_str()))
             .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", t.due_date.clone()))
             .collect();
-        let anytime = self
+        // Anytime holds a mid-tick row until its slide switch
+        // point (§3), like the centre lists.
+        let mut anytime: Vec<(String, String, bool, Option<String>)> = self
             .tasks
             .iter()
-            .filter(|t| t.due_date.is_none() && t.status != "done")
+            .filter(|t| {
+                t.due_date.is_none()
+                    && (t.status != "done"
+                        || crate::motion::tick_holding(ctx, &t.id))
+            })
             .take(6)
-            .map(|t| (t.id.clone(), t.title.clone(), false, None))
+            .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", None))
             .collect();
-        let today_tasks = self
+        let mut today_tasks: Vec<(String, String, bool, Option<String>)> = self
             .tasks
             .iter()
             .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
             .map(|t| (t.id.clone(), t.title.clone(), t.status == "done", t.due_date.clone()))
             .collect();
+        // Deleted ghosts fade in their old panel place (§3).
+        for (ghost, _) in crate::motion::delete_ghosts(ctx) {
+            let row = (ghost.id, ghost.title, ghost.done, ghost.due.clone());
+            if ghost.due.as_deref() == Some(selected_iso.as_str()) {
+                due_tasks.push(row.clone());
+            }
+            if ghost.due.as_deref() == Some(today_iso.as_str()) {
+                today_tasks.push(row.clone());
+            }
+            if ghost.due.is_none() && !ghost.done {
+                anytime.push(row);
+            }
+        }
         let today_events = self
             .events
             .iter()
@@ -266,7 +285,7 @@ impl SutraApp {
         // app.rs — exact_width, not egui's own panel resize, so
         // drag-to-collapse and the centre cap are exact.
         let pal = self.pal();
-        let data = self.panel_data();
+        let data = self.panel_data(ctx);
         let active = self.active_view();
         let stack = self.panel_stack.clone();
 
@@ -1431,7 +1450,7 @@ impl SutraApp {
 
     pub fn show_right_rail(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
-        let data = self.panel_data();
+        let data = self.panel_data(ctx);
         let active = self.active_view();
         let mut open = false;
         let mut it = PanelIntents::default();

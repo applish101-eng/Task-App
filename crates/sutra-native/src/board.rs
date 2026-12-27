@@ -270,12 +270,13 @@ pub fn task_card_face(
     done: bool,
     width: f32,
 ) {
-    task_card_face_lifted(ui, pal, title, priority, start, due, has_notes, done, width, false)
+    task_card_face_lifted(ui, pal, title, priority, start, due, has_notes, done, width, 0.0)
 }
 
-/// Card face; `lifted` is the drag state (Phase 5): deeper
-/// shadow and a stronger edge so the card reads as picked up
-/// while egui paints it following the pointer.
+/// Card face; `lift` is 0 at rest, ~0.4 on hover (§3: card
+/// lifts 2px with a soft shadow over 120ms) and 1 while
+/// dragging (deeper shadow, stronger edge, reads as picked
+/// up while egui paints it following the pointer).
 #[allow(clippy::too_many_arguments)]
 pub fn task_card_face_lifted(
     ui: &mut egui::Ui,
@@ -287,35 +288,24 @@ pub fn task_card_face_lifted(
     has_notes: bool,
     done: bool,
     width: f32,
-    lifted: bool,
+    lift: f32,
 ) {
-    let shadow = if lifted {
-        egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 8.0),
-            blur: 24.0,
-            spread: 0.0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, 140),
-        }
-    } else if pal.dark {
-        egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 1.0),
-            blur: 5.0,
-            spread: 0.0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, 70),
-        }
-    } else {
-        egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 1.0),
-            blur: 5.0,
-            spread: 0.0,
-            color: Color32::from_rgba_unmultiplied(40, 32, 24, 20),
-        }
+    let lift = lift.clamp(0.0, 1.0);
+    let shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 1.0 + 7.0 * lift),
+        blur: 5.0 + 19.0 * lift,
+        spread: 0.0,
+        color: if pal.dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, (70.0 + 70.0 * lift) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(40, 32, 24, (20.0 + 60.0 * lift) as u8)
+        },
     };
     egui::Frame::none()
-        .fill(if lifted { pal.elevated } else { pal.surface })
+        .fill(crate::motion::lerp(pal.surface, pal.elevated, lift))
         .stroke(egui::Stroke::new(
-            if lifted { 1.5_f32 } else { 1.0_f32 },
-            if lifted { pal.accent } else { pal.border },
+            1.0 + 0.5 * lift,
+            if lift > 0.6 { pal.accent } else { pal.border },
         ))
         .rounding(tokens::RADIUS_CARD)
         .shadow(shadow)
@@ -736,11 +726,28 @@ impl SutraApp {
         }
         ui.add_space(tokens::S3);
 
-        match self.board_mode {
-            1 => self.schedule_view(ui),
-            2 => self.list_view(ui),
-            _ => self.board_columns_view(ui),
-        }
+        // Switching Kanban/Schedule/List is a view switch
+        // (§3): fade + rise 8px, 220ms. Subtle fades only.
+        let mode_t = crate::motion::enter_t(
+            ui.ctx(),
+            egui::Id::new(("board_mode_anim", self.board_mode)),
+            tokens::MOTION_VIEW_SECS,
+        );
+        let mode_rise = if crate::motion::movement(ui.ctx()) {
+            (1.0 - mode_t) * tokens::POPUP_RISE
+        } else {
+            0.0
+        };
+        crate::motion::translate(ui, egui::vec2(0.0, mode_rise), |ui| {
+            ui.scope(|ui| {
+                ui.set_opacity(mode_t);
+                match self.board_mode {
+                    1 => self.schedule_view(ui),
+                    2 => self.list_view(ui),
+                    _ => self.board_columns_view(ui),
+                }
+            });
+        });
 
         // The detail editor + delete confirmations render once,
         // globally (main.rs), so opening a to-do from Calendar,
@@ -886,6 +893,12 @@ impl SutraApp {
             if let Some(db) = &self.db {
                 let _ = db.move_card(&card_id, &column_id, index);
             }
+            // Drop settle (§3: 180ms, tiny overshoot) + glow
+            // where the card lands.
+            crate::motion::start_glow(
+                ui.ctx(),
+                egui::Id::new(("card_settle", &card_id)),
+            );
             // Moving into/out of Done also ticked/unticked it.
             self.reload_board();
             self.reload_tasks();
@@ -1241,7 +1254,7 @@ impl SutraApp {
                                     } else {
                                         0.0
                                     };
-                                    let gap_h = crate::motion::value(
+                                    let gap_h = crate::motion::glide_travel(
                                         ui.ctx(),
                                         egui::Id::new(("col_gap", &col.id, slot)),
                                         gap_target,
@@ -1259,24 +1272,119 @@ impl SutraApp {
                                     let card_drag_id =
                                         egui::Id::new(("card", &card.card_id));
                                     let lifted = ui.ctx().is_being_dragged(card_drag_id);
-                                    let inner = ui.dnd_drag_source(
+                                    // Hover lift (§3: 2px + soft
+                                    // shadow, 120ms). Hover is read
+                                    // from last frame's response so
+                                    // the lift can wrap this frame's
+                                    // painting; layout never moves.
+                                    let hover_key =
+                                        egui::Id::new(("card_hovered", &card.card_id));
+                                    let was_hovered = ui
+                                        .ctx()
+                                        .data(|d| d.get_temp::<bool>(hover_key))
+                                        .unwrap_or(false);
+                                    let hover_t = crate::motion::hover_t(
+                                        ui,
                                         card_drag_id,
-                                        DragItem::Card(card.card_id.clone()),
+                                        was_hovered && !lifted,
+                                    );
+                                    // Added cards fade/rise in and
+                                    // glow once; a just-dropped card
+                                    // settles with tiny overshoot.
+                                    let (enter_o, enter_rise, enter_glow) =
+                                        match crate::motion::row_anim(
+                                            ui.ctx(),
+                                            &card.task_id,
+                                        ) {
+                                            Some((
+                                                crate::motion::RowAnimKind::Add,
+                                                t,
+                                            )) => {
+                                                let (h, o, g) =
+                                                    crate::motion::add_phases(
+                                                        t,
+                                                        crate::motion::mode(ui.ctx()),
+                                                    );
+                                                let rise = if crate::motion::movement(
+                                                    ui.ctx(),
+                                                ) {
+                                                    (1.0 - h) * tokens::POPUP_RISE
+                                                } else {
+                                                    0.0
+                                                };
+                                                (o, rise, g)
+                                            }
+                                            _ => (1.0, 0.0, 0.0),
+                                        };
+                                    let settle_id =
+                                        egui::Id::new(("card_settle", &card.card_id));
+                                    let settle_dy =
+                                        crate::motion::settle_dy(ui.ctx(), settle_id);
+                                    let glow = enter_glow.max(
+                                        crate::motion::glow_alpha(ui.ctx(), settle_id),
+                                    );
+                                    let lift = if lifted {
+                                        1.0
+                                    } else {
+                                        hover_t * 0.4
+                                    };
+                                    let dy = enter_rise + settle_dy
+                                        - if crate::motion::movement(ui.ctx()) {
+                                            2.0 * hover_t
+                                        } else {
+                                            0.0
+                                        };
+                                    let mut inner = None;
+                                    crate::motion::translate(
+                                        ui,
+                                        egui::vec2(0.0, dy),
                                         |ui| {
-                                            task_card_face_lifted(
-                                                ui,
-                                                pal,
-                                                &card.title,
-                                                &card.priority,
-                                                card.start_date.as_deref(),
-                                                card.due_date.as_deref(),
-                                                !card.description.trim().is_empty(),
-                                                card.status == "done",
-                                                card_content_w,
-                                                lifted,
-                                            );
+                                            ui.scope(|ui| {
+                                                ui.set_opacity(enter_o);
+                                                inner = Some(ui.dnd_drag_source(
+                                                    card_drag_id,
+                                                    DragItem::Card(
+                                                        card.card_id.clone(),
+                                                    ),
+                                                    |ui| {
+                                                        task_card_face_lifted(
+                                                            ui,
+                                                            pal,
+                                                            &card.title,
+                                                            &card.priority,
+                                                            card.start_date.as_deref(),
+                                                            card.due_date.as_deref(),
+                                                            !card
+                                                                .description
+                                                                .trim()
+                                                                .is_empty(),
+                                                            card.status == "done",
+                                                            card_content_w,
+                                                            lift,
+                                                        );
+                                                    },
+                                                ));
+                                            });
                                         },
                                     );
+                                    let inner = inner.expect("card rendered");
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            hover_key,
+                                            inner.response.hovered(),
+                                        )
+                                    });
+                                    if glow > 0.0 && !lifted {
+                                        ui.painter().rect_filled(
+                                            inner.response.rect,
+                                            tokens::RADIUS_CARD,
+                                            crate::motion::lerp(
+                                                egui::Color32::TRANSPARENT,
+                                                pal.accent,
+                                                glow * 0.35,
+                                            ),
+                                        );
+                                    }
                                     if lifted {
                                         // Placeholder where the card
                                         // was lifted from.
@@ -1332,7 +1440,7 @@ impl SutraApp {
                                 } else {
                                     0.0
                                 };
-                                let gap_h = crate::motion::value(
+                                let gap_h = crate::motion::glide_travel(
                                     ui.ctx(),
                                     egui::Id::new(("col_gap", &col.id, end_slot)),
                                     gap_target,
@@ -1959,13 +2067,17 @@ impl SutraApp {
         let screen = ctx.screen_rect();
         let mut do_undo = false;
         let mut dismiss = false;
+        // Toast fades and rises like other popups (§3).
+        let (fade, rise) =
+            crate::motion::popup_t(ctx, egui::Id::new("todo_undo_toast"));
         egui::Area::new(egui::Id::new("todo_undo_toast"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(
                 screen.left() + tokens::S4,
-                screen.bottom() - tokens::S8 - tokens::CONTROL_H,
+                screen.bottom() - tokens::S8 - tokens::CONTROL_H + rise,
             ))
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))
@@ -2390,7 +2502,9 @@ impl SutraApp {
         let pal = self.pal();
         let screen = ctx.screen_rect();
         let width = tokens::DRAWER_W.min(screen.width() - tokens::S8);
-        let slide = crate::motion::drawer_t(ctx, egui::Id::new("todo_drawer"));
+        // Drawer (§3: slide 240ms Lively, fade Subtle).
+        let (slide, drawer_opacity) =
+            crate::motion::drawer_t(ctx, egui::Id::new("todo_drawer"));
         let x = screen.right() - width + (1.0 - slide) * width;
         let drawer_rect = egui::Rect::from_min_size(
             egui::pos2(x, screen.top()),
@@ -2484,6 +2598,7 @@ impl SutraApp {
             .order(egui::Order::Middle)
             .fixed_pos(drawer_rect.min)
             .show(ctx, |ui| {
+                ui.set_opacity(drawer_opacity);
                 egui::Frame::none()
                     .fill(pal.elevated)
                     .stroke(egui::Stroke::new(1.0, pal.border))

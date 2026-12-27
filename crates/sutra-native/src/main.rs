@@ -51,7 +51,20 @@ impl eframe::App for SutraApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Motion system: publish the Animations setting and
         // advance the frame counter (popup fresh-open detection).
-        motion::begin_frame(ctx, self.animations);
+        motion::begin_frame(ctx, self.anim_mode);
+        // Row animations are diff-driven (add / tick / delete):
+        // feed the to-do list once per frame, before panels.
+        let snaps: Vec<motion::TaskSnap> = self
+            .tasks
+            .iter()
+            .map(|t| motion::TaskSnap {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                done: t.status == "done",
+                due: t.due_date.clone(),
+            })
+            .collect();
+        motion::sync_tasks(ctx, &snaps);
         // QA idle measurement: SUTRA_FRAME_LOG=<path> writes
         // "frames elapsed_s" once a second. Repaint must happen
         // only while something moves, so idle frames stay flat
@@ -174,9 +187,15 @@ impl eframe::App for SutraApp {
             let _ = self.flush_card_drawer();
         }
 
-        // Pomodoro runs on wall-clock time; just keep the UI fresh.
+        // Pomodoro runs on wall-clock time. The progress bar
+        // fills once per second (§3): repaint on the next
+        // whole-second boundary of the remaining time, not on
+        // a 200ms poll.
         if self.pomodoro.tick() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            let ms = self.pomodoro.remaining_now().as_millis() % 1000;
+            ctx.request_repaint_after(std::time::Duration::from_millis(
+                (ms as u64) + 20,
+            ));
         }
 
         // Sync: collect finished sessions and notice incoming changes.
@@ -198,7 +217,8 @@ impl eframe::App for SutraApp {
             self.right_width,
         );
 
-        // Panels glide open/closed over 200ms (Final Phase 5):
+        // Panels glide open/closed over 240ms (§3; Subtle
+        // snaps the width — opacity only):
         // the displayed width animates toward the target (saved
         // width or rail). While a divider is being dragged the
         // width follows the pointer exactly — no lag. First
@@ -211,11 +231,11 @@ impl eframe::App for SutraApp {
                 }
                 Some(_) if dragging => {
                     *disp = Some(target);
-                    let _ = motion::value(ctx, egui::Id::new(id), target, 0.001);
+                    let _ = motion::glide_travel(ctx, egui::Id::new(id), target, 0.001);
                     target
                 }
                 Some(_) => {
-                    let v = motion::value(
+                    let v = motion::glide_travel(
                         ctx,
                         egui::Id::new(id),
                         target,

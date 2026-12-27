@@ -301,6 +301,8 @@ pub struct OutlineState {
     /// Smooth scroll to a heading (Phase 5, ≤250ms):
     /// (from, to, start time) for the rendered/source offsets.
     jump_rnd: Option<(f32, f32, f64)>,
+    /// Heading flash (§3): (entry index, jump start time).
+    flash: Option<(usize, f64)>,
     jump_src: Option<(f32, f32, f64)>,
     /// Last frame's editor scroll offset, the jump's start.
     last_off: f32,
@@ -1094,23 +1096,24 @@ fn tab_drop_index(centres: &[f32], pointer_x: f32) -> usize {
 }
 
 /// The active tab's cream underline, sliding to the newly
-/// active tab over 150ms (Phase 5). Position and width glide
-/// in screen space; first sight snaps.
+/// active tab over 220ms (§3) with ease-out. Position and
+/// width glide in screen space; first sight snaps. Subtle
+/// snaps (opacity only).
 fn paint_tab_underline(ui: &egui::Ui, pal: &Palette, rects: &[Rect], active: usize) {
     let Some(target) = rects.get(active) else {
         return;
     };
-    let x = crate::motion::value(
+    let x = crate::motion::glide_travel(
         ui.ctx(),
         egui::Id::new("tab_underline_x"),
         target.left(),
-        tokens::MOTION_SLIDE_SECS,
+        tokens::MOTION_TAB_SECS,
     );
-    let w = crate::motion::value(
+    let w = crate::motion::glide_travel(
         ui.ctx(),
         egui::Id::new("tab_underline_w"),
         target.width(),
-        tokens::MOTION_SLIDE_SECS,
+        tokens::MOTION_TAB_SECS,
     );
     ui.painter().hline(
         x..=(x + w),
@@ -1161,17 +1164,48 @@ impl SutraApp {
                 // ---- active view ----
                 // Centre margin (Settings slider, default 44 px);
                 // the tab strip above stays full-bleed.
+                // Switch tab/view (§3): content fades in and
+                // rises 8px over 220ms while the underline
+                // slides. Home staggers its sections instead
+                // (home_view), so it is not double-faded.
+                // Visual-only: typing/clicks are never blocked
+                // or offset. Subtle fades only; Off is instant.
+                let view = self.active_view();
+                let view_key = match &view {
+                    TabView::Home => "home".to_string(),
+                    TabView::Tasks => "tasks".to_string(),
+                    TabView::Board => "board".to_string(),
+                    TabView::Calendar => "calendar".to_string(),
+                    TabView::Page(id) => format!("page:{id}"),
+                    TabView::Note(rel) => format!("note:{rel}"),
+                };
+                let (view_opacity, view_rise) = if view == TabView::Home {
+                    (1.0, 0.0)
+                } else {
+                    crate::motion::view_t(ui.ctx(), &view_key)
+                };
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(self.centre_margin, 0.0))
-                    .show(ui, |ui| match self.active_view() {
-                        TabView::Home => self.home_view(ui),
-                        TabView::Page(_) => self.page_view(ui),
-                        TabView::Note(_) => self.note_view(ui),
-                        TabView::Tasks => self.tasks_view(ui),
-                        TabView::Board => self.board_view(ui),
-                        TabView::Calendar => {
-                            self.calendar_view(ui);
-                        }
+                    .show(ui, |ui| {
+                        crate::motion::translate(
+                            ui,
+                            egui::vec2(0.0, view_rise),
+                            |ui| {
+                                ui.scope(|ui| {
+                                    ui.set_opacity(view_opacity);
+                                    match view {
+                                        TabView::Home => self.home_view(ui),
+                                        TabView::Page(_) => self.page_view(ui),
+                                        TabView::Note(_) => self.note_view(ui),
+                                        TabView::Tasks => self.tasks_view(ui),
+                                        TabView::Board => self.board_view(ui),
+                                        TabView::Calendar => {
+                                            self.calendar_view(ui);
+                                        }
+                                    }
+                                });
+                            },
+                        );
                     });
             });
     }
@@ -1547,9 +1581,10 @@ impl SutraApp {
         // where the gutter begins (below).
         let editor_rect = ui.available_rect_before_wrap();
         let gutter_fits = has_outline;
-        // Pending jump targets. With animations on, the editor
-        // glides to the heading over at most 250ms (Phase 5);
-        // off, it lands instantly as before.
+        // Pending jump targets (§3): Lively glides to the
+        // heading over 300ms and the heading flashes once;
+        // Subtle lands instantly and only flashes (opacity
+        // only); Off lands instantly with no flash.
         let rnd_targets = outline_targets(&outline.entries, &outline.rnd_pos);
         let (mut pending_rnd, mut pending_src) = (None, None);
         let now = ui.ctx().input(|i| i.time);
@@ -1557,7 +1592,7 @@ impl SutraApp {
             if let Some(entry) = outline.entries.get(idx) {
                 let to_rnd = rnd_targets.get(idx).copied();
                 let to_src = entry.line as f32 * tokens::TYPE_SOURCE.line_height;
-                if crate::motion::enabled(ui.ctx()) {
+                if crate::motion::movement(ui.ctx()) {
                     if let Some(to) = to_rnd {
                         outline.jump_rnd = Some((outline.last_off, to, now));
                     }
@@ -1565,6 +1600,9 @@ impl SutraApp {
                 } else {
                     pending_rnd = to_rnd;
                     pending_src = Some(to_src);
+                }
+                if crate::motion::enabled(ui.ctx()) {
+                    outline.flash = Some((idx, now));
                 }
             }
         }
@@ -1699,6 +1737,66 @@ impl SutraApp {
             outline.rnd_pos = cap_pos;
         }
         outline.last_off = cap_off;
+        // Heading flash (§3): one accent wash over the target
+        // heading line as the scroll lands. Starts as the
+        // glide nears the heading (or at once in Subtle),
+        // runs 300ms. Painted over the text at low alpha so
+        // the words stay readable throughout.
+        if let Some((idx, start)) = outline.flash {
+            let anim_mode = crate::motion::mode(ui.ctx());
+            let delay = if anim_mode.movement() {
+                tokens::MOTION_SCROLL_SECS * 0.6
+            } else {
+                0.0
+            };
+            let elapsed = (now - start) as f32 - delay;
+            let flash_secs = anim_mode.scaled(tokens::MOTION_SCROLL_SECS);
+            if elapsed > flash_secs {
+                outline.flash = None;
+            } else if elapsed >= 0.0 {
+                let alpha = crate::motion::flash_alpha(elapsed / flash_secs.max(0.001));
+                if alpha > 0.0 {
+                    if let Some(entry) = outline.entries.get(idx) {
+                        let target_y = if mode == EditorMode::Source {
+                            entry.line as f32 * tokens::TYPE_SOURCE.line_height
+                        } else {
+                            outline_targets(&outline.entries, &outline.rnd_pos)
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(0.0)
+                        };
+                        let line_h = match entry.level {
+                            1 => tokens::TYPE_H1.line_height,
+                            2 => tokens::TYPE_H2.line_height,
+                            _ => tokens::TYPE_H3.line_height,
+                        };
+                        let y = editor_rect.top() + target_y - cap_off;
+                        let flash_rect = Rect::from_min_size(
+                            egui::pos2(editor_rect.left(), y - tokens::S1),
+                            egui::vec2(
+                                (body_w - tokens::S4).max(0.0),
+                                line_h + tokens::S2,
+                            ),
+                        )
+                        .intersect(editor_rect);
+                        if flash_rect.height() > 0.0 {
+                            ui.painter().rect_filled(
+                                flash_rect,
+                                tokens::RADIUS_CONTROL,
+                                crate::motion::lerp(
+                                    egui::Color32::TRANSPARENT,
+                                    pal.accent,
+                                    alpha * 0.35,
+                                ),
+                            );
+                        }
+                    }
+                }
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
         if has_outline {
             self.outline_ui(ui, &pal, mode, editor_rect, gutter_fits, cap_off, &mut outline);
         }
@@ -2277,15 +2375,40 @@ impl SutraApp {
             .filter(|e| e.start_date == today_iso)
             .map(|e| e.title.clone())
             .collect();
-        let mut overdue: Vec<(String, String, Option<String>)> = self
+        // A row mid-tick (§3) stays in Overdue until the
+        // slide-to-Completed switch point, so the pop/draw/
+        // strike plays where the user ticked it; deleted
+        // ghosts fade in their old place.
+        let ctx = ui.ctx().clone();
+        let mut overdue: Vec<(String, String, Option<String>, bool)> = self
             .tasks
             .iter()
             .filter(|t| {
-                task_group(t.status == "done", t.due_date.as_deref(), &today_iso)
-                    == TaskGroup::Overdue
+                let done = t.status == "done";
+                task_group(done, t.due_date.as_deref(), &today_iso) == TaskGroup::Overdue
+                    || (done
+                        && crate::motion::tick_holding(&ctx, &t.id)
+                        && t.due_date.as_deref().is_some_and(|d| d < today_iso.as_str()))
             })
-            .map(|t| (t.id.clone(), t.title.clone(), t.due_date.clone()))
+            .map(|t| {
+                (
+                    t.id.clone(),
+                    t.title.clone(),
+                    t.due_date.clone(),
+                    t.status == "done",
+                )
+            })
             .collect();
+        for (ghost, _) in crate::motion::delete_ghosts(&ctx) {
+            if !ghost.done
+                && ghost
+                    .due
+                    .as_deref()
+                    .is_some_and(|d| d < today_iso.as_str())
+            {
+                overdue.push((ghost.id, ghost.title, ghost.due, false));
+            }
+        }
         overdue.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
         let overdue_total = overdue.len();
         // §2.4: at most 5 overdue rows, then "Show all".
@@ -2304,6 +2427,11 @@ impl SutraApp {
                 )
             })
             .collect();
+        for (ghost, _) in crate::motion::delete_ghosts(&ctx) {
+            if ghost.due.as_deref() == Some(today_iso.as_str()) {
+                due_today.push((ghost.id, ghost.title, ghost.done, ghost.due));
+            }
+        }
         due_today.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
         // B9: Recently opened lists vault notes only. Recents
         // entries are `note:<rel>`; bare ids are old SQLite
@@ -2361,6 +2489,9 @@ impl SutraApp {
                     })
                     .show(ui, |ui| {
                         components::canvas(ui, LIST_COL_W, |ui| {
+                            // Home opens (§3): sections stagger
+                            // 30ms apart, at most 6, 300ms total.
+                            crate::motion::stagger_section(ui, 0, |ui| {
                             ui.add_space(tokens::S4);
                             page_title(ui, &pal, "My Workspace", ui.available_width());
                             // §2.4 order: date, quick-add, Overdue,
@@ -2433,6 +2564,8 @@ impl SutraApp {
                                 }
                             });
                             ui.add_space(tokens::S3);
+                            });
+                            crate::motion::stagger_section(ui, 1, |ui| {
                             // Quick-add (§2.4): Enter creates a
                             // to-do due today, so it lands in the
                             // Today list below (and everywhere
@@ -2451,14 +2584,15 @@ impl SutraApp {
                                 act = Act::QuickAdd;
                                 quick_resp.request_focus();
                             }
-
+                            });
+                            crate::motion::stagger_section(ui, 2, |ui| {
                             // Overdue first: it is the work that
                             // needs attention, and "nothing
                             // scheduled" must never hide it.
                             if overdue_total > 0 {
                                 ui.add_space(tokens::S6);
                                 group_header(ui, &pal, "Overdue", overdue_total);
-                                for (id, title, due) in
+                                for (id, title, due, done) in
                                     overdue.iter().take(overdue_shown)
                                 {
                                     let meta = due.as_deref().and_then(due_label);
@@ -2467,9 +2601,9 @@ impl SutraApp {
                                         &pal,
                                         id,
                                         title,
-                                        false,
+                                        *done,
                                         meta.as_deref(),
-                                        due_state(false, due.as_deref(), &today_iso),
+                                        due_state(*done, due.as_deref(), &today_iso),
                                     );
                                     if let Some(new_done) = action.toggle {
                                         toggles.push((id.clone(), new_done));
@@ -2530,7 +2664,8 @@ impl SutraApp {
                                     }
                                 }
                             }
-
+                            });
+                            crate::motion::stagger_section(ui, 3, |ui| {
                             ui.add_space(tokens::S6);
                             group_header(
                                 ui,
@@ -2594,6 +2729,8 @@ impl SutraApp {
                                 });
                             }
 
+                            });
+                            crate::motion::stagger_section(ui, 4, |ui| {
                             ui.add_space(tokens::S6);
                             group_header(ui, &pal, "Recent notes", recents.len());
                             if recents.is_empty() {
@@ -2615,7 +2752,8 @@ impl SutraApp {
                                     act = Act::OpenNote(id.clone());
                                 }
                             }
-
+                            });
+                            crate::motion::stagger_section(ui, 5, |ui| {
                             ui.add_space(tokens::S6);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -2631,6 +2769,7 @@ impl SutraApp {
                                 }
                             });
                             ui.add_space(tokens::S6);
+                            });
                         });
                     });
             });
@@ -2778,17 +2917,39 @@ impl SutraApp {
             due: Option<String>,
             group: TaskGroup,
         }
+        // Tick sequence (§3): a row mid-tick holds its old
+        // group until the slide switch point, then opens in
+        // Completed (or back in its active group on untick).
+        // Deleted ghosts keep their old place while fading.
+        let ctx = ui.ctx().clone();
         let mut rows: Vec<Row> = self
             .tasks
             .iter()
-            .map(|t| Row {
-                id: t.id.clone(),
-                title: t.title.clone(),
-                done: t.status == "done",
-                due: t.due_date.clone(),
-                group: task_group(t.status == "done", t.due_date.as_deref(), &today_iso),
+            .map(|t| {
+                let done = t.status == "done";
+                let group = if crate::motion::tick_holding(&ctx, &t.id) {
+                    task_group(!done, t.due_date.as_deref(), &today_iso)
+                } else {
+                    task_group(done, t.due_date.as_deref(), &today_iso)
+                };
+                Row {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    done,
+                    due: t.due_date.clone(),
+                    group,
+                }
             })
             .collect();
+        for (ghost, _) in crate::motion::delete_ghosts(&ctx) {
+            rows.push(Row {
+                group: task_group(ghost.done, ghost.due.as_deref(), &today_iso),
+                id: ghost.id,
+                title: ghost.title,
+                done: ghost.done,
+                due: ghost.due,
+            });
+        }
         let order = |g: TaskGroup| match g {
             TaskGroup::Overdue => 0,
             TaskGroup::Today => 1,
