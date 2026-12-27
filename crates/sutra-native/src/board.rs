@@ -19,7 +19,41 @@ use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::tokens::{self, color, DueState};
 
-pub const COL_W: f32 = 248.0;
+/// Column width (§2.2: 240-280px, equal width, 12px gaps).
+/// 240 is what fits three full columns at 1365px with the
+/// default panels: 1365 - 232 left - 288 right - 2x44 centre
+/// margin = 757 available; 3x240 + 2x12 gaps = 744 <= 757.
+/// (248 needed 768 and clipped the third column.)
+pub const COL_W: f32 = 240.0;
+pub const COL_GAP: f32 = tokens::S3;
+
+/// How many full columns fit in `available` (§2.2 proof).
+pub fn columns_fit(available: f32, col_w: f32, gap: f32) -> usize {
+    if available < col_w {
+        return 0;
+    }
+    ((available + gap) / (col_w + gap)).floor() as usize
+}
+
+#[cfg(test)]
+mod column_fit_tests {
+    use super::{columns_fit, COL_GAP, COL_W};
+
+    #[test]
+    fn three_full_columns_at_1365_with_default_panels() {
+        assert!((240.0..=280.0).contains(&COL_W));
+        assert_eq!(COL_GAP, 12.0);
+        // 1365 window - 232 left - 288 right (default) - 2x44
+        // centre margin = 757 for the columns.
+        let available = 1365.0 - 232.0 - 288.0 - 2.0 * 44.0;
+        assert_eq!(available, 757.0);
+        assert!(3.0 * COL_W + 2.0 * COL_GAP <= available);
+        assert_eq!(columns_fit(available, COL_W, COL_GAP), 3);
+        // Narrow window: columns scroll instead of shrinking.
+        assert_eq!(columns_fit(292.0, COL_W, COL_GAP), 1);
+        assert_eq!(columns_fit(100.0, COL_W, COL_GAP), 0);
+    }
+}
 pub const PRIORITIES: [&str; 5] = ["none", "low", "medium", "high", "urgent"];
 pub const PRIORITY_LABELS: [&str; 5] = ["None", "Low", "Medium", "High", "Urgent"];
 
@@ -28,8 +62,9 @@ pub const PRIORITY_LABELS: [&str; 5] = ["None", "Low", "Medium", "High", "Urgent
 /// constants and the tab label — no other string surgery.
 pub const BOARD_TITLE: &str = "Kanban";
 pub const BOARD_VIEW_LABELS: [&str; 3] = ["Kanban", "Schedule", "List"];
-/// Toolbar geometry (Final Phase 3): view switcher left,
-/// Search/Priority/New card right, all 32px high.
+/// Toolbar geometry (§2.2): row 1 title/count left, New card
+/// right; row 2 view switcher left, Search/Priority right,
+/// all 32px high.
 const SWITCHER_W: f32 = 300.0;
 const SEARCH_W: f32 = 160.0;
 
@@ -45,8 +80,8 @@ mod toolbar_tests {
 
     #[test]
     fn toolbar_wraps_only_when_group_does_not_fit() {
-        // Typical group: 160 search + ~110 priority + ~92 new + gaps.
-        let group = 378.0;
+        // §2.2 row 2 group: 160 search + ~110 priority + gap.
+        let group = 278.0;
         assert!(!toolbar_wraps(773.0, group)); // 1365 window centre content
         assert!(!toolbar_wraps(SWITCHER_W + tokens::S4 + group, group));
         assert!(toolbar_wraps(SWITCHER_W + tokens::S4 + group - 1.0, group));
@@ -201,15 +236,15 @@ mod chip_wrap_tests {
 
     #[test]
     fn chips_wrap_instead_of_widening_the_card() {
-        // Urgent + due badge + Notes in a 248 column (224 content):
+        // Urgent + due badge + Notes in a 240 column (216 content):
         // the third chip wraps to its own row.
         let rows = wrap_chip_rows(&[62.0, 118.0, 58.0], card_content_width(COL_W), 8.0);
         assert_eq!(rows, vec![vec![0, 1], vec![2]]);
         // Everything fits: one row.
-        assert_eq!(wrap_chip_rows(&[50.0, 60.0], 224.0, 8.0), vec![vec![0, 1]]);
+        assert_eq!(wrap_chip_rows(&[50.0, 60.0], 216.0, 8.0), vec![vec![0, 1]]);
         // A single over-wide chip is capped to its own row.
-        assert_eq!(wrap_chip_rows(&[400.0, 50.0], 224.0, 8.0), vec![vec![0], vec![1]]);
-        assert!(wrap_chip_rows(&[], 224.0, 8.0).is_empty());
+        assert_eq!(wrap_chip_rows(&[400.0, 50.0], 216.0, 8.0), vec![vec![0], vec![1]]);
+        assert!(wrap_chip_rows(&[], 216.0, 8.0).is_empty());
     }
 
     #[test]
@@ -489,32 +524,30 @@ impl SutraApp {
         true
     }
 
-    /// "Add column" button, or the expanded name input + Add /
-    /// Cancel (Enter commits, Esc cancels). Rendered left to
-    /// right; the caller decides whether it sits on the title
-    /// row's right edge or on its own row. Returns (add, cancel).
+    /// Quiet "+ Add column" at the end of the columns (§2.2),
+    /// scrolling with them; expands to a name input + Add /
+    /// Cancel in a column-width slot (Enter commits, Esc
+    /// cancels). Returns (add, cancel).
     fn add_column_controls(
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        input_w: f32,
+        avail_h: f32,
     ) -> (bool, bool) {
         let mut add = false;
         let mut cancel = false;
-        if self.adding_column {
-            // Inside a right-to-left caller the row would flip;
-            // pin the reading order with an explicit layout.
-            ui.allocate_ui_with_layout(
-                egui::vec2(input_w + 144.0, tokens::CONTROL_H),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
+        ui.allocate_ui_with_layout(
+            egui::vec2(COL_W, avail_h),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = tokens::S2;
+                if self.adding_column {
                     let resp = components::text_input(
                         ui,
                         pal,
                         &mut self.new_column_text,
                         "Column name",
-                        input_w,
+                        COL_W,
                     );
                     if self.adding_column_focus {
                         resp.request_focus();
@@ -528,18 +561,21 @@ impl SutraApp {
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         cancel = true;
                     }
-                    if components::secondary_button(ui, pal, "Add").clicked() {
-                        add = true;
-                    }
-                    if components::secondary_button(ui, pal, "Cancel").clicked() {
-                        cancel = true;
-                    }
-                },
-            );
-        } else if components::secondary_button(ui, pal, "Add column").clicked() {
-            self.adding_column = true;
-            self.adding_column_focus = true;
-        }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
+                        if components::secondary_button(ui, pal, "Add").clicked() {
+                            add = true;
+                        }
+                        if components::secondary_button(ui, pal, "Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                } else if components::ghost_button(ui, pal, "+ Add column").clicked() {
+                    self.adding_column = true;
+                    self.adding_column_focus = true;
+                }
+            },
+        );
         (add, cancel)
     }
 
@@ -557,18 +593,12 @@ impl SutraApp {
         }
 
         ui.add_space(tokens::S4);
-        // ---- header ----
-        // Title + counts on the shared left edge; "Add column"
-        // (board mode only) sits on the title row's right edge so
-        // the toolbar row below holds exactly the switcher and
-        // the Search/Priority/New card group (Final Phase 3).
-        // The new-column input stays collapsed behind its button;
-        // expanding it at a narrow width puts it on its own row
-        // under the title instead of squeezing the title.
-        let avail = ui.available_width();
-        let mut add_column = false;
-        let mut cancel_add_column = false;
-        let adding_wide = self.adding_column && avail >= 640.0;
+        // ---- header (§2.2) ----
+        // Row 1: "Kanban" + card count on the left, New card on
+        // the right. Row 2 (toolbar below): view switcher left,
+        // Search + Priority right. No floating Add column: a
+        // quiet "+ Add column" sits at the end of the columns.
+        let mut create_new = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
@@ -587,46 +617,19 @@ impl SutraApp {
                     .color(pal.meta),
                 );
             });
-            if self.board_mode == 0 && (!self.adding_column || adding_wide) {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (add, cancel) = self.add_column_controls(ui, &pal, 170.0);
-                    add_column = add;
-                    cancel_add_column = cancel;
-                });
-            }
-        });
-        if self.board_mode == 0 && self.adding_column && !adding_wide {
-            ui.add_space(tokens::S2);
-            let input_w = (avail - 160.0).clamp(120.0, 170.0);
-            ui.horizontal(|ui| {
-                let (add, cancel) = self.add_column_controls(ui, &pal, input_w);
-                add_column = add;
-                cancel_add_column = cancel;
-            });
-        }
-        if cancel_add_column {
-            self.adding_column = false;
-            self.new_column_text.clear();
-        }
-        if add_column {
-            let name = self.new_column_text.trim().to_string();
-            if !name.is_empty() {
-                if let (Some(db), Some(board)) = (&self.db, &self.board_id) {
-                    let _ = db.add_board_column(board, &name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::primary_button(ui, &pal, "New card").clicked() {
+                    create_new = true;
                 }
-                self.new_column_text.clear();
-                self.reload_board();
-            }
-            self.adding_column = false;
-        }
+            });
+        });
         ui.add_space(tokens::S3);
 
-        // ---- toolbar (Final Phase 3) ----
-        // One row under the title: view switcher left, Search
-        // cards / Priority / New card right, every control 32px
-        // high. When the group no longer fits beside the
-        // switcher it wraps onto a second row, left aligned, in
-        // the same reading order.
+        // ---- toolbar row 2 (§2.2) ----
+        // View switcher left, Search cards / Priority right,
+        // every control 32px high. When the group no longer
+        // fits beside the switcher it wraps onto a second row,
+        // left aligned, in the same reading order.
         let filter_label = match &self.board_priority_filter {
             None => "Priority: All".to_string(),
             Some(p) => format!(
@@ -649,11 +652,7 @@ impl SutraApp {
                 .x
             }) + 24.0 // button side padding (components::painted_button)
         };
-        let group_w = SEARCH_W
-            + text_w(ui, &filter_label)
-            + text_w(ui, "New card")
-            + 2.0 * tokens::S2;
-        let mut create_new = false;
+        let group_w = SEARCH_W + text_w(ui, &filter_label) + tokens::S2;
         let mut cycle_priority = false;
         let wraps = toolbar_wraps(ui.available_width(), group_w);
         ui.horizontal(|ui| {
@@ -671,6 +670,15 @@ impl SutraApp {
                         if idx as u8 != self.board_mode {
                             self.board_mode = idx as u8;
                             self.layout_dirty = true;
+                            if self.board_mode == 1 {
+                                // §2.3: Schedule opens with
+                                // today in view.
+                                self.schedule_anchor =
+                                    crate::calendar::today_ad();
+                                self.schedule_offset = 0.0;
+                                self.schedule_offset_target = 0.0;
+                                self.schedule_wheel_acc = 0.0;
+                            }
                         }
                     }
                 },
@@ -678,10 +686,7 @@ impl SutraApp {
             if !wraps {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
-                    // Right-to-left: New card first lands rightmost.
-                    if components::primary_button(ui, &pal, "New card").clicked() {
-                        create_new = true;
-                    }
+                    // Right-to-left: Priority first lands rightmost.
                     if components::secondary_button(ui, &pal, &filter_label).clicked() {
                         cycle_priority = true;
                     }
@@ -708,9 +713,6 @@ impl SutraApp {
                 );
                 if components::secondary_button(ui, &pal, &filter_label).clicked() {
                     cycle_priority = true;
-                }
-                if components::primary_button(ui, &pal, "New card").clicked() {
-                    create_new = true;
                 }
             });
         }
@@ -805,6 +807,8 @@ struct ColIntents {
     move_col: Option<(String, i32)>,
     toggle_collapse: Option<String>,
     delete_task: Option<(String, String)>,
+    add_column: bool,
+    cancel_add_column: bool,
 }
 
 impl Default for ColIntents {
@@ -821,6 +825,8 @@ impl Default for ColIntents {
             move_col: None,
             toggle_collapse: None,
             delete_task: None,
+            add_column: false,
+            cancel_add_column: false,
         }
     }
 }
@@ -838,7 +844,12 @@ impl SutraApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S3;
+                    // §2.2: equal columns, 12px gaps. Column
+                    // titles sit above each column's own
+                    // vertical scroll area, so they stay visible
+                    // while its cards scroll; horizontally they
+                    // travel with their column.
+                    ui.spacing_mut().item_spacing.x = COL_GAP;
                     for (idx, col) in columns.iter().enumerate() {
                         if self.collapsed_columns.contains(&col.id) {
                             self.collapsed_column(ui, &pal, col, avail_h, &mut it);
@@ -846,6 +857,12 @@ impl SutraApp {
                             self.board_column(ui, &pal, col, idx, avail_h, &mut it);
                         }
                     }
+                    // §2.2: quiet "+ Add column" after the last
+                    // column, scrolling with them.
+                    let (add, cancel) =
+                        self.add_column_controls(ui, &pal, avail_h);
+                    it.add_column = add;
+                    it.cancel_add_column = cancel;
                 });
             });
         // Edge fade cue: when columns continue off-screen, the cut
@@ -928,6 +945,21 @@ impl SutraApp {
         }
         if let Some((task_id, title)) = it.delete_task {
             self.pending_delete_todo = Some((task_id, title));
+        }
+        if it.cancel_add_column {
+            self.adding_column = false;
+            self.new_column_text.clear();
+        }
+        if it.add_column {
+            let name = self.new_column_text.trim().to_string();
+            if !name.is_empty() {
+                if let (Some(db), Some(board)) = (&self.db, &self.board_id) {
+                    let _ = db.add_board_column(board, &name);
+                }
+                self.new_column_text.clear();
+                self.reload_board();
+            }
+            self.adding_column = false;
         }
     }
 

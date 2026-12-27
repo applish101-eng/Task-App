@@ -12,6 +12,7 @@ use crate::board::{task_card_face_lifted, DragItem};
 use crate::components;
 use crate::icons::Icon;
 use crate::theme::Palette;
+use crate::tokens;
 
 // --- Gregorian day arithmetic (Howard Hinnant's civil algorithms) ---
 
@@ -60,60 +61,110 @@ const MONTHS: [&str; 12] = [
 ];
 
 const DAY_W: f32 = 214.0;
+const DAY_GAP: f32 = tokens::S3;
+/// Day columns rendered from the anchor day forward; arrows /
+/// wheel at either end shift the anchor one day, so navigation
+/// is unbounded while the rendered range stays bounded.
+const SCHEDULE_DAYS: i64 = 28;
+/// One mouse-wheel notch of raw scroll delta (egui line speed).
+const WHEEL_STEP: f32 = 40.0;
+
+/// Settle an offset on a column edge (§2.3): nearest multiple
+/// of the column step, clamped to [0, max]; the far end rests
+/// flush with the last column's right edge.
+pub fn snap_offset(offset: f32, step: f32, max: f32) -> f32 {
+    if max <= 0.0 || offset <= 0.0 {
+        return 0.0;
+    }
+    if offset >= max {
+        return max;
+    }
+    ((offset / step).round() * step).clamp(0.0, max)
+}
+
+/// Accumulate raw wheel delta into whole one-day steps (§2.3):
+/// one notch = one day; trackpad dribbles add up. Returns
+/// (steps, leftover accumulator). Positive = later days.
+pub fn wheel_steps(acc: f32, delta: f32) -> (i32, f32) {
+    let mut acc = acc + delta;
+    let mut steps = 0;
+    while acc >= WHEEL_STEP {
+        steps += 1;
+        acc -= WHEEL_STEP;
+    }
+    while acc <= -WHEEL_STEP {
+        steps -= 1;
+        acc += WHEEL_STEP;
+    }
+    (steps, acc)
+}
+
+/// §2.3: the Overdue column hides when empty.
+pub fn overdue_column_visible(overdue_count: usize) -> bool {
+    overdue_count > 0
+}
+
+/// §2.3: completed items stay out of Unscheduled unless
+/// "Show completed" is on.
+pub fn unscheduled_shows(done: bool, show_completed: bool) -> bool {
+    !done || show_completed
+}
+
+#[cfg(test)]
+mod schedule_snap_tests {
+    use super::{overdue_column_visible, snap_offset, unscheduled_shows, wheel_steps};
+
+    #[test]
+    fn offset_settles_on_a_column_edge() {
+        let step = 226.0; // DAY_W + 12 gap
+        let max = 6011.0;
+        assert_eq!(snap_offset(0.0, step, max), 0.0);
+        assert_eq!(snap_offset(100.0, step, max), 0.0);
+        assert_eq!(snap_offset(120.0, step, max), step);
+        assert_eq!(snap_offset(226.0 * 3.0 + 40.0, step, max), step * 3.0);
+        assert_eq!(snap_offset(99999.0, step, max), max);
+        assert_eq!(snap_offset(-50.0, step, max), 0.0);
+        assert_eq!(snap_offset(500.0, step, 0.0), 0.0);
+    }
+
+    #[test]
+    fn one_wheel_notch_moves_one_day() {
+        assert_eq!(wheel_steps(0.0, 40.0), (1, 0.0));
+        assert_eq!(wheel_steps(0.0, -40.0), (-1, 0.0));
+        // Trackpad dribbles accumulate to a whole step.
+        let (steps, acc) = wheel_steps(0.0, 15.0);
+        assert_eq!((steps, acc), (0, 15.0));
+        assert_eq!(wheel_steps(acc, 25.0), (1, 0.0));
+        // Fast spin: three notches, three days.
+        assert_eq!(wheel_steps(0.0, 120.0), (3, 0.0));
+    }
+
+    #[test]
+    fn overdue_column_hides_when_empty() {
+        assert!(!overdue_column_visible(0));
+        assert!(overdue_column_visible(1));
+    }
+
+    #[test]
+    fn completed_hidden_from_unscheduled_unless_shown() {
+        assert!(unscheduled_shows(false, false));
+        assert!(!unscheduled_shows(true, false));
+        assert!(unscheduled_shows(true, true));
+        assert!(unscheduled_shows(false, true));
+    }
+}
 
 impl SutraApp {
     pub fn schedule_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let today = crate::calendar::today_ad();
         let today_iso = iso_of(today);
-        let anchor = self.schedule_anchor;
-        let sunday = add_days(anchor, -(weekday_of(anchor) as i64));
-        let saturday = add_days(sunday, 6);
 
-        // ---- week navigation ----
-        let mut nav: i64 = 0;
-        let mut go_today = false;
-        ui.horizontal(|ui| {
-            if components::icon_button(ui, &pal, Icon::ChevronLeft, "Previous week").clicked() {
-                nav = -7;
-            }
-            if components::secondary_button(ui, &pal, "Today").clicked() {
-                go_today = true;
-            }
-            if components::icon_button(ui, &pal, Icon::ChevronRight, "Next week").clicked() {
-                nav = 7;
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!(
-                    "{} {} – {} {} {}",
-                    sunday.day,
-                    MONTHS[(sunday.month - 1) as usize],
-                    saturday.day,
-                    MONTHS[(saturday.month - 1) as usize],
-                    saturday.year
-                ))
-                .size(15.0)
-                .strong()
-                .color(pal.text),
-            );
-            if let (Ok(bs0), Ok(bs1)) = (ad_to_bs(sunday), ad_to_bs(saturday)) {
-                ui.label(
-                    RichText::new(format!("{} – {}", format_bs_en(bs0), format_bs_en(bs1)))
-                        .size(12.5)
-                        .color(pal.secondary),
-                );
-            }
-        });
-        if nav != 0 {
-            self.schedule_anchor = add_days(anchor, nav);
-        }
-        if go_today {
-            self.schedule_anchor = today;
-        }
-        ui.add_space(8.0);
-
-        // ---- overdue strip ----
+        // §2.3 columns, in order: Overdue first (hidden when
+        // empty), Unscheduled, then day columns from the anchor
+        // day forward. Opening Schedule resets the anchor to
+        // today at offset 0 (board_view), so today is in view
+        // beside Overdue/Unscheduled.
         let overdue: Vec<sutra_db::TaskOut> = self
             .tasks
             .iter()
@@ -123,116 +174,238 @@ impl SutraApp {
             })
             .cloned()
             .collect();
-        let mut open_task: Option<String> = None;
-        if !overdue.is_empty() {
-            // B7 (step-1 minimal; the Overdue column is step 2
-            // §2.3): a compact strip, not a large clay block.
-            // Quiet faint ground, "Overdue" + small clay count,
-            // chips wrap to the next line (capped to the strip
-            // width) instead of running off the right edge cut.
-            // The chip area caps at two rows and scrolls inside
-            // so many overdue items cannot grow the strip.
-            egui::Frame::none()
-                .fill(pal.faint)
-                .rounding(crate::theme::R_MD)
-                .inner_margin(egui::Margin::symmetric(
-                    crate::tokens::S3,
-                    crate::tokens::S2,
-                ))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = crate::tokens::S2;
-                        ui.label(
-                            RichText::new("Overdue")
-                                .size(crate::tokens::TYPE_UI.size)
-                                .strong()
-                                .color(pal.text),
-                        );
-                        let badge = crate::tokens::due_badge(
-                            crate::tokens::DueState::Overdue2Plus,
-                            pal.dark,
-                        );
-                        components::badge_pill(
-                            ui,
-                            badge.bg,
-                            badge.fg,
-                            &format!("{}", overdue.len()),
-                        );
-                    });
-                    ui.add_space(crate::tokens::S2);
-                    let strip_w = ui.available_width();
-                    egui::ScrollArea::vertical()
-                        .id_salt("overdue_scroll")
-                        .max_height(2.0 * crate::tokens::CONTROL_H + crate::tokens::S2)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(
-                                    crate::tokens::S2,
-                                    crate::tokens::S2,
-                                );
-                                for t in &overdue {
-                                    let label = match &t.due_date {
-                                        Some(d) => crate::board::due_label(d)
-                                            .map(|l| format!("{} \u{00b7} {}", t.title, l))
-                                            .unwrap_or_else(|| t.title.clone()),
-                                        None => t.title.clone(),
-                                    };
-                                    if components::chip_button_capped(
-                                        ui,
-                                        &pal,
-                                        &label,
-                                        false,
-                                        Some(pal.surface),
-                                        strip_w,
-                                    )
-                                    .clicked()
-                                    {
-                                        open_task = Some(t.id.clone());
-                                    }
-                                }
-                            });
-                        });
-                });
-            ui.add_space(12.0);
-        }
-
-        // ---- day columns ----
+        let show_overdue = overdue_column_visible(overdue.len());
         let unscheduled: Vec<sutra_db::TaskOut> = self
             .tasks
             .iter()
-            .filter(|t| t.due_date.is_none())
+            .filter(|t| {
+                t.due_date.is_none()
+                    && unscheduled_shows(
+                        t.status == "done",
+                        self.schedule_show_completed,
+                    )
+            })
             .cloned()
             .collect();
-        let mut reschedule: Option<(String, Option<String>)> = None; // task, new due
-        // Some(None) = add in Unscheduled, Some(Some(iso)) = that day.
+
+        let step = DAY_W + DAY_GAP;
+        let leading = if show_overdue { 2 } else { 1 }; // + Unscheduled
+        let n_cols = leading + SCHEDULE_DAYS as usize;
+        let content_w = n_cols as f32 * DAY_W + (n_cols - 1) as f32 * DAY_GAP;
+        let viewport_w = ui.available_width();
+        let max_offset = (content_w - viewport_w).max(0.0);
+        self.schedule_offset_target =
+            snap_offset(self.schedule_offset_target, step, max_offset);
+        self.schedule_offset = self.schedule_offset.clamp(0.0, max_offset);
+
+        // ---- navigation: arrows / wheel / keyboard move one
+        // day at a time and settle on a column edge (§2.3) ----
+        let mut step_delta: i32 = 0;
+        let mut go_today = false;
+        // First day column at (or nearest) the left edge, for
+        // the range label.
+        let first_col = (self.schedule_offset_target / step).round() as i64;
+        let first_day = add_days(
+            self.schedule_anchor,
+            (first_col - leading as i64).max(0),
+        );
+        let last_label_day = add_days(first_day, 6);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S2;
+            if components::icon_button(ui, &pal, Icon::ChevronLeft, "Previous day").clicked() {
+                step_delta -= 1;
+            }
+            if components::secondary_button(ui, &pal, "Today").clicked() {
+                go_today = true;
+            }
+            if components::icon_button(ui, &pal, Icon::ChevronRight, "Next day").clicked() {
+                step_delta += 1;
+            }
+            ui.add_space(tokens::S2);
+            ui.label(
+                RichText::new(format!(
+                    "{} {} – {} {} {}",
+                    first_day.day,
+                    MONTHS[(first_day.month - 1) as usize],
+                    last_label_day.day,
+                    MONTHS[(last_label_day.month - 1) as usize],
+                    last_label_day.year
+                ))
+                .size(tokens::TYPE_H3.size)
+                .strong()
+                .color(pal.text),
+            );
+            if let (Ok(bs0), Ok(bs1)) = (ad_to_bs(first_day), ad_to_bs(last_label_day)) {
+                ui.label(
+                    RichText::new(format!("{} – {}", format_bs_en(bs0), format_bs_en(bs1)))
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.secondary),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::checkbox(
+                    ui,
+                    &pal,
+                    self.schedule_show_completed,
+                    "Show completed",
+                ) {
+                    self.schedule_show_completed = !self.schedule_show_completed;
+                    self.layout_dirty = true;
+                }
+            });
+        });
+        ui.add_space(tokens::S2);
+
+        // Keyboard arrows (not while typing in a field).
+        if !ui.ctx().wants_keyboard_input() {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                step_delta += 1;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                step_delta -= 1;
+            }
+        }
+        // Mouse wheel over the columns: one notch, one day.
+        // Consume the delta so neither the horizontal area nor
+        // a column's card list also scrolls; column lists keep
+        // their scrollbar. Not while dragging a card.
+        let columns_rect = ui.available_rect_before_wrap();
+        let pointer = ui.ctx().pointer_latest_pos();
+        let dragging = egui::DragAndDrop::payload::<DragItem>(ui.ctx()).is_some();
+        if !dragging && pointer.is_some_and(|pos| columns_rect.contains(pos)) {
+            let raw = ui.ctx().input_mut(|i| {
+                let raw = i.raw_scroll_delta;
+                i.raw_scroll_delta = egui::Vec2::ZERO;
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                raw
+            });
+            // Wheel down / right (negative egui delta) = later days.
+            let forward = -(raw.x + raw.y);
+            if forward != 0.0 {
+                let (steps, acc) = wheel_steps(self.schedule_wheel_acc, forward);
+                // One day per frame at most: some platforms
+                // report a notch as several lines (or a
+                // press+release pair) in a single frame, and
+                // §2.3 moves one day at a time. A fast spin
+                // still steps once per frame.
+                let dir = steps.signum();
+                let now = ui.ctx().input(|i| i.time);
+                let (last_t, last_dir) = self.schedule_wheel_last;
+                if steps != 0 && dir == last_dir && now - last_t < 0.09 {
+                    // Press+release pair for one notch.
+                    self.schedule_wheel_acc = 0.0;
+                } else if steps != 0 {
+                    self.schedule_wheel_last = (now, dir);
+                    self.schedule_wheel_acc =
+                        if steps.abs() > 1 { 0.0 } else { acc };
+                    step_delta += dir;
+                } else {
+                    self.schedule_wheel_acc = acc;
+                }
+            }
+        }
+
+        if go_today {
+            self.schedule_anchor = today;
+            self.schedule_offset_target = 0.0;
+            self.schedule_wheel_acc = 0.0;
+        }
+        // Apply one-day steps: move the settled offset; at
+        // either end shift the anchor day instead, so arrows
+        // and wheel navigate without bound.
+        for _ in 0..step_delta.unsigned_abs() {
+            if step_delta > 0 {
+                if self.schedule_offset_target < max_offset - 0.5 {
+                    self.schedule_offset_target =
+                        snap_offset(self.schedule_offset_target + step, step, max_offset);
+                } else {
+                    self.schedule_anchor = add_days(self.schedule_anchor, 1);
+                }
+            } else if self.schedule_offset_target > 0.5 {
+                self.schedule_offset_target =
+                    snap_offset(self.schedule_offset_target - step, step, max_offset);
+            } else {
+                self.schedule_anchor = add_days(self.schedule_anchor, -1);
+            }
+        }
+        // Settle on the target edge (instant when animations off).
+        if (self.schedule_offset - self.schedule_offset_target).abs() > 0.5 {
+            if self.animations {
+                let dt = ui.input(|i| i.stable_dt).min(0.05);
+                let t = 1.0 - (-dt * 14.0).exp();
+                self.schedule_offset +=
+                    (self.schedule_offset_target - self.schedule_offset) * t;
+                if (self.schedule_offset - self.schedule_offset_target).abs() <= 0.5 {
+                    self.schedule_offset = self.schedule_offset_target;
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                self.schedule_offset = self.schedule_offset_target;
+            }
+        } else {
+            self.schedule_offset = self.schedule_offset_target;
+        }
+
+        // ---- columns ----
+        let mut open_task: Option<String> = None;
+        let mut reschedule: Option<(String, Option<String>)> = None;
         let mut add_to: Option<Option<String>> = None;
         let mut delete_task: Option<(String, String)> = None;
         let avail_h = ui.available_height();
+        let anchor = self.schedule_anchor;
 
         let sched_out = egui::ScrollArea::horizontal()
             .id_salt("schedule_hscroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
+            .horizontal_scroll_offset(self.schedule_offset)
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    // Unscheduled column (drop target clears the date).
+                    ui.spacing_mut().item_spacing.x = DAY_GAP;
+                    if show_overdue {
+                        // Same style as the day columns, small
+                        // clay count; cards drag out to a day,
+                        // but it is not a drop target and has
+                        // no add input (a new to-do cannot be
+                        // born overdue).
+                        self.schedule_column(
+                            ui,
+                            &pal,
+                            "Overdue",
+                            "Due before today",
+                            "overdue",
+                            None,
+                            &overdue,
+                            avail_h,
+                            true,
+                            false,
+                            false,
+                            &mut open_task,
+                            &mut reschedule,
+                            &mut add_to,
+                            &mut delete_task,
+                        );
+                    }
                     self.schedule_column(
                         ui,
                         &pal,
                         "Unscheduled",
                         "No date",
+                        "none",
                         None,
                         &unscheduled,
                         avail_h,
+                        false,
+                        true,
+                        true,
                         &mut open_task,
                         &mut reschedule,
                         &mut add_to,
                         &mut delete_task,
                     );
-                    for i in 0..7 {
-                        let day = add_days(sunday, i);
+                    for i in 0..SCHEDULE_DAYS {
+                        let day = add_days(anchor, i);
                         let iso = iso_of(day);
                         let day_tasks: Vec<sutra_db::TaskOut> = self
                             .tasks
@@ -245,11 +418,15 @@ impl SutraApp {
                         self.schedule_column(
                             ui,
                             &pal,
-                            WEEKDAYS[i as usize],
+                            WEEKDAYS[weekday_of(day)],
                             &format!("{ad_label} · {bs_label}"),
+                            &iso.clone(),
                             Some(iso),
                             &day_tasks,
                             avail_h,
+                            false,
+                            true,
+                            true,
                             &mut open_task,
                             &mut reschedule,
                             &mut add_to,
@@ -258,6 +435,14 @@ impl SutraApp {
                     }
                 });
             });
+        // Scrollbar drag: follow it, then settle on an edge.
+        if ui.ctx().input(|i| i.pointer.any_down())
+            && (sched_out.state.offset.x - self.schedule_offset).abs() > 1.0
+        {
+            self.schedule_offset = sched_out.state.offset.x.clamp(0.0, max_offset);
+            self.schedule_offset_target =
+                snap_offset(self.schedule_offset, step, max_offset);
+        }
 
         let sched_max = (sched_out.content_size.x - sched_out.inner_rect.width()).max(0.0);
         if sched_out.state.offset.x < sched_max - 0.5 {
@@ -302,9 +487,13 @@ impl SutraApp {
         pal: &Palette,
         title: &str,
         subtitle: &str,
+        key: &str,
         iso: Option<String>,
         tasks: &[sutra_db::TaskOut],
         avail_h: f32,
+        clay_count: bool,
+        show_add: bool,
+        droppable: bool,
         open_task: &mut Option<String>,
         reschedule: &mut Option<(String, Option<String>)>,
         add_to: &mut Option<Option<String>>,
@@ -356,7 +545,22 @@ impl SutraApp {
                                             pal.text
                                         }),
                                 );
-                                components::count_badge(ui, pal, tasks.len());
+                                if clay_count {
+                                    // §2.3: small clay count on
+                                    // the Overdue column.
+                                    let badge = crate::tokens::due_badge(
+                                        crate::tokens::DueState::Overdue2Plus,
+                                        pal.dark,
+                                    );
+                                    components::badge_pill(
+                                        ui,
+                                        badge.bg,
+                                        badge.fg,
+                                        &format!("{}", tasks.len()),
+                                    );
+                                } else {
+                                    components::count_badge(ui, pal, tasks.len());
+                                }
                             },
                         );
                         ui.add_space(crate::tokens::S1);
@@ -374,10 +578,7 @@ impl SutraApp {
                             ui,
                             |ui| {
                                 egui::ScrollArea::vertical()
-                                    .id_salt(format!(
-                                        "sched_scroll_{}",
-                                        iso.as_deref().unwrap_or("none")
-                                    ))
+                                    .id_salt(format!("sched_scroll_{key}"))
                                     .max_height((avail_h - reserve).max(80.0))
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
@@ -387,7 +588,11 @@ impl SutraApp {
                                             // A message, not an input:
                                             // plain text, no box.
                                             ui.label(
-                                                RichText::new("Nothing scheduled.")
+                                                RichText::new(if key == "none" {
+                                                    "No unscheduled to-dos."
+                                                } else {
+                                                    "Nothing scheduled."
+                                                })
                                                     .size(
                                                         crate::tokens::TYPE_CAPTION
                                                             .size,
@@ -460,27 +665,24 @@ impl SutraApp {
                                     });
                             },
                         );
-                        if hover.is_some() {
+                        if droppable && hover.is_some() {
                             ui.painter().rect_stroke(
                                 zone.response.rect,
                                 crate::tokens::RADIUS_CARD,
                                 egui::Stroke::new(1.5, pal.accent),
                             );
                         }
-                        if let Some(payload) =
-                            released
-                        {
-                            if let DragItem::Task(task_id) = &*payload {
-                                *reschedule = Some((task_id.clone(), iso.clone()));
+                        if droppable {
+                            if let Some(payload) = released {
+                                if let DragItem::Task(task_id) = &*payload {
+                                    *reschedule = Some((task_id.clone(), iso.clone()));
+                                }
                             }
                         }
 
-                        {
+                        if show_add {
                             ui.add_space(crate::tokens::S2);
-                            let key = format!(
-                                "sched_{}",
-                                iso.as_deref().unwrap_or("none")
-                            );
+                            let key = format!("sched_{key}");
                             let text = self.new_card_text.entry(key).or_default();
                             // Shared input: 32 high, 12 side
                             // padding, placeholder centred.

@@ -524,7 +524,19 @@ pub struct SutraApp {
     pub board_priority_filter: Option<String>,
     pub collapsed_columns: std::collections::HashSet<String>,
     pub creating_card: Option<String>, // column id preselected in create mode
-    pub schedule_anchor: AdDate,       // any day in the displayed schedule week
+    pub schedule_anchor: AdDate,       // first day column in Schedule (§2.3)
+    /// Schedule (§2.3): completed to-dos hidden from Unscheduled
+    /// unless this is on. Persisted in `ui.layout`.
+    pub schedule_show_completed: bool,
+    /// Schedule horizontal scroll: current offset and the
+    /// column-edge target it settles on (§2.3 snap).
+    pub schedule_offset: f32,
+    pub schedule_offset_target: f32,
+    /// Accumulated raw wheel delta toward the next one-day step.
+    pub schedule_wheel_acc: f32,
+    /// Last accepted wheel step (time, direction): coalesces
+    /// press+release wheel pairs some platforms report.
+    pub schedule_wheel_last: (f64, i32),
     // Card detail editor (open card = task id)
     pub open_card: Option<String>,
     pub card_title_buf: String,
@@ -800,6 +812,11 @@ impl SutraApp {
             collapsed_columns: std::collections::HashSet::new(),
             creating_card: None,
             schedule_anchor: today,
+            schedule_show_completed: false,
+            schedule_offset: 0.0,
+            schedule_offset_target: 0.0,
+            schedule_wheel_acc: 0.0,
+            schedule_wheel_last: (0.0, 0),
             open_card: None,
             card_title_buf: String::new(),
             card_notes_buf: String::new(),
@@ -1476,6 +1493,8 @@ impl SutraApp {
                 if let Some(m) = v["cal_mode"].as_u64() {
                     self.cal_mode = (m as u8).min(2);
                 }
+                self.schedule_show_completed =
+                    v["schedule_show_completed"].as_bool().unwrap_or(false);
                 if let Some(w) = v["editor_width"].as_f64() {
                     self.editor_width = (w as f32).clamp(560.0, 1000.0);
                 }
@@ -1672,6 +1691,7 @@ impl SutraApp {
             },
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
+            "schedule_show_completed": self.schedule_show_completed,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
             "editor_default_view": self.editor_default_mode.name(),
