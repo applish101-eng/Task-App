@@ -1,0 +1,3947 @@
+//! Continuous live-preview editor (replaces block controls).
+//!
+//! One egui TextEdit over a *display* buffer: Markdown symbols
+//! are hidden on every line except the cursor line (verbatim
+//! there), content is formatted via a custom layouter. A char
+//! map translates display <-> source indices; edits made by
+//! the TextEdit are diff-synced back into the source, so
+//! untouched lines are never reformatted (plain `.md` stays
+//! the record, `[[Title]]` wikilinks included).
+//!
+//! Honest limits of the single-surface approach:
+//! - Images that own their line render in a fixed-height
+//!   (168px) row with the texture painted over the placeholder
+//!   text; the row keeps its height on the cursor line too, so
+//!   entering/leaving the line never shifts following text.
+//!   Inline images inside a paragraph stay a `■ alt`
+//!   placeholder (no overlay mid-line).
+//! - Tables are readable monospace rows (header bold,
+//!   separator dimmed), not a column grid: cells do not align
+//!   across rows when their widths differ.
+//! - Heading/toggle folding hides lines from the display
+//!   buffer entirely (view-only, keyed by heading text); the
+//!   file is never rewritten by folding.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui::{self, Rect, Sense, Stroke};
+
+use crate::app::{SutraApp, TabView};
+use crate::icons::Icon;
+use crate::theme::Palette;
+use crate::tokens;
+
+// ---------------------------------------------------------------------------
+// Pure core: source -> display + maps + styles (unit-tested)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Sty {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: bool,
+    pub wiki: bool,
+    pub missing: bool,
+    pub symbol: bool,
+    pub heading: u8, // 0 = body, 1..=3
+    pub quote: bool,
+    pub placeholder: bool,
+    pub table: bool,
+    pub table_head: bool,
+    pub divider: bool,
+    pub done: bool,       // checked task text (struck + dim)
+    pub image_line: bool, // whole-line image: fixed-height row
+    pub fence: bool,      // code-block line (background band)
+}
+
+#[derive(Clone, Debug)]
+pub struct HeadingInfo {
+    pub src_line: usize,
+    pub level: u8,
+    pub key: String,
+    pub folded: bool,
+    pub disp_char: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckboxInfo {
+    pub disp_char: usize,
+    /// Source char index of the space/x inside `[ ]`.
+    pub src_char: usize,
+    pub done: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkKind {
+    Wiki,
+    Md,  // [text](dest)
+    Url, // bare https://… or <https://…>
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkInfo {
+    pub disp: Range<usize>,
+    pub src: Range<usize>,
+    pub target: String,
+    pub kind: LinkKind,
+    pub missing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImageInfo {
+    pub src_line: usize,
+    pub disp_char: usize,
+    pub alt: String,
+    pub dest: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Display {
+    pub text: String,
+    /// display char idx -> source char idx; len = display chars + 1
+    /// (last entry = source char count). Non-decreasing.
+    pub map: Vec<usize>,
+    /// source char idx -> display char idx; len = source chars + 1.
+    /// Hidden source chars map to the next visible display index.
+    pub rev: Vec<usize>,
+    pub styles: Vec<Sty>,
+    pub cursor_line: usize,
+    pub headings: Vec<HeadingInfo>,
+    pub checkboxes: Vec<CheckboxInfo>,
+    pub links: Vec<LinkInfo>,
+    pub images: Vec<ImageInfo>,
+    /// Source lines hidden by folding (for cursor rescue).
+    pub hidden_lines: HashSet<usize>,
+}
+
+pub struct BuildOpts<'a> {
+    pub folded: &'a HashSet<String>,
+    /// Lowercase note stems and `folder/stem` path forms that
+    /// exist in the vault (wikilink existence).
+    pub existing: &'a HashSet<String>,
+}
+
+struct Builder {
+    text: String,
+    map: Vec<usize>,
+    styles: Vec<Sty>,
+    rev: Vec<usize>,
+    src_chars: usize,
+    checkboxes: Vec<CheckboxInfo>,
+    links: Vec<LinkInfo>,
+    images: Vec<ImageInfo>,
+}
+
+impl Builder {
+    fn new(src_chars: usize) -> Self {
+        Self {
+            text: String::new(),
+            map: Vec::new(),
+            styles: Vec::new(),
+            rev: vec![usize::MAX; src_chars + 1],
+            src_chars,
+            checkboxes: Vec::new(),
+            links: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+    fn disp_len(&self) -> usize {
+        self.map.len()
+    }
+    fn emit(&mut self, ch: char, src: usize, sty: Sty) {
+        if self.rev[src] == usize::MAX {
+            self.rev[src] = self.disp_len();
+        }
+        self.text.push(ch);
+        self.map.push(src);
+        self.styles.push(sty);
+    }
+    fn hide(&mut self, from: usize, to: usize) {
+        for s in from..to {
+            if self.rev[s] == usize::MAX {
+                self.rev[s] = self.disp_len();
+            }
+        }
+    }
+    fn finish(mut self, cursor_line: usize, headings: Vec<HeadingInfo>, hidden: HashSet<usize>) -> Display {
+        self.map.push(self.src_chars);
+        let end = self.disp_len() - 1;
+        for r in self.rev.iter_mut() {
+            if *r == usize::MAX {
+                *r = end;
+            }
+        }
+        self.rev[self.src_chars] = end;
+        Display {
+            text: self.text,
+            map: self.map,
+            rev: self.rev,
+            styles: self.styles,
+            cursor_line,
+            headings,
+            checkboxes: self.checkboxes,
+            links: self.links,
+            images: self.images,
+            hidden_lines: hidden,
+        }
+    }
+}
+
+fn heading_level(trimmed: &str) -> Option<u8> {
+    let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+    if (1..=6).contains(&hashes)
+        && (trimmed.len() == hashes || trimmed[hashes..].starts_with(' '))
+    {
+        Some(hashes.min(3) as u8)
+    } else {
+        None
+    }
+}
+
+fn is_divider(trimmed: &str) -> bool {
+    let t = trimmed.trim_end();
+    t.len() >= 3
+        && (t.chars().all(|c| c == '-')
+            || t.chars().all(|c| c == '*')
+            || t.chars().all(|c| c == '_'))
+}
+
+/// `<details><summary>Title</summary>` (toggle open line).
+fn toggle_summary(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("<details>")?.trim_start();
+    let rest = rest.strip_prefix("<summary>")?;
+    let end = rest.find("</summary>")?;
+    Some(rest[..end].to_string())
+}
+
+pub fn line_of(source: &str, char_idx: usize) -> usize {
+    source.chars().take(char_idx).filter(|&c| c == '\n').count()
+}
+
+fn split_lines(src: &[char]) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    for (i, &c) in src.iter().enumerate() {
+        if c == '\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, src.len()));
+    lines
+}
+
+/// Fold regions: for each heading/toggle line, the set of
+/// following lines it hides when folded. Returns
+/// (foldable line -> (level, key), hidden lines given opts).
+fn fold_map(
+    lines_text: &[String],
+    folded: &HashSet<String>,
+) -> (Vec<Option<(u8, String)>>, HashSet<usize>) {
+    let mut foldable: Vec<Option<(u8, String)>> = vec![None; lines_text.len()];
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut in_fence = false;
+    for (li, text) in lines_text.iter().enumerate() {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let (level, raw) = if let Some(level) = heading_level(trimmed) {
+            (level, text.trim().to_string())
+        } else if let Some(summary) = toggle_summary(trimmed) {
+            (7, format!("toggle:{summary}"))
+        } else {
+            continue;
+        };
+        let base = format!("{level}:{raw}");
+        let n = seen.entry(base.clone()).or_insert(0);
+        let key = format!("{base}#{n}");
+        *n += 1;
+        foldable[li] = Some((level, key));
+    }
+    let mut hidden = HashSet::new();
+    for (li, f) in foldable.iter().enumerate() {
+        let Some((level, key)) = f else { continue };
+        if !folded.contains(key) {
+            continue;
+        }
+        if *level == 7 {
+            // Toggle: hide until (and including) </details>.
+            let mut depth = 1usize;
+            for (j, text) in lines_text.iter().enumerate().skip(li + 1) {
+                hidden.insert(j);
+                let t = text.trim_start();
+                if toggle_summary(t).is_some() {
+                    depth += 1;
+                } else if t.starts_with("</details>") {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for j in li + 1..lines_text.len() {
+                if let Some((l2, _)) = &foldable[j] {
+                    if *l2 <= *level {
+                        break;
+                    }
+                }
+                hidden.insert(j);
+            }
+        }
+    }
+    (foldable, hidden)
+}
+
+/// Inline scan of one line segment. `chars` are (char, source_idx).
+/// Toggles **bold**, *italic*, ~~strike~~, `code`;
+/// [text](url) / [[wiki|alias]] show text only off the cursor
+/// line; ![alt](url) shows a placeholder + alt.
+#[allow(clippy::too_many_arguments)]
+fn scan_inline(
+    b: &mut Builder,
+    chars: &[(char, usize)],
+    base: Sty,
+    show: bool,
+    existing: &HashSet<String>,
+    src_line: usize,
+    whole_line_image: bool,
+) {
+    let mut sty = base;
+    let mut i = 0usize;
+    let sym = Sty { symbol: true, ..base };
+    while i < chars.len() {
+        let (c, src) = chars[i];
+        if c == '`' && !sty.code {
+            if chars[i + 1..].iter().any(|&(ch, _)| ch == '`') {
+                if show {
+                    b.emit(c, src, sym);
+                } else {
+                    b.hide(src, src + 1);
+                }
+                sty.code = true;
+                i += 1;
+                continue;
+            }
+        }
+        if c == '`' && sty.code {
+            if show {
+                b.emit(c, src, sym);
+            } else {
+                b.hide(src, src + 1);
+            }
+            sty.code = false;
+            i += 1;
+            continue;
+        }
+        if !sty.code && c == '~' && chars.get(i + 1).map(|x| x.0) == Some('~') {
+            let closing = sty.strike;
+            let has_close = chars[i + 2..]
+                .windows(2)
+                .any(|w| w[0].0 == '~' && w[1].0 == '~');
+            if closing || has_close {
+                for k in 0..2 {
+                    if show {
+                        b.emit(chars[i + k].0, chars[i + k].1, sym);
+                    } else {
+                        b.hide(chars[i + k].1, chars[i + k].1 + 1);
+                    }
+                }
+                sty.strike = !sty.strike;
+                i += 2;
+                continue;
+            }
+        }
+        if !sty.code && (c == '*' || c == '_') {
+            let run = chars[i..].iter().take_while(|&&(ch, _)| ch == c).count();
+            let delim = run.min(2);
+            let closing = (delim == 2 && sty.bold) || (delim == 1 && sty.italic);
+            let has_close = chars[i + delim..]
+                .windows(delim)
+                .any(|w| w.iter().all(|&(ch, _)| ch == c));
+            if closing || has_close {
+                for k in 0..delim {
+                    if show {
+                        b.emit(chars[i + k].0, chars[i + k].1, sym);
+                    } else {
+                        b.hide(chars[i + k].1, chars[i + k].1 + 1);
+                    }
+                }
+                if delim == 2 {
+                    sty.bold = !sty.bold;
+                } else {
+                    sty.italic = !sty.italic;
+                }
+                i += delim;
+                continue;
+            }
+        }
+        // Wikilink [[target]] / [[target|alias]]
+        if !sty.code
+            && c == '['
+            && chars.get(i + 1).map(|x| x.0) == Some('[')
+        {
+            let close = chars[i + 2..]
+                .windows(2)
+                .position(|w| w[0].0 == ']' && w[1].0 == ']')
+                .map(|p| i + 2 + p);
+            if let Some(close) = close {
+                let inner: String = chars[i + 2..close].iter().map(|x| x.0).collect();
+                let (target, alias) = match inner.split_once('|') {
+                    Some((t, a)) => (t.trim().to_string(), Some(a.to_string())),
+                    None => (inner.trim().to_string(), None),
+                };
+                if !target.is_empty() {
+                    let missing = !existing.contains(&target.to_lowercase());
+                    let disp_start = b.disp_len();
+                    if show {
+                        for k in i..close + 2 {
+                            let in_alias = alias.is_some()
+                                && k >= i + 2 + target.chars().count() + 1
+                                && k < close;
+                            let s = if k < i + 2 || k >= close {
+                                sym
+                            } else if in_alias {
+                                Sty { link: true, wiki: true, missing, ..sty }
+                            } else {
+                                Sty { symbol: true, ..sty }
+                            };
+                            b.emit(chars[k].0, chars[k].1, s);
+                        }
+                    } else {
+                        b.hide(chars[i].1, chars[i + 1].1 + 1);
+                        // Visible text: alias if present, else target.
+                        let (vis_from, vis_to) = match &alias {
+                            Some(_) => {
+                                let pipe = i + 2 + inner.find('|').unwrap_or(0);
+                                (pipe + 1, close)
+                            }
+                            None => (i + 2, close),
+                        };
+                        // Hide target+pipe when an alias shows.
+                        if alias.is_some() {
+                            b.hide(chars[i + 2].1, chars[vis_from - 1].1 + 1);
+                        }
+                        for k in vis_from..vis_to {
+                            b.emit(
+                                chars[k].0,
+                                chars[k].1,
+                                Sty { link: true, wiki: true, missing, ..sty },
+                            );
+                        }
+                        b.hide(chars[close].1, chars[close + 1].1 + 1);
+                    }
+                    b.links.push(LinkInfo {
+                        disp: disp_start..b.disp_len(),
+                        src: chars[i].1..chars[close + 1].1 + 1,
+                        target,
+                        kind: LinkKind::Wiki,
+                        missing,
+                    });
+                    i = close + 2;
+                    continue;
+                }
+            }
+        }
+        // Link / image: [text](url), ![alt](url)
+        if !sty.code && (c == '[' || (c == '!' && chars.get(i + 1).map(|x| x.0) == Some('['))) {
+            let bracket = if c == '!' { i + 1 } else { i };
+            let close = chars[bracket..]
+                .windows(2)
+                .position(|w| w[0].0 == ']' && w[1].0 == '(')
+                .map(|p| bracket + p);
+            if let Some(close) = close {
+                if let Some(paren_rel) = chars[close + 2..].iter().position(|&(ch, _)| ch == ')') {
+                    let paren = close + 2 + paren_rel;
+                    let is_image = c == '!';
+                    let dest: String = chars[close + 2..paren]
+                        .iter()
+                        .map(|x| x.0)
+                        .collect::<String>()
+                        .trim()
+                        .trim_start_matches('<')
+                        .trim_end_matches('>')
+                        .to_string();
+                    let alt: String = chars[bracket + 1..close].iter().map(|x| x.0).collect();
+                    let disp_start = b.disp_len();
+                    if show {
+                        for k in i..=bracket {
+                            b.emit(chars[k].0, chars[k].1, sym);
+                        }
+                    } else if is_image {
+                        b.emit('■', chars[i].1, Sty { placeholder: true, ..base });
+                        b.emit(' ', chars[bracket].1, Sty { placeholder: true, ..base });
+                    } else {
+                        b.hide(chars[i].1, chars[bracket].1 + 1);
+                    }
+                    let inner_sty = if is_image && !show {
+                        Sty { placeholder: true, ..base }
+                    } else {
+                        Sty { link: !is_image, ..sty }
+                    };
+                    for k in bracket + 1..close {
+                        b.emit(chars[k].0, chars[k].1, inner_sty);
+                    }
+                    if show {
+                        for k in close..=paren {
+                            b.emit(chars[k].0, chars[k].1, sym);
+                        }
+                    } else {
+                        b.hide(chars[close].1, chars[paren].1 + 1);
+                    }
+                    if is_image {
+                        if whole_line_image {
+                            b.images.push(ImageInfo {
+                                src_line,
+                                disp_char: disp_start,
+                                alt,
+                                dest,
+                            });
+                        }
+                    } else {
+                        b.links.push(LinkInfo {
+                            disp: disp_start..b.disp_len(),
+                            src: chars[i].1..chars[paren].1 + 1,
+                            target: dest,
+                            kind: LinkKind::Md,
+                            missing: false,
+                        });
+                    }
+                    i = paren + 1;
+                    continue;
+                }
+            }
+        }
+        // Bare URL https://… (styled, clickable)
+        let url_prefix = |pat: &str| {
+            chars.len() - i >= pat.len()
+                && chars[i..i + pat.len()]
+                    .iter()
+                    .zip(pat.chars())
+                    .all(|(x, p)| x.0 == p)
+        };
+        if !sty.code
+            && c == 'h'
+            && (url_prefix("https://") || url_prefix("http://"))
+            && (i == 0 || chars[i - 1].0.is_whitespace() || chars[i - 1].0 == '(')
+        {
+            let mut j = i;
+            while j < chars.len() && !chars[j].0.is_whitespace() && chars[j].0 != ')' {
+                j += 1;
+            }
+            let disp_start = b.disp_len();
+            let url: String = chars[i..j].iter().map(|x| x.0).collect();
+            for k in i..j {
+                b.emit(chars[k].0, chars[k].1, Sty { link: true, ..sty });
+            }
+            b.links.push(LinkInfo {
+                disp: disp_start..b.disp_len(),
+                src: chars[i].1..chars[j - 1].1 + 1,
+                target: url,
+                kind: LinkKind::Url,
+                missing: false,
+            });
+            i = j;
+            continue;
+        }
+        b.emit(c, src, sty);
+        i += 1;
+    }
+}
+
+/// Build the display buffer for `source` with symbols shown
+/// only on `cursor_line` (0-based, source lines). Visible
+/// line count is preserved exactly (fence lines become empty
+/// rows) so following lines never move vertically when the
+/// cursor enters/leaves a line; folded lines are omitted.
+pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Display {
+    let src: Vec<char> = source.chars().collect();
+    let mut b = Builder::new(src.len());
+    let lines = split_lines(&src);
+    let lines_text: Vec<String> = lines
+        .iter()
+        .map(|&(s, e)| src[s..e].iter().collect())
+        .collect();
+    let (foldable, hidden) = fold_map(&lines_text, opts.folded);
+    let mut headings: Vec<HeadingInfo> = Vec::new();
+
+    let mut in_fence = false;
+    let mut prev_table = false;
+    let mut emitted_any = false;
+    let mut pending_newline: Option<usize> = None; // src idx of '\n'
+    for (li, &(ls, le)) in lines.iter().enumerate() {
+        let text = &lines_text[li];
+        let trimmed = text.trim_start();
+        let is_fence_line = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if hidden.contains(&li) {
+            // Hide the whole line and its newline.
+            b.hide(ls, le);
+            if li + 1 < lines.len() {
+                b.hide(le, le + 1);
+            }
+            if is_fence_line {
+                in_fence = !in_fence;
+            }
+            prev_table = false;
+            continue;
+        }
+        // Newline separating this line from the previous
+        // visible one (deferred so folded tails leave no
+        // trailing blank row).
+        if emitted_any {
+            if let Some(nl) = pending_newline.take() {
+                b.emit('\n', nl, Sty::default());
+            }
+        }
+        emitted_any = true;
+        pending_newline = if li + 1 < lines.len() { Some(le) } else { None };
+
+        let show = li == cursor_line;
+        let line: Vec<(char, usize)> = (ls..le).map(|i| (src[i], i)).collect();
+        let indent = text.len() - trimmed.len();
+        let sym = Sty { symbol: true, ..Default::default() };
+
+        let emit_range = |b: &mut Builder, from: usize, to: usize, sty: Sty| {
+            for k in from..to {
+                b.emit(line[k].0, line[k].1, sty);
+            }
+        };
+        let hide_range = |b: &mut Builder, from: usize, to: usize| {
+            if from < to {
+                b.hide(line[from].1, line[to - 1].1 + 1);
+            }
+        };
+
+        if let Some((level, key)) = &foldable[li] {
+            headings.push(HeadingInfo {
+                src_line: li,
+                level: *level,
+                key: key.clone(),
+                folded: opts.folded.contains(key),
+                disp_char: b.disp_len(),
+            });
+        }
+
+        if is_fence_line {
+            if show {
+                emit_range(&mut b, 0, line.len(), Sty { fence: true, ..sym });
+            } else {
+                hide_range(&mut b, 0, line.len());
+            }
+            in_fence = !in_fence;
+            prev_table = false;
+        } else if in_fence {
+            emit_range(&mut b, 0, line.len(), Sty { code: true, fence: true, ..Default::default() });
+            prev_table = false;
+        } else if let Some(level) = heading_level(trimmed) {
+            let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+            let sym_len = indent + hashes + usize::from(trimmed[hashes..].starts_with(' '));
+            let hsty = Sty { heading: level, bold: true, ..Default::default() };
+            if show {
+                emit_range(&mut b, 0, sym_len, Sty { symbol: true, heading: level, ..Default::default() });
+            } else {
+                hide_range(&mut b, 0, sym_len);
+            }
+            scan_inline(&mut b, &line[sym_len..], hsty, show, opts.existing, li, false);
+            prev_table = false;
+        } else if let Some(summary) = toggle_summary(trimmed) {
+            if show {
+                emit_range(&mut b, 0, line.len(), sym);
+            } else {
+                // "▸ Summary" — glyph stands for '<', space for
+                // the char before the summary text.
+                let sum_start = text.find(&summary).unwrap_or(indent);
+                hide_range(&mut b, 0, line.len());
+                if line.is_empty() {
+                    // unreachable: summary line is non-empty
+                } else {
+                    b.rev[line[0].1] = b.disp_len();
+                    b.emit('▸', line[0].1, Sty::default());
+                    if sum_start > 0 {
+                        b.rev[line[sum_start - 1].1] = b.disp_len();
+                        b.emit(' ', line[sum_start - 1].1, Sty::default());
+                    }
+                    for k in sum_start..sum_start + summary.chars().count() {
+                        if k < line.len() {
+                            b.rev[line[k].1] = b.disp_len();
+                            b.emit(line[k].0, line[k].1, Sty { bold: true, ..Default::default() });
+                        }
+                    }
+                }
+            }
+            prev_table = false;
+        } else if trimmed.starts_with("</details>") {
+            if show {
+                emit_range(&mut b, 0, line.len(), sym);
+            } else {
+                hide_range(&mut b, 0, line.len());
+            }
+            prev_table = false;
+        } else if is_divider(trimmed) {
+            if show {
+                emit_range(&mut b, 0, line.len(), sym);
+            } else {
+                hide_range(&mut b, 0, line.len());
+                // 16 rule chars mapping monotonically onto the
+                // source dashes.
+                for n in 0..16 {
+                    let k = indent + (n * trimmed.trim_end().len() / 16).min(line.len() - indent - 1);
+                    b.rev[line[k].1] = b.disp_len().min(b.rev[line[k].1]);
+                    b.emit('─', line[k].1, Sty { divider: true, ..Default::default() });
+                }
+            }
+            prev_table = false;
+        } else if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 1 {
+            let sep = trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+            let head = !sep && !prev_table;
+            let sty = Sty {
+                table: true,
+                table_head: head,
+                bold: head,
+                symbol: sep,
+                ..Default::default()
+            };
+            emit_range(&mut b, 0, line.len(), sty);
+            prev_table = true;
+        } else {
+            prev_table = false;
+            // Whole-line image gets the fixed-height row.
+            let t = trimmed.trim_end();
+            let whole_image = t.starts_with("![") && t.ends_with(')') && t.contains("](");
+            // Block markers: quote / bullet / checkbox / ordered.
+            let rest = &line[indent..];
+            let ttext: String = rest.iter().map(|x| x.0).collect();
+            let mut marker = 0usize;
+            let mut replacement: Option<Vec<char>> = None;
+            let mut base = Sty::default();
+            let mut checkbox: Option<bool> = None;
+            if ttext.starts_with("> ") || ttext == ">" {
+                marker = if ttext.len() > 1 { 2 } else { 1 };
+                replacement = Some(vec!['|', ' '][..marker].to_vec());
+                base.quote = true;
+            } else if ttext.starts_with("- [ ] ")
+                || ttext.starts_with("- [x] ")
+                || ttext.starts_with("- [X] ")
+                || ttext == "- [ ]"
+                || ttext == "- [x]"
+                || ttext == "- [X]"
+            {
+                marker = if ttext.len() > 5 { 6 } else { 5 };
+                let done = !ttext.starts_with("- [ ]");
+                checkbox = Some(done);
+                replacement = Some(vec![if done { '✓' } else { '□' }, ' ']);
+                if done {
+                    base.done = true;
+                    base.strike = true;
+                }
+            } else if ttext.starts_with("- ") || ttext.starts_with("* ") || ttext.starts_with("+ ") {
+                marker = 2;
+                replacement = Some(vec!['•', ' ']);
+            } else {
+                let digits = ttext.chars().take_while(|c| c.is_ascii_digit()).count();
+                if digits > 0
+                    && matches!(ttext[digits..].chars().next(), Some('.' | ')'))
+                    && ttext[digits + 1..].starts_with(' ')
+                {
+                    marker = digits + 2;
+                }
+            }
+            if whole_image {
+                base.image_line = true;
+            }
+            if indent > 0 {
+                emit_range(&mut b, 0, indent, base);
+            }
+            if marker > 0 {
+                if show {
+                    emit_range(&mut b, indent, indent + marker, Sty { symbol: true, ..base });
+                    if let Some(done) = checkbox {
+                        b.checkboxes.push(CheckboxInfo {
+                            disp_char: b.disp_len() - marker,
+                            src_char: line[indent + 3].1,
+                            done,
+                        });
+                    }
+                } else if let Some(rep) = replacement {
+                    let first = line[indent].1;
+                    let last = line[indent + marker - 1].1;
+                    b.hide(first, last + 1);
+                    b.rev[first] = b.disp_len();
+                    if let Some(done) = checkbox {
+                        b.checkboxes.push(CheckboxInfo {
+                            disp_char: b.disp_len(),
+                            src_char: line[indent + 3].1,
+                            done,
+                        });
+                    }
+                    b.emit(rep[0], first, Sty { quote: base.quote, done: base.done, ..Default::default() });
+                    if rep.len() > 1 {
+                        b.rev[last] = b.disp_len();
+                        b.emit(rep[1], last, Sty::default());
+                    }
+                } else {
+                    emit_range(&mut b, indent, indent + marker, base);
+                }
+            }
+            scan_inline(&mut b, &line[indent + marker..], base, show, opts.existing, li, whole_image);
+        }
+    }
+    // Trailing newline of the last visible line: keep it only
+    // when it is the document's own final newline structure —
+    // i.e. source ends with '\n' and that line was visible.
+    if let Some(nl) = pending_newline {
+        if nl + 1 == src.len() {
+            b.emit('\n', nl, Sty::default());
+        } else {
+            b.hide(nl, nl + 1);
+        }
+    }
+    b.finish(cursor_line, headings, hidden)
+}
+
+/// Char-wise diff old -> new, anchored at the cursor when the
+/// change is a pure insertion/deletion (typing/backspace).
+pub fn diff(old: &str, new: &str, cursor_new: usize) -> (usize, usize, usize) {
+    let o: Vec<char> = old.chars().collect();
+    let n: Vec<char> = new.chars().collect();
+    let mut prefix = 0usize;
+    while prefix < o.len().min(n.len()) && o[prefix] == n[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (o.len() - prefix).min(n.len() - prefix)
+        && o[o.len() - 1 - suffix] == n[n.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let (mut a, mut b, mut c) = (prefix, o.len() - suffix, n.len() - suffix);
+    if b == a && c > a {
+        let ins = c - a;
+        if cursor_new >= ins {
+            let a2 = cursor_new - ins;
+            if a2 <= o.len() && n[..a2] == o[..a2.min(o.len())] && n[cursor_new..] == o[a2..] {
+                a = a2;
+                b = a2;
+                c = cursor_new;
+            }
+        }
+    } else if c == a && b > a {
+        let del = b - a;
+        let a2 = cursor_new;
+        if a2 + del <= o.len() && n[..a2] == o[..a2] && n[a2..] == o[a2 + del..] {
+            a = a2;
+            b = a2 + del;
+            c = a2;
+        }
+    }
+    (a, b, c)
+}
+
+/// Apply a display edit to the source. Returns new source and
+/// the source cursor corresponding to `cursor_new`.
+pub fn apply_display_edit(
+    source: &str,
+    disp: &Display,
+    new_display: &str,
+    cursor_new: usize,
+) -> (String, usize) {
+    let (a, b, c) = diff(&disp.text, new_display, cursor_new);
+    let mut src_a = disp.map[a.min(disp.map.len() - 1)];
+    let mut src_b = disp.map[b.min(disp.map.len() - 1)];
+    if b > a {
+        let old: Vec<char> = disp.text.chars().collect();
+        let src: Vec<char> = source.chars().collect();
+        if a == 0 || old[a - 1] == '\n' {
+            while src_a > 0 && src[src_a - 1] != '\n' {
+                src_a -= 1;
+            }
+        }
+        if b == old.len() || old[b] == '\n' {
+            while src_b < src.len() && src[src_b] != '\n' {
+                src_b += 1;
+            }
+        }
+    }
+    let inserted: String = new_display.chars().skip(a).take(c - a).collect();
+    let mut out: String = source.chars().take(src_a).collect();
+    out.push_str(&inserted);
+    out.extend(source.chars().skip(src_b));
+    let ins_chars = c - a;
+    let src_cursor = if ins_chars > 0 && a < cursor_new && cursor_new <= c {
+        src_a + (cursor_new - a)
+    } else if cursor_new == a && b > a {
+        src_a
+    } else if cursor_new <= a {
+        disp.map[cursor_new.min(disp.map.len() - 1)]
+    } else if cursor_new >= c {
+        let old_idx = cursor_new - ins_chars + (b - a);
+        disp.map[old_idx.min(disp.map.len() - 1)]
+    } else {
+        src_a + (cursor_new - a)
+    };
+    (out, src_cursor)
+}
+
+/// Backspace at the content start of a marked line strips the
+/// marker (heading #'s, bullet, checkbox, quote) instead of
+/// eating one symbol char. Returns (new_source, cursor).
+pub fn strip_marker_at(source: &str, cursor_char: usize) -> Option<(String, usize)> {
+    let src: Vec<char> = source.chars().collect();
+    if cursor_char > src.len() {
+        return None;
+    }
+    let line_start = src[..cursor_char]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_end = src[cursor_char..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map(|i| cursor_char + i)
+        .unwrap_or(src.len());
+    let line: String = src[line_start..line_end].iter().collect();
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    let marker_len = if let Some(level) = heading_level(trimmed) {
+        let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+        let _ = level;
+        indent + hashes + usize::from(trimmed[hashes..].starts_with(' '))
+    } else if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ") {
+        indent + 6
+    } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        indent + 2
+    } else if trimmed.starts_with("> ") {
+        indent + 2
+    } else {
+        return None;
+    };
+    if cursor_char != line_start + marker_len {
+        return None;
+    }
+    let mut out: String = src[..line_start].iter().collect();
+    out.push_str(&" ".repeat(indent));
+    out.extend(src[line_start + marker_len..].iter());
+    Some((out, line_start + indent))
+}
+
+/// Is `cursor` (char idx) inside a fenced code block or an
+/// inline code span on its line? Slash/wikilink menus stay
+/// closed there.
+pub fn in_code(source: &str, cursor_char: usize) -> bool {
+    let mut in_fence = false;
+    let mut pos = 0usize;
+    for line in source.split('\n') {
+        let line_chars = line.chars().count();
+        let trimmed = line.trim_start();
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if cursor_char <= pos + line_chars {
+            if in_fence || is_fence {
+                return true;
+            }
+            // Inline code: odd number of backticks before cursor.
+            let before: String = line.chars().take(cursor_char - pos).collect();
+            return before.matches('`').count() % 2 == 1;
+        }
+        if is_fence {
+            in_fence = !in_fence;
+        }
+        pos += line_chars + 1;
+    }
+    in_fence
+}
+
+/// Slash trigger at the cursor: a `/` at line start (after
+/// indent) or after a space, followed by filter text
+/// (letters/spaces) up to the cursor. Never inside code,
+/// never for URLs (`://`, `a/b` paths: `/` must follow
+/// whitespace or line start).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trigger {
+    /// Char range of `/query` (or `[[query`) in the source.
+    pub range: Range<usize>,
+    pub query: String,
+}
+
+pub fn slash_trigger(source: &str, cursor_char: usize) -> Option<Trigger> {
+    if in_code(source, cursor_char) {
+        return None;
+    }
+    let src: Vec<char> = source.chars().collect();
+    if cursor_char > src.len() {
+        return None;
+    }
+    let line_start = src[..cursor_char]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    // Walk back over filter chars.
+    let mut i = cursor_char;
+    while i > line_start && (src[i - 1].is_alphanumeric() || src[i - 1] == ' ') {
+        i -= 1;
+    }
+    if i == line_start || src[i - 1] != '/' {
+        return None;
+    }
+    let slash = i - 1;
+    // '/' must start the line (after indent) or follow a space.
+    let before_ok = slash == line_start
+        || src[line_start..slash].iter().all(|&c| c == ' ')
+        || src[slash - 1] == ' ';
+    if !before_ok {
+        return None;
+    }
+    let query: String = src[slash + 1..cursor_char].iter().collect();
+    if query.starts_with(' ') {
+        return None;
+    }
+    Some(Trigger { range: slash..cursor_char, query })
+}
+
+/// Wikilink trigger: `[[query` up to the cursor, no closing
+/// brackets yet, not in code. Query may contain spaces.
+pub fn wiki_trigger(source: &str, cursor_char: usize) -> Option<Trigger> {
+    if in_code(source, cursor_char) {
+        return None;
+    }
+    let src: Vec<char> = source.chars().collect();
+    if cursor_char > src.len() || cursor_char < 2 {
+        return None;
+    }
+    let line_start = src[..cursor_char]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let mut i = cursor_char;
+    while i > line_start {
+        let c = src[i - 1];
+        if c == ']' || c == '[' || c == '|' {
+            break;
+        }
+        i -= 1;
+    }
+    if i < line_start + 2 || src[i - 2] != '[' || src[i - 1] != '[' {
+        return None;
+    }
+    let start = i - 2;
+    // Not an image embed ![[…]].
+    if start > line_start && src[start - 1] == '!' {
+        return None;
+    }
+    let query: String = src[start + 2..cursor_char].iter().collect();
+    Some(Trigger { range: start..cursor_char, query })
+}
+
+/// Rewrite wikilinks to a renamed/moved note inside `text`.
+/// `old_stem`/`new_stem` match bare `[[Old]]`; `old_path`/
+/// `new_path` (vault rel without `.md`) match path forms.
+/// Folder prefix moves pass old/new path prefixes with
+/// `prefix=true`. Alias part is preserved. Fenced code and
+/// inline code spans are left alone. Returns (text, count).
+pub fn rewrite_wikilinks(
+    text: &str,
+    old_stem: &str,
+    new_stem: &str,
+    old_path: &str,
+    new_path: &str,
+    prefix: bool,
+) -> (String, usize) {
+    let mut count = 0usize;
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        // Split inline-code spans out.
+        let mut rest = line;
+        loop {
+            match rest.find('`') {
+                None => {
+                    out.push_str(&rewrite_wiki_segment(
+                        rest, old_stem, new_stem, old_path, new_path, prefix, &mut count,
+                    ));
+                    break;
+                }
+                Some(open) => {
+                    out.push_str(&rewrite_wiki_segment(
+                        &rest[..open], old_stem, new_stem, old_path, new_path, prefix, &mut count,
+                    ));
+                    match rest[open + 1..].find('`') {
+                        Some(close_rel) => {
+                            let close = open + 1 + close_rel;
+                            out.push_str(&rest[open..=close]);
+                            rest = &rest[close + 1..];
+                        }
+                        None => {
+                            out.push_str(&rest[open..]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, count)
+}
+
+fn rewrite_wiki_segment(
+    seg: &str,
+    old_stem: &str,
+    new_stem: &str,
+    old_path: &str,
+    new_path: &str,
+    prefix: bool,
+    count: &mut usize,
+) -> String {
+    let mut out = String::with_capacity(seg.len());
+    let mut rest = seg;
+    while let Some(open) = rest.find("[[") {
+        let after = &rest[open + 2..];
+        let Some(close_rel) = after.find("]]") else {
+            break;
+        };
+        let inner = &after[..close_rel];
+        if inner.contains('[') || inner.contains(']') {
+            out.push_str(&rest[..open + 2]);
+            rest = after;
+            continue;
+        }
+        let (target, alias) = match inner.split_once('|') {
+            Some((t, a)) => (t, Some(a)),
+            None => (inner, None),
+        };
+        let t = target.trim();
+        let replacement: Option<String> = if prefix {
+            // Folder move: [[OldFolder/Note]] -> [[NewFolder/Note]]
+            t.strip_prefix(&format!("{old_path}/"))
+                .map(|tail| format!("{new_path}/{tail}"))
+        } else if t.eq_ignore_ascii_case(old_path) {
+            Some(new_path.to_string())
+        } else if !old_stem.is_empty() && t.eq_ignore_ascii_case(old_stem) {
+            Some(new_stem.to_string())
+        } else {
+            None
+        };
+        out.push_str(&rest[..open]);
+        match replacement {
+            Some(new_target) => {
+                *count += 1;
+                out.push_str("[[");
+                out.push_str(&new_target);
+                if let Some(a) = alias {
+                    out.push('|');
+                    out.push_str(a);
+                }
+                out.push_str("]]");
+            }
+            None => {
+                out.push_str("[[");
+                out.push_str(inner);
+                out.push_str("]]");
+            }
+        }
+        rest = &after[close_rel + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Editor state + egui shell
+// ---------------------------------------------------------------------------
+
+const EDITOR_ID: &str = "lifeos_cont_editor";
+const IMAGE_ROW_H: f32 = 168.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BasicKind {
+    Text,
+    H1,
+    H2,
+    H3,
+    Bullet,
+    Numbered,
+    Checkbox,
+    Quote,
+    Code,
+    Divider,
+    Table,
+    Toggle,
+}
+
+impl BasicKind {
+    fn label(self) -> &'static str {
+        match self {
+            BasicKind::Text => "Text",
+            BasicKind::H1 => "Heading 1",
+            BasicKind::H2 => "Heading 2",
+            BasicKind::H3 => "Heading 3",
+            BasicKind::Bullet => "Bullet list",
+            BasicKind::Numbered => "Numbered list",
+            BasicKind::Checkbox => "Checkbox",
+            BasicKind::Quote => "Quote",
+            BasicKind::Code => "Code block",
+            BasicKind::Divider => "Divider",
+            BasicKind::Table => "Table",
+            BasicKind::Toggle => "Toggle",
+        }
+    }
+    fn hint(self) -> &'static str {
+        match self {
+            BasicKind::Text => "plain",
+            BasicKind::H1 => "#",
+            BasicKind::H2 => "##",
+            BasicKind::H3 => "###",
+            BasicKind::Bullet => "-",
+            BasicKind::Numbered => "1.",
+            BasicKind::Checkbox => "- [ ]",
+            BasicKind::Quote => ">",
+            BasicKind::Code => "```",
+            BasicKind::Divider => "---",
+            BasicKind::Table => "| |",
+            BasicKind::Toggle => "details",
+        }
+    }
+    fn keywords(self) -> &'static str {
+        match self {
+            BasicKind::Text => "paragraph plain",
+            BasicKind::H1 => "heading title h1",
+            BasicKind::H2 => "heading h2",
+            BasicKind::H3 => "heading h3",
+            BasicKind::Bullet => "bullet list unordered",
+            BasicKind::Numbered => "numbered list ordered",
+            BasicKind::Checkbox => "checkbox task todo check",
+            BasicKind::Quote => "quote blockquote",
+            BasicKind::Code => "code block fence",
+            BasicKind::Divider => "divider rule line hr",
+            BasicKind::Table => "table grid columns",
+            BasicKind::Toggle => "toggle details fold collapsible",
+        }
+    }
+    fn icon(self) -> Option<Icon> {
+        Some(match self {
+            BasicKind::Text => Icon::Type,
+            BasicKind::H1 | BasicKind::H2 | BasicKind::H3 => return None,
+            BasicKind::Bullet => Icon::List,
+            BasicKind::Numbered => Icon::ListOrdered,
+            BasicKind::Checkbox => Icon::ListChecks,
+            BasicKind::Quote => Icon::Quote,
+            BasicKind::Code => Icon::Code,
+            BasicKind::Divider => Icon::Minus,
+            BasicKind::Table => Icon::Table,
+            BasicKind::Toggle => Icon::ChevronRight,
+        })
+    }
+    fn glyph(self) -> Option<&'static str> {
+        match self {
+            BasicKind::H1 => Some("H1"),
+            BasicKind::H2 => Some("H2"),
+            BasicKind::H3 => Some("H3"),
+            _ => None,
+        }
+    }
+    /// (template, cursor offset in chars, selection len)
+    fn template(self) -> (&'static str, usize, usize) {
+        match self {
+            BasicKind::Text => ("", 0, 0),
+            BasicKind::H1 => ("# ", 2, 0),
+            BasicKind::H2 => ("## ", 3, 0),
+            BasicKind::H3 => ("### ", 4, 0),
+            BasicKind::Bullet => ("- ", 2, 0),
+            BasicKind::Numbered => ("1. ", 3, 0),
+            BasicKind::Checkbox => ("- [ ] ", 6, 0),
+            BasicKind::Quote => ("> ", 2, 0),
+            BasicKind::Code => ("```\n\n```", 4, 0),
+            BasicKind::Divider => ("---\n", 4, 0),
+            BasicKind::Table => (
+                "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |",
+                2,
+                8,
+            ),
+            BasicKind::Toggle => (
+                "<details><summary>Toggle</summary>\n\n</details>",
+                18,
+                6,
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlashItem {
+    NewNote,
+    LinkNote,
+    WebLink,
+    Image,
+    Basic(BasicKind),
+}
+
+impl SlashItem {
+    fn label(self) -> &'static str {
+        match self {
+            SlashItem::NewNote => "New note",
+            SlashItem::LinkNote => "Link to note",
+            SlashItem::WebLink => "Web link",
+            SlashItem::Image => "Image",
+            SlashItem::Basic(k) => k.label(),
+        }
+    }
+    fn hint(self) -> &'static str {
+        match self {
+            SlashItem::NewNote => "same folder + [[link]]",
+            SlashItem::LinkNote => "[[ ]]",
+            SlashItem::WebLink => "[ ](https://)",
+            SlashItem::Image => "assets/",
+            SlashItem::Basic(k) => k.hint(),
+        }
+    }
+    fn keywords(self) -> &'static str {
+        match self {
+            SlashItem::NewNote => "new note create page",
+            SlashItem::LinkNote => "link note wikilink",
+            SlashItem::WebLink => "web link url hyperlink",
+            SlashItem::Image => "image picture photo upload",
+            SlashItem::Basic(k) => k.keywords(),
+        }
+    }
+    fn icon(self) -> Option<Icon> {
+        match self {
+            SlashItem::NewNote => Some(Icon::Page),
+            SlashItem::LinkNote => Some(Icon::Link),
+            SlashItem::WebLink => Some(Icon::Globe),
+            SlashItem::Image => Some(Icon::Image),
+            SlashItem::Basic(k) => k.icon(),
+        }
+    }
+    fn glyph(self) -> Option<&'static str> {
+        match self {
+            SlashItem::Basic(k) => k.glyph(),
+            _ => None,
+        }
+    }
+}
+
+fn all_slash_items() -> Vec<SlashItem> {
+    let mut v = vec![
+        SlashItem::NewNote,
+        SlashItem::LinkNote,
+        SlashItem::WebLink,
+        SlashItem::Image,
+    ];
+    for k in [
+        BasicKind::Text,
+        BasicKind::H1,
+        BasicKind::H2,
+        BasicKind::H3,
+        BasicKind::Bullet,
+        BasicKind::Numbered,
+        BasicKind::Checkbox,
+        BasicKind::Quote,
+        BasicKind::Code,
+        BasicKind::Divider,
+        BasicKind::Table,
+        BasicKind::Toggle,
+    ] {
+        v.push(SlashItem::Basic(k));
+    }
+    v
+}
+
+fn filter_match(query: &str, hay: &str) -> bool {
+    let hay = hay.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|w| hay.contains(w))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuKind {
+    Slash,
+    Wiki,
+}
+
+#[derive(Clone, Debug)]
+struct MenuState {
+    kind: MenuKind,
+    /// Slash stage 2 (link-to-note picker) with its own
+    /// filter, captured from typed chars so the document
+    /// text after `/` stays untouched while picking.
+    notes_stage: bool,
+    notes_filter: String,
+    sel: usize,
+    anchor: usize, // source char idx of '/' or '[['
+    query_seen: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct LinkPrompt {
+    lo: usize,
+    hi: usize,
+    url: String,
+    focus: bool,
+}
+
+pub struct ContState {
+    key: String,
+    /// Frontmatter + leading-H1 prefix of body_buf (bytes),
+    /// never shown in the continuous surface.
+    prefix: String,
+    /// Editable source (body_buf after the prefix).
+    source: String,
+    body_snapshot: String,
+    disp: Arc<Display>,
+    disp_text: String,
+    gen: u64,
+    job_cache: Option<(u64, u32, bool, Arc<egui::text::LayoutJob>)>,
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    last_typing_push: Option<Instant>,
+    composing: bool,
+    folded_by_key: std::collections::HashMap<String, HashSet<String>>,
+    menu: Option<MenuState>,
+    dismissed: Option<(MenuKind, usize)>,
+    link_prompt: Option<LinkPrompt>,
+    create_offer: Option<(String, egui::Pos2, Option<Rect>)>,
+    qa_done: bool,
+    frame: u64,
+    existing_cache: (u64, Arc<HashSet<String>>),
+}
+
+impl Default for ContState {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            prefix: String::new(),
+            source: String::new(),
+            body_snapshot: String::new(),
+            disp: Arc::new(build_display(
+                "",
+                0,
+                &BuildOpts { folded: &HashSet::new(), existing: &HashSet::new() },
+            )),
+            disp_text: String::new(),
+            gen: 0,
+            job_cache: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_typing_push: None,
+            composing: false,
+            folded_by_key: std::collections::HashMap::new(),
+            menu: None,
+            dismissed: None,
+            link_prompt: None,
+            create_offer: None,
+            qa_done: false,
+            frame: 0,
+            existing_cache: (0, Arc::new(HashSet::new())),
+        }
+    }
+}
+
+fn cont_log(msg: &str) {
+    if let Ok(path) = std::env::var("SUTRA_CONT_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+/// Split body_buf into hidden prefix (frontmatter + leading
+/// H1 line, which the header title already shows) and the
+/// editable source. Untouched prefix bytes stay exact.
+fn split_prefix(body: &str) -> (String, String) {
+    let start = crate::note_meta::body_start(body);
+    let rest = &body[start..];
+    let first_line_end = rest.find('\n').unwrap_or(rest.len());
+    let first = &rest[..first_line_end];
+    if first.starts_with("# ") || first == "#" {
+        // Include the H1 line and one following blank line.
+        let mut cut = start + first_line_end;
+        if cut < body.len() {
+            cut += 1; // the newline
+            if body[cut..].starts_with('\n') {
+                cut += 1;
+            }
+        }
+        (body[..cut].to_string(), body[cut..].to_string())
+    } else {
+        (body[..start].to_string(), rest.to_string())
+    }
+}
+
+fn compose_body(prefix: &str, source: &str) -> String {
+    if source.is_empty() || prefix.is_empty() || prefix.ends_with('\n') {
+        format!("{prefix}{source}")
+    } else {
+        format!("{prefix}\n{source}")
+    }
+}
+
+fn layout_job(
+    text: &str,
+    styles: &[Sty],
+    pal: &Palette,
+    wrap: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let sty = styles.get(i).copied().unwrap_or_default();
+        let mut j = i + 1;
+        while j < chars.len() && styles.get(j).copied().unwrap_or_default() == sty {
+            j += 1;
+        }
+        let seg: String = chars[i..j].iter().collect();
+        let (size, line_height) = if sty.image_line {
+            (tokens::TYPE_BODY.size, IMAGE_ROW_H)
+        } else {
+            match sty.heading {
+                1 => (tokens::TYPE_H1.size, tokens::TYPE_H1.line_height),
+                2 => (tokens::TYPE_H2.size, tokens::TYPE_H2.line_height),
+                3 => (tokens::TYPE_H3.size, tokens::TYPE_H3.line_height),
+                _ if sty.table || sty.code => {
+                    (tokens::TYPE_SOURCE.size, tokens::TYPE_SOURCE.line_height)
+                }
+                _ => (tokens::TYPE_BODY.size, tokens::TYPE_BODY.line_height),
+            }
+        };
+        let family = if sty.code || sty.table {
+            egui::FontFamily::Monospace
+        } else if sty.heading > 0 || sty.bold {
+            egui::FontFamily::Name("Paragraph-Bold".into())
+        } else if sty.italic {
+            egui::FontFamily::Name("Paragraph-Italic".into())
+        } else {
+            egui::FontFamily::Name("Paragraph".into())
+        };
+        let color = if sty.symbol {
+            pal.meta
+        } else if sty.missing {
+            pal.error
+        } else if sty.link {
+            pal.accent
+        } else if sty.placeholder || sty.divider {
+            pal.meta
+        } else if sty.done {
+            pal.secondary
+        } else if sty.quote {
+            pal.secondary
+        } else {
+            pal.text
+        };
+        job.append(
+            &seg,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::new(size, family),
+                line_height: Some(line_height),
+                color,
+                underline: if sty.link {
+                    egui::Stroke::new(1.0, color)
+                } else {
+                    egui::Stroke::NONE
+                },
+                strikethrough: if sty.strike {
+                    egui::Stroke::new(1.0, color)
+                } else {
+                    egui::Stroke::NONE
+                },
+                background: if sty.code || sty.fence {
+                    pal.well
+                } else if sty.table_head {
+                    pal.accent_bg
+                } else {
+                    egui::Color32::TRANSPARENT
+                },
+                ..Default::default()
+            },
+        );
+        i = j;
+    }
+    if job.sections.is_empty() {
+        job.append(
+            "",
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::new(
+                    tokens::TYPE_BODY.size,
+                    egui::FontFamily::Name("Paragraph".into()),
+                ),
+                line_height: Some(tokens::TYPE_BODY.line_height),
+                color: pal.text,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
+/// Screen rect of a display char (or the caret slot at
+/// `disp_char == len`), from the laid-out galley.
+fn char_rect(galley: &egui::Galley, galley_pos: egui::Pos2, disp_char: usize) -> Option<Rect> {
+    let mut idx = 0usize;
+    for row in &galley.rows {
+        let n = row.glyphs.len();
+        if disp_char < idx + n {
+            let g = &row.glyphs[disp_char - idx];
+            return Some(Rect::from_min_size(
+                galley_pos + egui::vec2(g.pos.x, row.rect.top()),
+                egui::vec2(g.advance_width.max(2.0), row.rect.height()),
+            ));
+        }
+        if disp_char == idx + n {
+            // End of row (before the newline / at EOF).
+            let x = row.glyphs.last().map(|g| g.pos.x + g.advance_width).unwrap_or(0.0);
+            return Some(Rect::from_min_size(
+                galley_pos + egui::vec2(x, row.rect.top()),
+                egui::vec2(2.0, row.rect.height()),
+            ));
+        }
+        idx += n + usize::from(row.ends_with_newline);
+    }
+    None
+}
+
+fn row_rect(galley: &egui::Galley, galley_pos: egui::Pos2, disp_char: usize, width: f32) -> Option<Rect> {
+    let mut idx = 0usize;
+    for row in &galley.rows {
+        let n = row.glyphs.len() + usize::from(row.ends_with_newline);
+        if disp_char < idx + n || (disp_char == idx + n && row.ends_with_newline) {
+            return Some(Rect::from_min_size(
+                egui::pos2(galley_pos.x, galley_pos.y + row.rect.top()),
+                egui::vec2(width, row.rect.height()),
+            ));
+        }
+        idx += n;
+    }
+    // Last row fallback.
+    galley.rows.last().map(|row| {
+        Rect::from_min_size(
+            egui::pos2(galley_pos.x, galley_pos.y + row.rect.top()),
+            egui::vec2(width, row.rect.height()),
+        )
+    })
+}
+
+impl SutraApp {
+    fn cont_key(&self) -> String {
+        if let Some(rel) = &self.open_note {
+            format!("note:{rel}")
+        } else if let Some(id) = &self.open_page_id {
+            format!("page:{id}")
+        } else {
+            String::new()
+        }
+    }
+
+    /// Every vault note as (rel, stem), title-sorted.
+    pub fn all_vault_notes(&self) -> Vec<(String, String)> {
+        fn walk(entries: &[crate::vault::VaultEntry], out: &mut Vec<(String, String)>) {
+            for entry in entries {
+                match entry {
+                    crate::vault::VaultEntry::Note { name, rel_path } => {
+                        out.push((rel_path.clone(), name.clone()));
+                    }
+                    crate::vault::VaultEntry::Folder { children, .. } => walk(children, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.vault_tree, &mut out);
+        out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+        out
+    }
+
+    fn existing_titles(&mut self) -> Arc<HashSet<String>> {
+        use std::hash::{Hash, Hasher};
+        let notes = self.all_vault_notes();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (rel, _) in &notes {
+            rel.hash(&mut h);
+        }
+        let hash = h.finish();
+        if self.cont.existing_cache.0 != hash {
+            let mut set = HashSet::new();
+            for (rel, stem) in &notes {
+                set.insert(stem.to_lowercase());
+                set.insert(rel.trim_end_matches(".md").to_lowercase());
+            }
+            self.cont.existing_cache = (hash, Arc::new(set));
+        }
+        self.cont.existing_cache.1.clone()
+    }
+
+    fn cont_rebuild(&mut self, ctx: &egui::Context, src_primary: usize, src_secondary: usize) {
+        let existing = self.existing_titles();
+        let folded = self
+            .cont
+            .folded_by_key
+            .get(&self.cont.key)
+            .cloned()
+            .unwrap_or_default();
+        let mut cursor_line = line_of(&self.cont.source, src_primary);
+        // Cursor rescued out of a folded region: land on the
+        // fold heading line. (Probe build only when something
+        // is folded — the common path builds once.)
+        let probe = if folded.is_empty() {
+            None
+        } else {
+            Some(build_display(
+                &self.cont.source,
+                cursor_line,
+                &BuildOpts { folded: &folded, existing: &existing },
+            ))
+        };
+        let (mut primary, mut secondary) = (src_primary, src_secondary);
+        if let Some(probe) = &probe {
+            if probe.hidden_lines.contains(&cursor_line) {
+            if let Some(h) = probe
+                .headings
+                .iter()
+                .filter(|h| h.folded && h.src_line < cursor_line)
+                .last()
+            {
+                cursor_line = h.src_line;
+                // End of the heading line in source chars.
+                let line_end = self
+                    .cont
+                    .source
+                    .chars()
+                    .enumerate()
+                    .skip_while(|(i, _)| line_of(&self.cont.source, *i) < cursor_line)
+                    .take_while(|(i, c)| *c != '\n' && line_of(&self.cont.source, *i) == cursor_line)
+                    .last()
+                    .map(|(i, _)| i + 1)
+                    .unwrap_or(primary);
+                primary = line_end;
+                secondary = line_end;
+            }
+            }
+        }
+        let t0 = Instant::now();
+        self.cont.disp = Arc::new(build_display(
+            &self.cont.source,
+            cursor_line,
+            &BuildOpts { folded: &folded, existing: &existing },
+        ));
+        if std::env::var("SUTRA_CONT_PERF").is_ok() {
+            cont_log(&format!(
+                "rebuild_ms={:.2} chars={} lines={}",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                self.cont.source.chars().count(),
+                self.cont.source.matches('\n').count() + 1
+            ));
+        }
+        self.cont.disp_text = self.cont.disp.text.clone();
+        self.cont.gen += 1;
+        let id = egui::Id::new(EDITOR_ID);
+        let p = self.cont.disp.rev[primary.min(self.cont.disp.rev.len() - 1)];
+        let s = self.cont.disp.rev[secondary.min(self.cont.disp.rev.len() - 1)];
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange {
+                primary: egui::text::CCursor::new(p),
+                secondary: egui::text::CCursor::new(s),
+            }));
+            state.store(ctx, id);
+        }
+    }
+
+    fn cont_push_undo(&mut self, before: String, cursor: usize, typing: bool) {
+        if typing {
+            if let Some(t) = self.cont.last_typing_push {
+                if t.elapsed() < std::time::Duration::from_millis(900) {
+                    return;
+                }
+            }
+            self.cont.last_typing_push = Some(Instant::now());
+        } else {
+            self.cont.last_typing_push = None;
+        }
+        self.cont.undo.push((before, cursor));
+        if self.cont.undo.len() > 200 {
+            self.cont.undo.remove(0);
+        }
+        self.cont.redo.clear();
+    }
+
+    /// Replace the editable source (one undo entry unless
+    /// `typing`), sync body_buf, mark dirty for autosave,
+    /// rebuild the display with the given source selection.
+    fn cont_apply(
+        &mut self,
+        ctx: &egui::Context,
+        new_source: String,
+        sel: (usize, usize),
+        typing: bool,
+    ) {
+        if new_source != self.cont.source {
+            let before = std::mem::replace(&mut self.cont.source, new_source);
+            self.cont_push_undo(before, sel.0, typing);
+            self.body_buf = compose_body(&self.cont.prefix, &self.cont.source);
+            self.cont.body_snapshot = self.body_buf.clone();
+            self.dirty = true;
+            self.last_edit = Some(Instant::now());
+        }
+        self.cont_rebuild(ctx, sel.0, sel.1);
+    }
+
+    fn cont_undo_redo(&mut self, ctx: &egui::Context, redo: bool, src_cursor: usize) {
+        let entry = if redo { self.cont.redo.pop() } else { self.cont.undo.pop() };
+        let Some((text, cursor)) = entry else { return };
+        let current = std::mem::replace(&mut self.cont.source, text);
+        if redo {
+            self.cont.undo.push((current, src_cursor));
+        } else {
+            self.cont.redo.push((current, src_cursor));
+        }
+        self.cont.last_typing_push = None;
+        self.body_buf = compose_body(&self.cont.prefix, &self.cont.source);
+        self.cont.body_snapshot = self.body_buf.clone();
+        self.dirty = true;
+        self.last_edit = Some(Instant::now());
+        self.cont.menu = None;
+        cont_log(if redo { "redo" } else { "undo" });
+        self.cont_rebuild(ctx, cursor, cursor);
+    }
+
+    /// Resolve a wikilink target to a vault rel path: path
+    /// form first, then stem (same folder preferred, then
+    /// shortest path).
+    fn resolve_wiki(&self, target: &str) -> Option<String> {
+        let notes = self.all_vault_notes();
+        let t = target.trim().trim_end_matches(".md");
+        if let Some((rel, _)) = notes
+            .iter()
+            .find(|(rel, _)| rel.trim_end_matches(".md").eq_ignore_ascii_case(t))
+        {
+            return Some(rel.clone());
+        }
+        let stem = t.rsplit('/').next().unwrap_or(t);
+        let mut matches: Vec<&(String, String)> = notes
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(stem))
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        let my_dir = self
+            .open_note
+            .as_deref()
+            .map(crate::note_meta::note_dir)
+            .unwrap_or("")
+            .to_string();
+        matches.sort_by_key(|(rel, _)| {
+            (
+                crate::note_meta::note_dir(rel) != my_dir,
+                rel.matches('/').count(),
+                rel.clone(),
+            )
+        });
+        Some(matches[0].0.clone())
+    }
+
+    /// Create the note a missing wikilink points at, in the
+    /// open note's folder. Never overwrites: an existing
+    /// same-stem note anywhere is opened instead, and the
+    /// vault create suffixes on a file clash.
+    fn create_wiki_note(&mut self, title: &str) -> Option<String> {
+        if let Some(rel) = self.resolve_wiki(title) {
+            return Some(rel);
+        }
+        let vault = self.vault.clone()?;
+        let folder = self
+            .open_note
+            .as_deref()
+            .map(crate::note_meta::note_dir)
+            .unwrap_or("")
+            .to_string();
+        // Path-form target [[Folder/Title]] creates in Folder
+        // when it exists; otherwise the title is the stem.
+        let (folder, stem) = match title.rsplit_once('/') {
+            Some((dir, stem)) if vault.abs_path(dir).is_dir() => {
+                (dir.to_string(), stem.to_string())
+            }
+            _ => (folder, title.to_string()),
+        };
+        match vault.create_note(&folder, &stem) {
+            Ok(rel) => {
+                self.rescan_vault();
+                self.status = format!("Created {rel}");
+                cont_log(&format!("wiki-create {rel}"));
+                Some(rel)
+            }
+            Err(e) => {
+                self.status = format!("Could not create note: {e}");
+                None
+            }
+        }
+    }
+
+    /// After a rename/move, rewrite `[[wikilinks]]` across
+    /// the vault. The open note's buffer is updated in place
+    /// (and saved by the caller flow); other notes are
+    /// rewritten atomically with an mtime guard — a note
+    /// that changed under us is skipped, never overwritten.
+    pub fn rewrite_wikilinks_in_vault(
+        &mut self,
+        old_stem: &str,
+        new_stem: &str,
+        old_path: &str,
+        new_path: &str,
+        prefix: bool,
+    ) {
+        let Some(vault) = self.vault.clone() else { return };
+        let mut changed_files = 0usize;
+        let mut skipped = 0usize;
+        for (rel, _) in self.all_vault_notes() {
+            if self.open_note.as_deref() == Some(rel.as_str()) {
+                let (text, n) = rewrite_wikilinks(
+                    &self.body_buf, old_stem, new_stem, old_path, new_path, prefix,
+                );
+                if n > 0 {
+                    self.body_buf = text;
+                    self.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                    changed_files += 1;
+                }
+                continue;
+            }
+            let Ok((text, mtime)) = vault.read_note(&rel) else { continue };
+            let (new_text, n) =
+                rewrite_wikilinks(&text, old_stem, new_stem, old_path, new_path, prefix);
+            if n == 0 {
+                continue;
+            }
+            if vault.note_mtime(&rel) != mtime {
+                skipped += 1;
+                continue;
+            }
+            match vault.write_note_atomic(&rel, &new_text) {
+                Ok(()) => changed_files += 1,
+                Err(_) => skipped += 1,
+            }
+        }
+        if changed_files > 0 {
+            cont_log(&format!(
+                "wiki-rewrite files={changed_files} skipped={skipped} {old_path}->{new_path}"
+            ));
+            self.status = format!(
+                "Updated [[links]] in {changed_files} note(s){}",
+                if skipped > 0 {
+                    format!("; {skipped} changed on disk, left alone")
+                } else {
+                    String::new()
+                }
+            );
+        }
+    }
+
+    /// Save pasted clipboard image bytes into `assets/`,
+    /// returning the link as written from the open note.
+    fn cont_save_pasted_image(&mut self, png: &[u8]) -> Option<String> {
+        let vault = self.vault.clone()?;
+        match vault.write_asset_bytes("pasted image", "png", png) {
+            Ok(asset) => {
+                let from = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("");
+                Some(crate::note_meta::relative_link(from, &asset))
+            }
+            Err(message) => {
+                self.status = message;
+                None
+            }
+        }
+    }
+
+    fn cont_copy_dropped_image(&mut self, path: &std::path::Path) -> Option<String> {
+        let vault = self.vault.clone()?;
+        match vault.copy_asset(path) {
+            Ok(asset) => {
+                self.image_tex_cache
+                    .retain(|key, _| key.split_once('|').is_none_or(|(r, _)| r != asset));
+                let from = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("");
+                Some(crate::note_meta::relative_link(from, &asset))
+            }
+            Err(message) => {
+                self.status = message;
+                None
+            }
+        }
+    }
+
+    fn cont_pick_image_link(&mut self) -> Option<String> {
+        match self.pick_and_copy_image() {
+            Ok(asset) => {
+                let from = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("");
+                Some(crate::note_meta::relative_link(from, &asset))
+            }
+            Err(message) => {
+                if message != "No image chosen." {
+                    self.status = message;
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Clipboard image -> PNG in vault `assets/` (link from the
+/// open note). None when the clipboard holds text (normal
+/// paste wins) or no image.
+fn paste_clipboard_image(app: &mut SutraApp) -> Option<String> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    if clipboard.get_text().is_ok_and(|t| !t.trim().is_empty()) {
+        return None;
+    }
+    let img = clipboard.get_image().ok()?;
+    let rgba = image::RgbaImage::from_raw(
+        img.width as u32,
+        img.height as u32,
+        img.bytes.into_owned(),
+    )?;
+    let mut png: Vec<u8> = Vec::new();
+    rgba.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    app.cont_save_pasted_image(&png)
+}
+
+#[derive(Clone, Debug)]
+enum WikiAction {
+    Open(String),   // rel
+    Create(String), // title
+}
+
+#[derive(Clone, Debug)]
+struct MenuRow {
+    icon: Option<Icon>,
+    glyph: Option<&'static str>,
+    label: String,
+    hint: String,
+}
+
+fn menu_row_ui(ui: &mut egui::Ui, pal: &Palette, row: &MenuRow, selected: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, tokens::ROW_H), Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+    }
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + tokens::S3 + tokens::ICON_SM / 2.0, rect.center().y),
+        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+    );
+    if let Some(icon) = row.icon {
+        crate::icons::paint(ui.painter(), icon, icon_rect, pal.secondary);
+    } else if let Some(glyph) = row.glyph {
+        ui.painter().text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::new(
+                tokens::TYPE_CAPTION.size,
+                egui::FontFamily::Name("Paragraph-Bold".into()),
+            ),
+            pal.secondary,
+        );
+    }
+    let label_x = rect.left() + tokens::S3 + tokens::ICON_SM + tokens::S2;
+    ui.painter().text(
+        egui::pos2(label_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &row.label,
+        tokens::TYPE_UI.font_id(),
+        pal.text,
+    );
+    if !row.hint.is_empty() {
+        ui.painter().text(
+            egui::pos2(rect.right() - tokens::S3, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            &row.hint,
+            tokens::TYPE_CAPTION.font_id(),
+            pal.meta,
+        );
+    }
+    resp
+}
+
+fn popover(
+    ctx: &egui::Context,
+    pal: &Palette,
+    id: &str,
+    pos: egui::Pos2,
+    width: f32,
+    body: impl FnOnce(&mut egui::Ui),
+) -> Rect {
+    let area = egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .constrain_to(ctx.screen_rect())
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(pal.elevated)
+                .stroke(Stroke::new(1.0, pal.border))
+                .rounding(tokens::RADIUS_CARD)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 4.0),
+                    blur: 16.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_black_alpha(90),
+                })
+                .inner_margin(egui::Margin::same(tokens::S1))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    body(ui);
+                });
+        });
+    area.response.rect
+}
+
+impl SutraApp {
+    fn cont_replace_range(
+        &mut self,
+        ctx: &egui::Context,
+        range: Range<usize>,
+        text: &str,
+        cursor_off: usize,
+        sel_len: usize,
+    ) {
+        let src: Vec<char> = self.cont.source.chars().collect();
+        let lo = range.start.min(src.len());
+        let hi = range.end.min(src.len()).max(lo);
+        let mut new_source: String = src[..lo].iter().collect();
+        new_source.push_str(text);
+        new_source.extend(src[hi..].iter());
+        let sel_start = lo + cursor_off;
+        self.cont_apply(ctx, new_source, (sel_start + sel_len, sel_start), false);
+        // Primary cursor at selection end, secondary at start
+        // (forward selection) — cont_apply put primary first.
+    }
+
+    fn cont_insert_at_cursor(&mut self, ctx: &egui::Context, text: &str, src_cursor: usize) {
+        self.cont_replace_range(ctx, src_cursor..src_cursor, text, text.chars().count(), 0);
+    }
+
+    fn cont_apply_slash(&mut self, ctx: &egui::Context, item: SlashItem, trigger: &Trigger) {
+        let range = trigger.range.clone();
+        // Block templates mid-line start on a fresh line.
+        let src: Vec<char> = self.cont.source.chars().collect();
+        let line_start = src[..range.start.min(src.len())]
+            .iter()
+            .rposition(|&c| c == '\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let mid_line = src[line_start..range.start.min(src.len())]
+            .iter()
+            .any(|c| !c.is_whitespace());
+        let block_prefix = if mid_line { "\n" } else { "" };
+        match item {
+            SlashItem::Basic(kind) => {
+                let (template, off, sel) = kind.template();
+                let text = format!("{block_prefix}{template}");
+                self.cont_replace_range(
+                    ctx,
+                    range,
+                    &text,
+                    block_prefix.len() + off,
+                    sel,
+                );
+            }
+            SlashItem::WebLink => {
+                self.cont_replace_range(ctx, range, "[link text](https://)", 1, 9);
+            }
+            SlashItem::NewNote => {
+                if self.vault.is_none() {
+                    self.status = "Open a vault to create notes.".to_string();
+                    self.cont_replace_range(ctx, range, "", 0, 0);
+                    return;
+                }
+                let folder = self
+                    .open_note
+                    .as_deref()
+                    .map(crate::note_meta::note_dir)
+                    .unwrap_or("")
+                    .to_string();
+                let vault = self.vault.clone().unwrap();
+                match vault.create_note(&folder, "Untitled") {
+                    Ok(rel) => {
+                        self.rescan_vault();
+                        let stem = rel
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&rel)
+                            .trim_end_matches(".md")
+                            .to_string();
+                        let text = format!("[[{stem}]]");
+                        let n = text.chars().count();
+                        self.cont_replace_range(ctx, range, &text, n, 0);
+                        self.status = format!("Created {rel} — click the link to open it");
+                        cont_log(&format!("slash-new-note {rel}"));
+                    }
+                    Err(e) => {
+                        self.status = format!("Could not create note: {e}");
+                        self.cont_replace_range(ctx, range, "", 0, 0);
+                    }
+                }
+            }
+            SlashItem::Image => match self.cont_pick_image_link() {
+                Some(link) => {
+                    let alt = link
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("image")
+                        .rsplit_once('.')
+                        .map(|(stem, _)| stem)
+                        .unwrap_or("image")
+                        .to_string();
+                    let text = format!("{block_prefix}![{alt}](<{link}>)");
+                    let n = text.chars().count();
+                    self.cont_replace_range(ctx, range, &text, n, 0);
+                    self.status = "Image added to assets/".to_string();
+                }
+                None => {
+                    self.cont_replace_range(ctx, range, "", 0, 0);
+                }
+            },
+            SlashItem::LinkNote => {
+                // Handled by stage switch in the caller.
+            }
+        }
+        self.cont.menu = None;
+        self.cont.dismissed = None;
+    }
+
+    fn cont_apply_wiki_link(&mut self, ctx: &egui::Context, title: &str, trigger: &Trigger) {
+        // Duplicate stems get the path form so the link is
+        // unambiguous; the display still shows the stem via
+        // alias only when needed… plain [[path]] shows the
+        // path, so use [[path|stem]].
+        let notes = self.all_vault_notes();
+        let stem_count = notes
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(title))
+            .count();
+        let text = if stem_count > 1 {
+            match self.resolve_wiki(title) {
+                Some(rel) => {
+                    let path = rel.trim_end_matches(".md");
+                    format!("[[{path}|{title}]]")
+                }
+                None => format!("[[{title}]]"),
+            }
+        } else {
+            format!("[[{title}]]")
+        };
+        let n = text.chars().count();
+        self.cont_replace_range(ctx, trigger.range.clone(), &text, n, 0);
+        self.cont.menu = None;
+        self.cont.dismissed = None;
+    }
+}
+
+impl SutraApp {
+    /// The continuous editor surface. Returns heading
+    /// (level, y) positions relative to the editor top for
+    /// the outline, like the old block renderer did.
+    pub fn continuous_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        avail_h: f32,
+    ) -> Vec<(u8, f32)> {
+        let frame_t0 = Instant::now();
+        self.cont.frame += 1;
+        let ctx = ui.ctx().clone();
+        let editor_id = egui::Id::new(EDITOR_ID);
+        let origin_y = ui.cursor().top();
+
+        // ---- sync state with the open document ----
+        let key = self.cont_key();
+        if self.cont.key != key {
+            self.cont.key = key.clone();
+            self.cont.undo.clear();
+            self.cont.redo.clear();
+            self.cont.menu = None;
+            self.cont.dismissed = None;
+            self.cont.link_prompt = None;
+            self.cont.create_offer = None;
+            self.cont.body_snapshot = String::new(); // force resync below
+        }
+        if self.cont.body_snapshot != self.body_buf && !self.cont.composing {
+            // External change (Source pane, reload, rename H1,
+            // description frontmatter…): adopt it, keeping
+            // the cursor where it was when only the prefix
+            // moved.
+            let (prefix, source) = split_prefix(&self.body_buf);
+            let same_source = source == self.cont.source;
+            self.cont.prefix = prefix;
+            self.cont.source = source;
+            self.cont.body_snapshot = self.body_buf.clone();
+            self.cont.menu = None;
+            let cursor = if same_source {
+                self.cont_cursor_src(&ctx)
+            } else {
+                0
+            };
+            self.cont_rebuild(&ctx, cursor, cursor);
+            cont_log("resync-external");
+        }
+
+        // ---- IME composing state (suppress sync) ----
+        for event in ctx.input(|i| i.events.clone()) {
+            if let egui::Event::Ime(ime) = event {
+                match ime {
+                    egui::ImeEvent::Preedit(text) => {
+                        self.cont.composing = !text.is_empty();
+                    }
+                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                        self.cont.composing = false;
+                    }
+                    egui::ImeEvent::Enabled => {}
+                }
+            }
+        }
+
+        let focused = ctx.memory(|m| m.focused()) == Some(editor_id);
+        let (disp_primary, disp_secondary) = egui::text_edit::TextEditState::load(&ctx, editor_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| (r.primary.index, r.secondary.index))
+            .unwrap_or((0, 0));
+        let map = &self.cont.disp.map;
+        let src_primary = map[disp_primary.min(map.len() - 1)];
+        let src_secondary = map[disp_secondary.min(map.len() - 1)];
+        let (src_lo, src_hi) = (
+            src_primary.min(src_secondary),
+            src_primary.max(src_secondary),
+        );
+        let prev_cursor_line = self.cont.disp.cursor_line;
+
+        // ---- QA hooks (once) ----
+        if !self.cont.qa_done {
+            self.cont.qa_done = true;
+            if let Ok(n) = std::env::var("SUTRA_FOLD_HEADING") {
+                if let Ok(n) = n.parse::<usize>() {
+                    if let Some(h) = self.cont.disp.headings.get(n) {
+                        let k = h.key.clone();
+                        self.cont
+                            .folded_by_key
+                            .entry(self.cont.key.clone())
+                            .or_default()
+                            .insert(k);
+                        self.cont_rebuild(&ctx, src_primary, src_secondary);
+                    }
+                }
+            }
+            if let Ok(v) = std::env::var("SUTRA_CONT_CURSOR") {
+                if let Ok(n) = v.parse::<usize>() {
+                    self.cont_rebuild(&ctx, n, n);
+                    ctx.memory_mut(|m| m.request_focus(editor_id));
+                }
+            }
+            if let Ok(v) = std::env::var("SUTRA_CONT_SELECT") {
+                let mut it = v.split(',');
+                if let (Some(lo), Some(hi)) = (
+                    it.next().and_then(|a| a.trim().parse::<usize>().ok()),
+                    it.next().and_then(|a| a.trim().parse::<usize>().ok()),
+                ) {
+                    self.cont_rebuild(&ctx, hi, lo);
+                    ctx.memory_mut(|m| m.request_focus(editor_id));
+                }
+            }
+        }
+
+        // ---- menu detection ----
+        let slash_trig = if src_lo == src_hi {
+            slash_trigger(&self.cont.source, src_primary)
+        } else {
+            None
+        };
+        let wiki_trig = if src_lo == src_hi && slash_trig.is_none() {
+            wiki_trigger(&self.cont.source, src_primary)
+        } else {
+            None
+        };
+        let active_trig: Option<(MenuKind, Trigger)> = match (&slash_trig, &wiki_trig) {
+            (Some(t), _) => Some((MenuKind::Slash, t.clone())),
+            (None, Some(t)) => Some((MenuKind::Wiki, t.clone())),
+            _ => None,
+        };
+        match &active_trig {
+            Some((kind, trig)) => {
+                let dismissed = self.cont.dismissed == Some((*kind, trig.range.start));
+                if dismissed {
+                    self.cont.menu = None;
+                } else {
+                    let need_new = match &self.cont.menu {
+                        Some(m) => m.kind != *kind || m.anchor != trig.range.start,
+                        None => true,
+                    };
+                    if need_new {
+                        self.cont.menu = Some(MenuState {
+                            kind: *kind,
+                            notes_stage: false,
+                            notes_filter: String::new(),
+                            sel: 0,
+                            anchor: trig.range.start,
+                            query_seen: trig.query.clone(),
+                        });
+                    } else if let Some(m) = &mut self.cont.menu {
+                        if m.query_seen != trig.query {
+                            m.query_seen = trig.query.clone();
+                            m.sel = 0;
+                        }
+                    }
+                }
+            }
+            None => {
+                self.cont.menu = None;
+                self.cont.dismissed = None;
+            }
+        }
+
+        // Menu rows for this frame.
+        let menu_rows: Vec<MenuRow> = match (&self.cont.menu, &active_trig) {
+            (Some(m), Some((_, trig))) if m.kind == MenuKind::Slash && !m.notes_stage => {
+                all_slash_items()
+                    .into_iter()
+                    .filter(|item| {
+                        filter_match(
+                            &trig.query,
+                            &format!("{} {}", item.label(), item.keywords()),
+                        )
+                    })
+                    .map(|item| MenuRow {
+                        icon: item.icon(),
+                        glyph: item.glyph(),
+                        label: item.label().to_string(),
+                        hint: item.hint().to_string(),
+                    })
+                    .collect()
+            }
+            (Some(m), Some(_)) if m.kind == MenuKind::Slash && m.notes_stage => self
+                .all_vault_notes()
+                .into_iter()
+                .filter(|(rel, _)| self.open_note.as_deref() != Some(rel.as_str()))
+                .filter(|(rel, title)| {
+                    filter_match(&m.notes_filter, &format!("{title} {rel}"))
+                })
+                .take(50)
+                .map(|(rel, title)| MenuRow {
+                    icon: Some(Icon::Page),
+                    glyph: None,
+                    label: title,
+                    hint: rel
+                        .rsplit_once('/')
+                        .map(|(d, _)| d.to_string())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            (Some(m), Some((_, trig))) if m.kind == MenuKind::Wiki => {
+                let mut rows: Vec<MenuRow> = self
+                    .all_vault_notes()
+                    .into_iter()
+                    .filter(|(rel, title)| {
+                        filter_match(&trig.query, &format!("{title} {rel}"))
+                    })
+                    .take(50)
+                    .map(|(rel, title)| MenuRow {
+                        icon: Some(Icon::Page),
+                        glyph: None,
+                        label: title,
+                        hint: rel
+                            .rsplit_once('/')
+                            .map(|(d, _)| d.to_string())
+                            .unwrap_or_default(),
+                    })
+                    .collect();
+                let q = trig.query.trim();
+                if !q.is_empty()
+                    && self.resolve_wiki(q).is_none()
+                {
+                    rows.push(MenuRow {
+                        icon: Some(Icon::Plus),
+                        glyph: None,
+                        label: format!("Create [[{q}]]"),
+                        hint: "new note".to_string(),
+                    });
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+        if let Some(m) = &mut self.cont.menu {
+            if !menu_rows.is_empty() {
+                m.sel = m.sel.min(menu_rows.len() - 1);
+            }
+        }
+
+        // ---- keyboard intercepts (before the TextEdit) ----
+        let mut edited = false;
+        if focused && !self.cont.composing && self.cont.link_prompt.is_none() {
+            edited = self.cont_handle_keys(
+                &ctx,
+                src_primary,
+                src_lo,
+                src_hi,
+                &active_trig,
+                &menu_rows,
+            );
+        }
+
+        // Cursor moved to another line: rebuild so symbols
+        // show only there. Same frame, before rendering, so
+        // no flicker frame is ever drawn.
+        if !edited && !self.cont.composing {
+            let cursor_line = line_of(&self.cont.source, src_primary);
+            if cursor_line != self.cont.disp.cursor_line {
+                self.cont_rebuild(&ctx, src_primary, src_secondary);
+            }
+        }
+
+        // ---- the one text surface ----
+        let text_w = (ui.available_width() - tokens::BLOCK_FOLD_SLOT).max(80.0);
+        let disp = self.cont.disp.clone();
+        let pal_copy = *pal;
+        let dark = self.dark;
+        let cache_key = (self.cont.gen, text_w.to_bits(), dark);
+        let cached_job = match &self.cont.job_cache {
+            Some((g, w, d, job)) if (*g, *w, *d) == cache_key => Some(job.clone()),
+            _ => None,
+        };
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+            if text == disp.text {
+                if let Some(job) = &cached_job {
+                    return ui.fonts(|f| f.layout_job((**job).clone()));
+                }
+            }
+            ui.fonts(|f| f.layout_job(layout_job(text, &disp.styles, &pal_copy, wrap)))
+        };
+        let rows = ((avail_h / tokens::TYPE_BODY.line_height).ceil() as usize).max(4);
+        let mut output = None;
+        egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: tokens::BLOCK_FOLD_SLOT,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .show(ui, |ui| {
+                let out = egui::TextEdit::multiline(&mut self.cont.disp_text)
+                    .id(editor_id)
+                    .layouter(&mut layouter)
+                    .frame(false)
+                    .margin(egui::Margin::ZERO)
+                    .hint_text("Start writing…  / for menu, [[ to link a note")
+                    .desired_width(text_w)
+                    .desired_rows(rows)
+                    .show(ui);
+                output = Some(out);
+            });
+        let out = output.expect("editor output");
+        // Populate the layout-job cache for idle frames.
+        if self.cont.job_cache.as_ref().map(|(g, w, d, _)| (*g, *w, *d)) != Some(cache_key) {
+            let job = layout_job(&self.cont.disp.text, &self.cont.disp.styles, pal, text_w);
+            self.cont.job_cache = Some((cache_key.0, cache_key.1, cache_key.2, Arc::new(job)));
+        }
+        let galley = out.galley.clone();
+        let galley_pos = out.galley_pos;
+        let editor_rect = out.response.rect;
+
+        // ---- sync display edits back to source ----
+        if !self.cont.composing && self.cont.disp_text != self.cont.disp.text {
+            let cleaned = self.cont.disp_text.replace('\r', "");
+            let (p, s) = egui::text_edit::TextEditState::load(&ctx, editor_id)
+                .and_then(|st| st.cursor.char_range())
+                .map(|r| (r.primary.index, r.secondary.index))
+                .unwrap_or((0, 0));
+            let (new_source, src_cur) =
+                apply_display_edit(&self.cont.source, &self.cont.disp, &cleaned, p);
+            let (_, src_sec) =
+                apply_display_edit(&self.cont.source, &self.cont.disp, &cleaned, s);
+            if new_source != self.cont.source {
+                cont_log(&format!(
+                    "edit src_cursor={src_cur} line={}",
+                    line_of(&new_source, src_cur)
+                ));
+                self.cont_apply(&ctx, new_source, (src_cur, src_sec), true);
+            } else {
+                self.cont_rebuild(&ctx, src_cur, src_sec);
+            }
+            ctx.request_repaint();
+        }
+
+        // ---- dropped image files ----
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() && self.vault.is_some() {
+            let mut inserts = Vec::new();
+            for path in &dropped {
+                if let Some(link) = self.cont_copy_dropped_image(path) {
+                    let alt = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "image".to_string());
+                    inserts.push(format!("![{alt}](<{link}>)"));
+                }
+            }
+            if !inserts.is_empty() {
+                let cursor = self.cont_cursor_src(&ctx);
+                let text = inserts.join("\n");
+                self.cont_insert_at_cursor(&ctx, &text, cursor);
+                self.status = "Image added to assets/".to_string();
+                cont_log("drop-image");
+            }
+        }
+        if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            ui.painter().rect_stroke(
+                editor_rect.expand(tokens::S1),
+                tokens::RADIUS_CONTROL,
+                Stroke::new(2.0, pal.accent),
+            );
+            ui.painter().text(
+                editor_rect.left_top() + egui::vec2(tokens::S2, tokens::S2),
+                egui::Align2::LEFT_TOP,
+                "Drop image to add it to assets/",
+                tokens::TYPE_UI.font_id(),
+                pal.accent,
+            );
+        }
+
+        // ---- overlays ----
+        self.cont_overlays(
+            ui,
+            pal,
+            &galley,
+            galley_pos,
+            text_w,
+            prev_cursor_line,
+            src_primary,
+            src_lo,
+            src_hi,
+            &active_trig,
+            &menu_rows,
+        );
+
+        // Heading positions for the outline.
+        let mut positions = Vec::new();
+        for h in &self.cont.disp.headings {
+            if h.level <= 3 {
+                if let Some(rect) = char_rect(&galley, galley_pos, h.disp_char) {
+                    positions.push((h.level, rect.top() - origin_y));
+                }
+            }
+        }
+
+        if std::env::var("SUTRA_CONT_PERF").is_ok() && self.cont.frame % 30 == 0 {
+            cont_log(&format!(
+                "frame_ms={:.2}",
+                frame_t0.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
+        positions
+    }
+
+    fn cont_cursor_src(&self, ctx: &egui::Context) -> usize {
+        let disp = egui::text_edit::TextEditState::load(ctx, egui::Id::new(EDITOR_ID))
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index)
+            .unwrap_or(0);
+        self.cont.disp.map[disp.min(self.cont.disp.map.len() - 1)]
+    }
+}
+
+impl SutraApp {
+    /// Keyboard handling that must win over the TextEdit:
+    /// menus, undo/redo, source-level copy/cut, list Enter,
+    /// Tab indent, marker-strip Backspace, Ctrl+B/I, image
+    /// paste. Returns true when the source was edited.
+    fn cont_handle_keys(
+        &mut self,
+        ctx: &egui::Context,
+        src_primary: usize,
+        src_lo: usize,
+        src_hi: usize,
+        active_trig: &Option<(MenuKind, Trigger)>,
+        menu_rows: &[MenuRow],
+    ) -> bool {
+        // --- menu keys ---
+        if self.cont.menu.is_some() {
+            // Notes-stage filter chars are captured from Text
+            // events before they are consumed below.
+            if self.cont.menu.as_ref().is_some_and(|m| m.notes_stage) {
+                let texts: Vec<String> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::Text(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                if !texts.is_empty() {
+                    if let Some(m) = &mut self.cont.menu {
+                        for t in texts {
+                            m.notes_filter.push_str(&t);
+                        }
+                        m.sel = 0;
+                    }
+                }
+            }
+            let mut action: Option<&str> = None;
+            ctx.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if modifiers.is_none() || modifiers.shift =>
+                    {
+                        match key {
+                            egui::Key::ArrowDown => {
+                                action = Some("down");
+                                false
+                            }
+                            egui::Key::ArrowUp => {
+                                action = Some("up");
+                                false
+                            }
+                            egui::Key::Enter | egui::Key::Tab => {
+                                action = Some("enter");
+                                false
+                            }
+                            egui::Key::Escape => {
+                                action = Some("esc");
+                                false
+                            }
+                            egui::Key::Backspace
+                                if self
+                                    .cont
+                                    .menu
+                                    .as_ref()
+                                    .is_some_and(|m| m.notes_stage) =>
+                            {
+                                action = Some("notes-backspace");
+                                false
+                            }
+                            _ => true,
+                        }
+                    }
+                    egui::Event::Text(t)
+                        if self.cont.menu.as_ref().is_some_and(|m| m.notes_stage)
+                            || t == "\n" || t == "\r" =>
+                    {
+                        if t != "\n" && t != "\r" {
+                            action = Some("notes-text");
+                        }
+                        false
+                    }
+                    _ => true,
+                });
+            });
+            match action {
+                Some("down") => {
+                    if let Some(m) = &mut self.cont.menu {
+                        if !menu_rows.is_empty() {
+                            m.sel = (m.sel + 1).min(menu_rows.len() - 1);
+                        }
+                    }
+                    return false;
+                }
+                Some("up") => {
+                    if let Some(m) = &mut self.cont.menu {
+                        m.sel = m.sel.saturating_sub(1);
+                    }
+                    return false;
+                }
+                Some("esc") => {
+                    if let Some(m) = &self.cont.menu {
+                        if m.notes_stage {
+                            if let Some(m2) = &mut self.cont.menu {
+                                m2.notes_stage = false;
+                                m2.notes_filter.clear();
+                                m2.sel = 0;
+                            }
+                            return false;
+                        }
+                        self.cont.dismissed = Some((m.kind, m.anchor));
+                    }
+                    self.cont.menu = None;
+                    return false;
+                }
+                Some("enter") => {
+                    if let Some((_, trig)) = active_trig {
+                        let sel = self.cont.menu.as_ref().map(|m| m.sel).unwrap_or(0);
+                        return self.cont_menu_choose(ctx, sel, trig, menu_rows);
+                    }
+                    return false;
+                }
+                Some("notes-backspace") => {
+                    if let Some(m) = &mut self.cont.menu {
+                        m.notes_filter.pop();
+                        m.sel = 0;
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
+
+        // --- copy / cut at source level ---
+        let mut clip_action: Option<&str> = None;
+        let mut undo_action: Option<bool> = None; // Some(redo)
+        let mut format_action: Option<&str> = None;
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Copy => {
+                    clip_action = Some("copy");
+                    false
+                }
+                egui::Event::Cut => {
+                    clip_action = Some("cut");
+                    false
+                }
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if modifiers.ctrl || modifiers.command =>
+                {
+                    match key {
+                        egui::Key::Z if modifiers.shift => {
+                            undo_action = Some(true);
+                            false
+                        }
+                        egui::Key::Z => {
+                            undo_action = Some(false);
+                            false
+                        }
+                        egui::Key::Y => {
+                            undo_action = Some(true);
+                            false
+                        }
+                        egui::Key::B if !modifiers.shift => {
+                            format_action = Some("**");
+                            false
+                        }
+                        egui::Key::I if !modifiers.shift => {
+                            format_action = Some("*");
+                            false
+                        }
+                        _ => true,
+                    }
+                }
+                _ => true,
+            });
+        });
+        if let Some(redo) = undo_action {
+            self.cont_undo_redo(ctx, redo, src_primary);
+            return true;
+        }
+        if let Some(marker) = format_action {
+            let (new_source, lo, hi) =
+                crate::liveedit::wrap_toggle(&self.cont.source, src_lo, src_hi, marker);
+            self.cont_apply(ctx, new_source, (hi, lo), false);
+            return true;
+        }
+        match clip_action {
+            Some("copy") | Some("cut") => {
+                let text: String = self
+                    .cont
+                    .source
+                    .chars()
+                    .skip(src_lo)
+                    .take(src_hi - src_lo)
+                    .collect();
+                ctx.copy_text(text);
+                cont_log(&format!("{} src {src_lo}..{src_hi}", clip_action.unwrap()));
+                if clip_action == Some("cut") && src_lo != src_hi {
+                    self.cont_replace_range(ctx, src_lo..src_hi, "", 0, 0);
+                    return true;
+                }
+                return false;
+            }
+            _ => {}
+        }
+
+        // --- image paste (Ctrl+V with an image clipboard) ---
+        let paste_key = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. }
+                    if modifiers.ctrl || modifiers.command)
+                    || matches!(e, egui::Event::Paste(_))
+            })
+        });
+        if paste_key && self.vault.is_some() {
+            if let Some(link) = paste_clipboard_image(self) {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Paste(_))
+                            && !matches!(e, egui::Event::Key { key: egui::Key::V, .. })
+                    });
+                });
+                let text = format!("![pasted image](<{link}>)");
+                self.cont_insert_at_cursor(ctx, &text, src_primary);
+                self.status = "Image added to assets/".to_string();
+                cont_log("paste-image");
+                return true;
+            }
+        }
+
+        // --- Enter: list / quote continuation ---
+        let enter = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                    if modifiers.is_none())
+            })
+        });
+        if enter && src_lo == src_hi {
+            if let Some((new_source, cursor)) =
+                crate::liveedit::enter_in_list(&self.cont.source, src_primary)
+            {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })
+                            && !matches!(e, egui::Event::Text(t) if t == "\n" || t == "\r")
+                    });
+                });
+                self.cont_apply(ctx, new_source, (cursor, cursor), false);
+                return true;
+            }
+            if let Some((new_source, cursor)) = enter_in_quote(&self.cont.source, src_primary) {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })
+                            && !matches!(e, egui::Event::Text(t) if t == "\n" || t == "\r")
+                    });
+                });
+                self.cont_apply(ctx, new_source, (cursor, cursor), false);
+                return true;
+            }
+        }
+
+        // --- Tab / Shift+Tab indent ---
+        let tab = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } => {
+                    Some(modifiers.shift)
+                }
+                _ => None,
+            })
+        });
+        if let Some(shift) = tab {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
+            });
+            match crate::liveedit::indent_lines(&self.cont.source, src_lo, src_hi, shift) {
+                Some((new_source, lo, hi)) => {
+                    let (p, s) = if src_primary >= src_secondary_of(src_lo, src_hi, src_primary) {
+                        (hi, lo)
+                    } else {
+                        (lo, hi)
+                    };
+                    self.cont_apply(ctx, new_source, (p, s), false);
+                }
+                None => {
+                    if !shift {
+                        let (new_source, lo, hi) =
+                            crate::liveedit::insert_spaces(&self.cont.source, src_lo, src_hi);
+                        let _ = (lo, hi);
+                        self.cont_apply(ctx, new_source, (hi, hi), false);
+                    }
+                }
+            }
+            return true;
+        }
+
+        // --- Backspace strips a line marker ---
+        let backspace = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. }
+                    if modifiers.is_none())
+            })
+        });
+        if backspace && src_lo == src_hi {
+            if let Some((new_source, cursor)) = strip_marker_at(&self.cont.source, src_primary) {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Key { key: egui::Key::Backspace, .. })
+                    });
+                });
+                self.cont_apply(ctx, new_source, (cursor, cursor), false);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn cont_menu_choose(
+        &mut self,
+        ctx: &egui::Context,
+        sel: usize,
+        trig: &Trigger,
+        menu_rows: &[MenuRow],
+    ) -> bool {
+        let Some(menu) = self.cont.menu.clone() else {
+            return false;
+        };
+        if menu_rows.is_empty() || sel >= menu_rows.len() {
+            return false;
+        }
+        match menu.kind {
+            MenuKind::Slash if !menu.notes_stage => {
+                let items: Vec<SlashItem> = all_slash_items()
+                    .into_iter()
+                    .filter(|item| {
+                        filter_match(&trig.query, &format!("{} {}", item.label(), item.keywords()))
+                    })
+                    .collect();
+                let Some(item) = items.get(sel).copied() else {
+                    return false;
+                };
+                if item == SlashItem::LinkNote {
+                    if let Some(m) = &mut self.cont.menu {
+                        m.notes_stage = true;
+                        m.notes_filter.clear();
+                        m.sel = 0;
+                    }
+                    cont_log("slash-link-stage");
+                    return false;
+                }
+                cont_log(&format!("slash-choose {}", item.label()));
+                self.cont_apply_slash(ctx, item, trig);
+                true
+            }
+            MenuKind::Slash => {
+                let notes: Vec<(String, String)> = self
+                    .all_vault_notes()
+                    .into_iter()
+                    .filter(|(rel, _)| self.open_note.as_deref() != Some(rel.as_str()))
+                    .filter(|(rel, title)| {
+                        filter_match(&menu.notes_filter, &format!("{title} {rel}"))
+                    })
+                    .take(50)
+                    .collect();
+                let Some((_, title)) = notes.get(sel) else {
+                    return false;
+                };
+                let title = title.clone();
+                cont_log(&format!("slash-link-note {title}"));
+                self.cont_apply_wiki_link(ctx, &title, trig);
+                true
+            }
+            MenuKind::Wiki => {
+                let mut actions: Vec<WikiAction> = self
+                    .all_vault_notes()
+                    .into_iter()
+                    .filter(|(rel, title)| {
+                        filter_match(&trig.query, &format!("{title} {rel}"))
+                    })
+                    .take(50)
+                    .map(|(rel, _)| WikiAction::Open(rel))
+                    .collect();
+                let q = trig.query.trim();
+                if !q.is_empty() && self.resolve_wiki(q).is_none() {
+                    actions.push(WikiAction::Create(q.to_string()));
+                }
+                let Some(action) = actions.get(sel).cloned() else {
+                    return false;
+                };
+                match action {
+                    WikiAction::Open(rel) => {
+                        let title = rel
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&rel)
+                            .trim_end_matches(".md")
+                            .to_string();
+                        cont_log(&format!("wiki-choose {title}"));
+                        self.cont_apply_wiki_link(ctx, &title, trig);
+                    }
+                    WikiAction::Create(title) => {
+                        // Create first (never overwrites), then
+                        // insert the link with the real stem.
+                        match self.create_wiki_note(&title) {
+                            Some(rel) => {
+                                let stem = rel
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&rel)
+                                    .trim_end_matches(".md")
+                                    .to_string();
+                                cont_log(&format!("wiki-create-choose {stem}"));
+                                self.cont_apply_wiki_link(ctx, &stem, trig);
+                            }
+                            None => {
+                                self.cont.menu = None;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+}
+
+fn src_secondary_of(lo: usize, hi: usize, primary: usize) -> usize {
+    if primary == lo {
+        hi
+    } else {
+        lo
+    }
+}
+
+/// Enter inside a plain quote line continues `> `; Enter on
+/// an empty quote line ends it.
+fn enter_in_quote(source: &str, cursor_char: usize) -> Option<(String, usize)> {
+    let src: Vec<char> = source.chars().collect();
+    if cursor_char > src.len() {
+        return None;
+    }
+    let line_start = src[..cursor_char]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_end = src[cursor_char..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map(|i| cursor_char + i)
+        .unwrap_or(src.len());
+    let line: String = src[line_start..line_end].iter().collect();
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("> ") && trimmed != ">" {
+        return None;
+    }
+    // List inside quote is enter_in_list's job.
+    if crate::liveedit::list_line_at(source, {
+        // byte offset of cursor
+        source.char_indices().nth(cursor_char).map(|(b, _)| b).unwrap_or(source.len())
+    })
+    .is_some()
+    {
+        return None;
+    }
+    let indent = line.len() - trimmed.len();
+    let content_start = line_start + indent + if trimmed.len() > 1 { 2 } else { 1 };
+    if cursor_char < content_start {
+        return None;
+    }
+    let content: String = src[content_start..line_end].iter().collect();
+    if content.trim().is_empty() {
+        let mut out: String = src[..line_start].iter().collect();
+        out.extend(src[line_end..].iter());
+        return Some((out, line_start));
+    }
+    let insert = format!("\n{}> ", " ".repeat(indent));
+    let mut out: String = src[..cursor_char].iter().collect();
+    out.push_str(&insert);
+    out.extend(src[cursor_char..].iter());
+    Some((out, cursor_char + insert.chars().count()))
+}
+
+impl SutraApp {
+    #[allow(clippy::too_many_arguments)]
+    fn cont_overlays(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        galley: &egui::Galley,
+        galley_pos: egui::Pos2,
+        text_w: f32,
+        prev_cursor_line: usize,
+        src_primary: usize,
+        src_lo: usize,
+        src_hi: usize,
+        active_trig: &Option<(MenuKind, Trigger)>,
+        menu_rows: &[MenuRow],
+    ) {
+        let ctx = ui.ctx().clone();
+        let clip = ui.clip_rect();
+        let pointer = ctx.pointer_latest_pos();
+
+        // ---- heading/toggle fold chevrons (reserved slot) ----
+        let mut fold_toggle: Option<String> = None;
+        for h in &self.cont.disp.headings {
+            let Some(rect) = char_rect(galley, galley_pos, h.disp_char) else {
+                continue;
+            };
+            if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
+                continue;
+            }
+            let chev = Rect::from_center_size(
+                egui::pos2(
+                    galley_pos.x - tokens::BLOCK_FOLD_SLOT / 2.0,
+                    rect.center().y,
+                ),
+                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
+            );
+            let resp = ui.interact(
+                chev,
+                egui::Id::new(("cont_fold", &h.key)),
+                Sense::click(),
+            );
+            let icon = if h.folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            let color = if h.folded {
+                pal.accent
+            } else if resp.hovered() {
+                pal.secondary
+            } else {
+                pal.meta
+            };
+            let icon_rect = Rect::from_center_size(
+                chev.center(),
+                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+            );
+            crate::icons::paint(ui.painter(), icon, icon_rect, color);
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                fold_toggle = Some(h.key.clone());
+            }
+            if h.folded {
+                // Quiet "…" after the heading text: content is
+                // hidden below.
+                let line_end_disp = self
+                    .cont
+                    .disp
+                    .text
+                    .chars()
+                    .skip(h.disp_char)
+                    .position(|c| c == '\n')
+                    .map(|p| h.disp_char + p)
+                    .unwrap_or_else(|| self.cont.disp.text.chars().count());
+                if let Some(end_rect) = char_rect(galley, galley_pos, line_end_disp) {
+                    ui.painter().text(
+                        egui::pos2(end_rect.right() + tokens::S2, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "…",
+                        tokens::TYPE_UI.font_id(),
+                        pal.meta,
+                    );
+                }
+            }
+        }
+        if let Some(key) = fold_toggle {
+            let set = self
+                .cont
+                .folded_by_key
+                .entry(self.cont.key.clone())
+                .or_default();
+            if !set.remove(&key) {
+                set.insert(key.clone());
+            }
+            cont_log(&format!("fold-toggle {key}"));
+            self.cont_rebuild(&ctx, src_primary, src_primary);
+            return;
+        }
+
+        // ---- clickable checkboxes ----
+        let mut checkbox_toggle: Option<usize> = None;
+        for cb in &self.cont.disp.checkboxes {
+            let Some(rect) = char_rect(galley, galley_pos, cb.disp_char) else {
+                continue;
+            };
+            if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
+                continue;
+            }
+            let hit = Rect::from_center_size(
+                rect.center(),
+                egui::vec2(tokens::S6, tokens::HIT_MIN),
+            );
+            let resp = ui.interact(
+                hit,
+                egui::Id::new(("cont_checkbox", cb.src_char)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                checkbox_toggle = Some(cb.src_char);
+            }
+        }
+        if let Some(src_char) = checkbox_toggle {
+            let mut chars: Vec<char> = self.cont.source.chars().collect();
+            if src_char < chars.len() {
+                chars[src_char] = if chars[src_char] == ' ' { 'x' } else { ' ' };
+                let new_source: String = chars.into_iter().collect();
+                cont_log(&format!("checkbox-toggle src={src_char}"));
+                // Keep the cursor where it was: clicking a
+                // checkbox must not expand its line.
+                self.cont_apply(&ctx, new_source, (src_primary, src_primary), false);
+                return;
+            }
+        }
+
+        // ---- inline images (whole-line, fixed-height row) ----
+        let cursor_line = self.cont.disp.cursor_line;
+        for img in &self.cont.disp.images.clone() {
+            if img.src_line == cursor_line {
+                continue; // raw Markdown shows; row height holds
+            }
+            let Some(row) = row_rect(galley, galley_pos, img.disp_char, text_w) else {
+                continue;
+            };
+            if row.bottom() < clip.top() || row.top() > clip.bottom() {
+                continue;
+            }
+            // Cover the placeholder text.
+            ui.painter().rect_filled(row, 0.0, pal.workspace);
+            let resolved = crate::note_meta::resolve_vault_link(
+                self.open_note.as_deref(),
+                &img.dest,
+            );
+            let texture = resolved
+                .as_ref()
+                .and_then(|rel| self.image_texture(rel, (1360, 720)));
+            match texture {
+                Some((tex, size)) => {
+                    let avail = row.shrink2(egui::vec2(0.0, tokens::S1));
+                    let scale = (avail.width() / size[0].max(1) as f32)
+                        .min(avail.height() / size[1].max(1) as f32)
+                        .min(1.0);
+                    let draw = Rect::from_min_size(
+                        avail.min,
+                        egui::vec2(size[0] as f32 * scale, size[1] as f32 * scale),
+                    );
+                    ui.painter().image(
+                        tex.id(),
+                        draw,
+                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                    if !img.alt.trim().is_empty() {
+                        ui.painter().text(
+                            egui::pos2(row.left(), row.bottom() - tokens::S1),
+                            egui::Align2::LEFT_BOTTOM,
+                            &img.alt,
+                            tokens::TYPE_CAPTION.font_id(),
+                            pal.meta,
+                        );
+                    }
+                }
+                None => {
+                    let label = if img.dest.contains("://") {
+                        format!("External image: {}", img.alt)
+                    } else if resolved.is_some() {
+                        format!("Image: {} (loading or missing)", img.alt)
+                    } else {
+                        format!("Image: {}", img.alt)
+                    };
+                    let chip = Rect::from_min_size(
+                        row.min + egui::vec2(0.0, tokens::S2),
+                        egui::vec2(text_w.min(420.0), tokens::CONTROL_H),
+                    );
+                    ui.painter().rect_filled(chip, tokens::RADIUS_CONTROL, pal.surface);
+                    ui.painter().rect_stroke(
+                        chip,
+                        tokens::RADIUS_CONTROL,
+                        Stroke::new(1.0, pal.border),
+                    );
+                    let icon_rect = Rect::from_center_size(
+                        egui::pos2(chip.left() + tokens::S4, chip.center().y),
+                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                    );
+                    crate::icons::paint(ui.painter(), Icon::Image, icon_rect, pal.secondary);
+                    ui.painter().text(
+                        egui::pos2(chip.left() + tokens::S8, chip.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        tokens::TYPE_UI.font_id(),
+                        pal.secondary,
+                    );
+                }
+            }
+        }
+
+        // ---- link hover + click ----
+        let clicked = ctx.input(|i| {
+            i.pointer.button_clicked(egui::PointerButton::Primary)
+        });
+        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        if let Some(pos) = pointer {
+            if clip.contains(pos) {
+                let disp_idx = galley
+                    .cursor_from_pos(pos - galley_pos)
+                    .ccursor
+                    .index;
+                if let Some(link) = self
+                    .cont
+                    .disp
+                    .links
+                    .iter()
+                    .find(|l| disp_idx >= l.disp.start && disp_idx < l.disp.end)
+                    .cloned()
+                {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let link_line = line_of(&self.cont.source, link.src.start);
+                    if clicked && (ctrl || link.missing || link_line != prev_cursor_line) {
+                        self.cont_follow_link(&ctx, &link, pos, src_primary);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // ---- selection toolbar ----
+        if src_lo != src_hi || self.cont.link_prompt.is_some() {
+            if self.cont_toolbar(ui, pal, galley, galley_pos, src_lo, src_hi) {
+                return;
+            }
+        }
+
+        // ---- slash / wikilink menu ----
+        if self.cont.menu.is_some() {
+            if let Some((_, trig)) = active_trig {
+                let anchor_disp = self.cont.disp.rev[trig.range.start.min(self.cont.disp.rev.len() - 1)];
+                if let Some(rect) = char_rect(galley, galley_pos, anchor_disp) {
+                    let menu_h = (menu_rows.len().max(1) as f32 * tokens::ROW_H
+                        + tokens::S2)
+                        .min(tokens::BLOCK_MENU_MAX_H + tokens::S2);
+                    let below = rect.bottom() + tokens::S1;
+                    let y = if below + menu_h > ctx.screen_rect().bottom() {
+                        (rect.top() - tokens::S1 - menu_h).max(ctx.screen_rect().top())
+                    } else {
+                        below
+                    };
+                    let pos = egui::pos2(rect.left(), y);
+                    let sel = self.cont.menu.as_ref().map(|m| m.sel).unwrap_or(0);
+                    let notes_stage = self
+                        .cont
+                        .menu
+                        .as_ref()
+                        .is_some_and(|m| m.notes_stage);
+                    let mut clicked_row: Option<usize> = None;
+                    let mut hover_row: Option<usize> = None;
+                    popover(&ctx, pal, "lifeos_cont_menu", pos, tokens::BLOCK_MENU_W, |ui| {
+                        if notes_stage {
+                            ui.label(
+                                egui::RichText::new("Link to note — type to filter")
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.muted),
+                            );
+                            ui.add_space(tokens::S1);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("lifeos_cont_menu_scroll")
+                            .max_height(tokens::BLOCK_MENU_MAX_H)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                if menu_rows.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No matches")
+                                            .size(tokens::TYPE_UI.size)
+                                            .color(pal.muted),
+                                    );
+                                }
+                                for (i, row) in menu_rows.iter().enumerate() {
+                                    let resp = menu_row_ui(ui, pal, row, i == sel);
+                                    if resp.hovered() {
+                                        hover_row = Some(i);
+                                    }
+                                    if resp.clicked() {
+                                        clicked_row = Some(i);
+                                    }
+                                }
+                            });
+                    });
+                    if let Some(i) = hover_row {
+                        if let Some(m) = &mut self.cont.menu {
+                            m.sel = i;
+                        }
+                    }
+                    if let Some(i) = clicked_row {
+                        self.cont_menu_choose(&ctx, i, trig, menu_rows);
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                        return;
+                    }
+                }
+            }
+        }
+
+        // ---- missing-wikilink create offer ----
+        if let Some((title, pos, _)) = self.cont.create_offer.clone() {
+            let mut create = false;
+            let mut cancel = false;
+            let rect = popover(&ctx, pal, "lifeos_cont_create_offer", pos, 280.0, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("\"{title}\" does not exist yet"))
+                        .size(tokens::TYPE_UI.size)
+                        .color(pal.text),
+                );
+                ui.add_space(tokens::S2);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if crate::components::primary_button(ui, pal, "Create note").clicked() {
+                        create = true;
+                    }
+                    if crate::components::secondary_button(ui, pal, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if let Some(offer) = &mut self.cont.create_offer {
+                offer.2 = Some(rect);
+            }
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let outside = clicked
+                && pointer.is_some_and(|p| !rect.contains(p))
+                && self.cont.create_offer.as_ref().is_some_and(|o| o.2.is_some());
+            if create {
+                self.cont.create_offer = None;
+                if let Some(rel) = self.create_wiki_note(&title) {
+                    self.open_view(TabView::Note(rel));
+                }
+            } else if cancel || esc || outside {
+                self.cont.create_offer = None;
+            }
+        }
+    }
+
+    fn cont_follow_link(
+        &mut self,
+        ctx: &egui::Context,
+        link: &LinkInfo,
+        pos: egui::Pos2,
+        src_primary: usize,
+    ) {
+        match link.kind {
+            LinkKind::Wiki => {
+                if link.missing {
+                    cont_log(&format!("wiki-missing-click {}", link.target));
+                    self.cont.create_offer = Some((link.target.clone(), pos, None));
+                    // Restore cursor: the click was an offer,
+                    // not an edit position.
+                    self.cont_rebuild(ctx, src_primary, src_primary);
+                } else if let Some(rel) = self.resolve_wiki(&link.target) {
+                    cont_log(&format!("wiki-open {rel}"));
+                    if self.dirty {
+                        self.save_current();
+                    }
+                    self.open_view(TabView::Note(rel));
+                }
+            }
+            LinkKind::Md | LinkKind::Url => {
+                let dest = link.target.trim();
+                if dest.starts_with("http://") || dest.starts_with("https://") {
+                    ctx.open_url(egui::OpenUrl::new_tab(dest));
+                } else if dest.ends_with(".md") {
+                    if let Some(rel) =
+                        crate::note_meta::resolve_vault_link(self.open_note.as_deref(), dest)
+                    {
+                        if self.vault.as_ref().is_some_and(|v| v.note_exists(&rel)) {
+                            if self.dirty {
+                                self.save_current();
+                            }
+                            self.open_view(TabView::Note(rel));
+                            return;
+                        }
+                    }
+                    self.status = format!("Linked note not found: {dest}");
+                }
+            }
+        }
+    }
+
+    /// Selection toolbar above the selection (flips below
+    /// near the clip top). Buttons never take keyboard
+    /// focus; the link prompt field is the one exception.
+    /// Returns true when an action was applied.
+    fn cont_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        galley: &egui::Galley,
+        galley_pos: egui::Pos2,
+        src_lo: usize,
+        src_hi: usize,
+    ) -> bool {
+        let ctx = ui.ctx().clone();
+        let disp_lo = self.cont.disp.rev[src_lo.min(self.cont.disp.rev.len() - 1)];
+        let Some(sel_rect) = char_rect(galley, galley_pos, disp_lo) else {
+            return false;
+        };
+        let bar_h = tokens::CONTROL_H + tokens::S2;
+        let clip = ui.clip_rect();
+        let y = if sel_rect.top() - bar_h - tokens::S1 < clip.top() {
+            sel_rect.bottom() + tokens::S1
+        } else {
+            sel_rect.top() - bar_h - tokens::S1
+        };
+        let pos = egui::pos2(sel_rect.left(), y);
+
+        if let Some(mut prompt) = self.cont.link_prompt.take() {
+            let mut apply = false;
+            let mut cancel = false;
+            popover(&ctx, pal, "lifeos_cont_toolbar", pos, 280.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut prompt.url)
+                            .id(egui::Id::new("lifeos_cont_link_url"))
+                            .hint_text("https://…")
+                            .desired_width(180.0),
+                    );
+                    if prompt.focus {
+                        resp.request_focus();
+                        prompt.focus = false;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        apply = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                    if crate::components::primary_button(ui, pal, "Link").clicked() {
+                        apply = true;
+                    }
+                });
+            });
+            if apply && !prompt.url.trim().is_empty() {
+                let (new_source, lo, hi) = crate::liveedit::link_wrap(
+                    &self.cont.source,
+                    prompt.lo,
+                    prompt.hi,
+                    prompt.url.trim(),
+                );
+                self.cont_apply(&ctx, new_source, (hi, lo), false);
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                return true;
+            }
+            if cancel {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                return true;
+            }
+            self.cont.link_prompt = Some(prompt);
+            return false;
+        }
+
+        let mut action: Option<&str> = None;
+        popover(&ctx, pal, "lifeos_cont_toolbar", pos, 196.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S1;
+                for (label, act, tip) in [
+                    ("B", "**", "Bold (Ctrl+B)"),
+                    ("I", "*", "Italic (Ctrl+I)"),
+                    ("S", "~~", "Strikethrough"),
+                    ("<>", "`", "Code"),
+                    ("Link", "link", "Link…"),
+                ] {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(if label == "Link" { 44.0 } else { 32.0 }, tokens::CONTROL_H),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::new(
+                            tokens::TYPE_UI.size,
+                            egui::FontFamily::Name("Paragraph-Bold".into()),
+                        ),
+                        pal.text,
+                    );
+                    let resp = resp.on_hover_text(tip);
+                    if resp.clicked() {
+                        action = Some(act);
+                    }
+                }
+            });
+        });
+        match action {
+            Some("link") => {
+                self.cont.link_prompt = Some(LinkPrompt {
+                    lo: src_lo,
+                    hi: src_hi,
+                    url: String::new(),
+                    focus: true,
+                });
+                true
+            }
+            Some(marker) => {
+                let (new_source, lo, hi) =
+                    crate::liveedit::wrap_toggle(&self.cont.source, src_lo, src_hi, marker);
+                self.cont_apply(&ctx, new_source, (hi, lo), false);
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts<'a>(folded: &'a HashSet<String>, existing: &'a HashSet<String>) -> BuildOpts<'a> {
+        BuildOpts { folded, existing }
+    }
+
+    const SRC: &str = "# Title\nPlain **bold** and *it* and ~~gone~~ and `c` and [txt](http://x) and [[Other Note]] and [[Missing One|alias]].\n- item\n- [ ] task\n- [x] done task\n> quote\n![alt](img.png)\n| A | B |\n| --- | --- |\nनेपाली तत्त्व";
+
+    #[test]
+    fn symbols_hidden_off_cursor_line() {
+        let folded = HashSet::new();
+        let mut existing = HashSet::new();
+        existing.insert("other note".to_string());
+        let d = build_display(SRC, 1, &opts(&folded, &existing));
+        let lines: Vec<&str> = d.text.lines().collect();
+        assert_eq!(lines[0], "Title");
+        assert_eq!(
+            lines[1],
+            "Plain **bold** and *it* and ~~gone~~ and `c` and [txt](http://x) and [[Other Note]] and [[Missing One|alias]]."
+        );
+        assert_eq!(lines[2], "• item");
+        assert_eq!(lines[3], "□ task");
+        assert_eq!(lines[4], "✓ done task");
+        assert_eq!(lines[5], "| quote");
+        assert_eq!(lines[6], "■ alt");
+        assert_eq!(lines[7], "| A | B |");
+        assert_eq!(lines[9], "नेपाली तत्त्व");
+        assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(*d.map.last().unwrap(), SRC.chars().count());
+        assert_eq!(d.styles.len(), d.text.chars().count());
+        // Wikilinks recorded; missing flagged.
+        let wiki: Vec<&LinkInfo> = d.links.iter().filter(|l| l.kind == LinkKind::Wiki).collect();
+        assert_eq!(wiki.len(), 2);
+        assert!(!wiki[0].missing);
+        assert!(wiki[1].missing);
+        assert_eq!(d.checkboxes.len(), 2);
+        assert_eq!(d.images.len(), 1);
+    }
+
+    #[test]
+    fn wikilink_display_shows_alias_and_target() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(SRC, 9, &opts(&folded, &existing));
+        let line = d.text.lines().nth(1).unwrap();
+        assert_eq!(
+            line,
+            "Plain bold and it and gone and c and txt and Other Note and alias."
+        );
+    }
+
+    #[test]
+    fn cursor_line_verbatim() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(SRC, 0, &opts(&folded, &existing));
+        assert_eq!(d.text.lines().next().unwrap(), "# Title");
+        let d = build_display(SRC, 3, &opts(&folded, &existing));
+        assert_eq!(d.text.lines().nth(3).unwrap(), "- [ ] task");
+    }
+
+    #[test]
+    fn typing_and_delete_sync_untouched_lines() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(SRC, 2, &opts(&folded, &existing));
+        // Type "X" at end of "- item" display line.
+        let pos = d.text.lines().take(3).map(|l| l.chars().count() + 1).sum::<usize>() - 1;
+        let mut nd: Vec<char> = d.text.chars().collect();
+        nd.insert(pos, 'X');
+        let nd: String = nd.into_iter().collect();
+        let (src, _) = apply_display_edit(SRC, &d, &nd, pos + 1);
+        let before: Vec<&str> = SRC.lines().collect();
+        let after: Vec<&str> = src.lines().collect();
+        assert_eq!(after[2], "- itemX");
+        for i in 0..before.len() {
+            if i != 2 {
+                assert_eq!(before[i], after[i], "line {i} reformatted");
+            }
+        }
+    }
+
+    #[test]
+    fn delete_selection_spanning_hidden_symbols() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(SRC, 9, &opts(&folded, &existing));
+        let sel_end = "Title\nPlain".chars().count();
+        let nd: String = d.text.chars().skip(sel_end).collect();
+        let (src, cur) = apply_display_edit(SRC, &d, &nd, 0);
+        assert!(src.starts_with(" **bold**"), "got {src:?}");
+        assert_eq!(cur, 0);
+    }
+
+    #[test]
+    fn folding_hides_section_and_toggle() {
+        let src = "# A\nbody a\n## B\nbody b\n# C\nbody c\n<details><summary>More</summary>\nhidden toggle\n</details>\nafter";
+        let existing = HashSet::new();
+        let d0 = build_display(src, 0, &opts(&HashSet::new(), &existing));
+        let key_a = d0.headings.iter().find(|h| h.src_line == 0).unwrap().key.clone();
+        let key_t = d0.headings.iter().find(|h| h.level == 7).unwrap().key.clone();
+        let mut folded = HashSet::new();
+        folded.insert(key_a);
+        folded.insert(key_t);
+        let d = build_display(src, 4, &opts(&folded, &existing));
+        assert_eq!(d.text, "A\n# C\nbody c\n▸ More\nafter");
+        assert!(d.hidden_lines.contains(&1));
+        assert!(d.hidden_lines.contains(&7));
+        // Map still covers the whole source.
+        assert_eq!(*d.map.last().unwrap(), src.chars().count());
+    }
+
+    #[test]
+    fn slash_trigger_rules() {
+        assert_eq!(slash_trigger("/", 1).unwrap().query, "");
+        assert_eq!(slash_trigger("text /hea", 9).unwrap().query, "hea");
+        assert_eq!(slash_trigger("  /tab", 6).unwrap().query, "tab");
+        // URLs and paths never trigger.
+        assert!(slash_trigger("https://example.com", 8).is_none());
+        assert!(slash_trigger("a/b", 3).is_none());
+        assert!(slash_trigger("see http://x /", 14).is_some());
+        // Code fence and inline code never trigger.
+        assert!(slash_trigger("```\n/code", 8).is_none());
+        assert!(slash_trigger("`/code`", 6).is_none());
+        assert!(slash_trigger("`code` /hea", 11).is_some());
+    }
+
+    #[test]
+    fn wiki_trigger_rules() {
+        assert_eq!(wiki_trigger("[[", 2).unwrap().query, "");
+        assert_eq!(wiki_trigger("see [[My Note", 13).unwrap().query, "My Note");
+        assert!(wiki_trigger("[[Done]]", 8).is_none());
+        assert!(wiki_trigger("```\n[[x", 7).is_none());
+        assert!(wiki_trigger("![[img", 6).is_none());
+        assert!(wiki_trigger("[single", 7).is_none());
+    }
+
+    #[test]
+    fn rewrite_wikilinks_rename_move_prefix() {
+        let text = "Link [[Old Note]] and [[Old Note|see this]] and [[Folder/Old Note]] and [[Other]].\n`[[Old Note]]` in code\n```\n[[Old Note]] fenced\n```";
+        let (out, n) = rewrite_wikilinks(text, "Old Note", "New Note", "Folder/Old Note", "Folder/New Note", false);
+        assert_eq!(n, 3);
+        assert!(out.contains("[[New Note]] and [[New Note|see this]] and [[Folder/New Note]] and [[Other]]"));
+        assert!(out.contains("`[[Old Note]]` in code"));
+        assert!(out.contains("[[Old Note]] fenced"));
+        // Folder prefix move only rewrites path forms.
+        let (out2, n2) = rewrite_wikilinks("[[Old/Note]] [[Note]]", "", "", "Old", "New", true);
+        assert_eq!(n2, 1);
+        assert_eq!(out2, "[[New/Note]] [[Note]]");
+    }
+
+    #[test]
+    fn strip_marker_backspace() {
+        assert_eq!(
+            strip_marker_at("- [ ] task", 6).unwrap(),
+            ("task".to_string(), 0)
+        );
+        assert_eq!(strip_marker_at("## Head", 3).unwrap(), ("Head".to_string(), 0));
+        assert_eq!(
+            strip_marker_at("  - item", 4).unwrap(),
+            ("  item".to_string(), 2)
+        );
+        assert!(strip_marker_at("- item", 3).is_none());
+        assert!(strip_marker_at("plain", 0).is_none());
+    }
+
+    #[test]
+    fn devanagari_mapping_and_typing() {
+        let src = "- तत्त्व क्षत्रिय\n**ज्ञानी** काठमाडौं";
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        assert_eq!(d.text.lines().nth(1).unwrap(), "ज्ञानी काठमाडौं");
+        let disp_idx = d.text.chars().position(|c| c == 'क').unwrap();
+        let src_idx = d.map[disp_idx];
+        assert_eq!(src.chars().nth(src_idx), Some('क'));
+        assert_eq!(d.rev[src_idx], disp_idx);
+    }
+
+    #[test]
+    fn fence_and_divider_rows() {
+        let src = "a\n```rust\ncode\n```\n---\nb";
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        let lines: Vec<&str> = d.text.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[1], "");
+        assert_eq!(lines[2], "code");
+        assert_eq!(lines[3], "");
+        assert!(lines[4].chars().all(|c| c == '─'));
+        let d2 = build_display(src, 4, &opts(&folded, &existing));
+        assert_eq!(d2.text.lines().nth(4).unwrap(), "---");
+    }
+
+    #[test]
+    fn split_prefix_frontmatter_and_h1() {
+        let (p, s) = split_prefix("---\nicon: x\n---\n# Title\n\nBody");
+        assert_eq!(p, "---\nicon: x\n---\n# Title\n\n");
+        assert_eq!(s, "Body");
+        let (p, s) = split_prefix("Body only");
+        assert_eq!(p, "");
+        assert_eq!(s, "Body only");
+        let (p, s) = split_prefix("# Only title");
+        assert_eq!(p, "# Only title");
+        assert_eq!(s, "");
+        assert_eq!(compose_body(&p, "typed"), "# Only title\ntyped");
+    }
+
+    #[test]
+    fn big_note_display_build_is_linear_enough() {
+        let src = (0..1000)
+            .map(|i| format!("Line {i} with **bold** and [[Note {i}]] and `code` and - not a list"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let t0 = Instant::now();
+        let d = build_display(&src, 500, &opts(&folded, &existing));
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(d.text.lines().count(), 1000);
+        // Generous bound: catches accidental O(n^2), not a
+        // perf claim. Real numbers come from QA logging.
+        assert!(ms < 2000.0, "build took {ms}ms");
+    }
+}

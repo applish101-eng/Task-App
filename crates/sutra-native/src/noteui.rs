@@ -721,10 +721,21 @@ impl SutraApp {
             Ok(new_rel) => {
                 self.remap_note_refs(&rel, &new_rel);
                 self.note_mtime = vault.note_mtime(&new_rel);
-                self.note_title_buf = new_stem;
+                self.note_title_buf = new_stem.clone();
                 self.note_title_for = Some(new_rel.clone());
-                self.note_desc_for = Some(new_rel);
+                self.note_desc_for = Some(new_rel.clone());
                 self.rescan_vault();
+                // [[wikilinks]] follow the rename everywhere.
+                self.rewrite_wikilinks_in_vault(
+                    &old_stem,
+                    &new_stem,
+                    rel.trim_end_matches(".md"),
+                    new_rel.trim_end_matches(".md"),
+                    false,
+                );
+                if self.dirty {
+                    self.save_note();
+                }
                 true
             }
             Err(e) => {

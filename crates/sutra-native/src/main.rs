@@ -10,8 +10,6 @@
 mod app;
 mod background;
 mod autosync;
-mod blockui;
-mod blocks;
 mod board;
 mod calendar;
 mod calws;
@@ -21,13 +19,14 @@ mod fonts;
 mod icons;
 mod left;
 mod liveedit;
+#[allow(dead_code)]
 mod markdown;
 mod motion;
 mod note_meta;
 mod noteui;
 mod outline;
 mod pomodoro;
-mod protoeditor;
+mod contedit;
 mod right;
 mod schedule;
 mod syncnet;
@@ -397,11 +396,6 @@ fn main() -> eframe::Result<()> {
                 .egui_ctx
                 .system_theme()
                 .map(|t| t == egui::Theme::Dark);
-            // PROTOTYPE Step 1: SUTRA_PROTO_EDITOR=1 runs only the
-        // continuous-editor prototype (seed text, no vault).
-        if std::env::var("SUTRA_PROTO_EDITOR").is_ok() {
-            return Ok(Box::new(protoeditor::ProtoApp::new()));
-        }
         Ok(Box::new(SutraApp::new(system_dark)))
         }),
     )

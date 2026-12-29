@@ -637,9 +637,9 @@ pub struct SutraApp {
     pub block_ids: Vec<String>,
     pub dirty: bool,
     pub last_edit: Option<Instant>,
-    /// Block-action undo/redo (Part C Step 4): structural
-    /// edits only; typing keeps TextEdit's own undo.
-    pub block_undo: crate::blocks::UndoStack,
+    /// Continuous editor state (display buffer, undo,
+    /// menus, folds). One surface, symbols on cursor line.
+    pub cont: crate::contedit::ContState,
     pub status: String,
 
     // Layout (persisted in the settings table, scope 'device')
@@ -986,7 +986,7 @@ impl SutraApp {
             block_ids: Vec::new(),
             dirty: false,
             last_edit: None,
-            block_undo: crate::blocks::UndoStack::default(),
+            cont: crate::contedit::ContState::default(),
             status: String::new(),
             left_open: true,
             right_open: true,
@@ -3024,6 +3024,29 @@ impl SutraApp {
                     self.remap_note_refs(rel, &new_rel);
                     self.rewrite_asset_links(rel, &new_rel, &moved_notes);
                     self.status = format!("Moved to {new_rel}");
+                    self.rescan_vault();
+                    // [[wikilinks]] follow the move (path forms
+                    // for a note, prefix forms for a folder).
+                    let stem = rel
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(rel)
+                        .trim_end_matches(".md")
+                        .to_string();
+                    if vault.abs_path(&new_rel).is_file() {
+                        self.rewrite_wikilinks_in_vault(
+                            &stem,
+                            &stem,
+                            rel.trim_end_matches(".md"),
+                            new_rel.trim_end_matches(".md"),
+                            false,
+                        );
+                    } else {
+                        self.rewrite_wikilinks_in_vault("", "", rel, &new_rel, true);
+                    }
+                    if self.dirty {
+                        self.save_current();
+                    }
                 }
                 self.rescan_vault();
             }
@@ -3280,6 +3303,22 @@ impl SutraApp {
                             self.last_edit = Some(Instant::now());
                             self.save_current();
                         }
+                    }
+                    self.rescan_vault();
+                    // [[wikilinks]] follow the rename/move.
+                    if is_note {
+                        self.rewrite_wikilinks_in_vault(
+                            &old_stem,
+                            &new_name,
+                            rel.trim_end_matches(".md"),
+                            new_rel.trim_end_matches(".md"),
+                            false,
+                        );
+                    } else {
+                        self.rewrite_wikilinks_in_vault("", "", &rel, &new_rel, true);
+                    }
+                    if self.dirty {
+                        self.save_current();
                     }
                 }
                 self.rescan_vault();
