@@ -6,6 +6,31 @@ is pushed; see `LifeOS-Update-Setup.md`.
 
 ## 0.1.4 — Round 6 (2026-12-29)
 
+### Continuous editor (replaces block controls)
+- The note body is one Obsidian-style continuous text
+  surface: formatted everywhere, Markdown symbols only on
+  the cursor line, no hover +, drag handles, multi-select
+  or block gaps. Plain Markdown storage; untouched lines
+  stay byte-identical; autosave stays atomic with the
+  changed-on-disk guard; IME composing suppresses sync.
+- `/` menu: New note (same folder + link), Link to note,
+  Web link, Image (`assets/`), Basics (text, H1-H3,
+  bullet, numbered, checkbox, quote, code, divider,
+  table, toggle); filter, arrows/Enter/Esc; never in code
+  blocks or URLs.
+- `[[wikilinks]]`: search existing + create new (never
+  overwrites), missing links distinct with a create offer
+  on click, rename/move rewrites links across the vault.
+- Kept: list continuation, Tab/Shift+Tab, clickable
+  checkboxes, selection toolbar, undo/redo, paste + image
+  paste/drop to `assets/`, heading/toggle folding,
+  title/icon/cover/description, Source, Split (right pane
+  continuous), outline.
+- Honest limits: whole-line images render in a fixed
+  168px row, images inside a paragraph stay a `■ alt`
+  placeholder; tables are monospace rows, not a grid.
+
+
 ### Chunk 2: left sidebar plain sections
 - No raised rounded widget blocks. The left sidebar is plain
   sections: a small muted section label (subtle fold chevron at
@@ -55,8 +80,10 @@ is pushed; see `LifeOS-Update-Setup.md`.
   Settings layouts, Off/Subtle/Lively motion.
 
 ## Features (current)
-- Notes as plain `.md` files in a vault you own; block live
-  preview editing, Source/Split views, autosave with
+- Notes as plain `.md` files in a vault you own; continuous
+  live-preview editing (symbols only on the cursor line,
+  `/` insert menu, `[[wikilinks]]`), Source/Split views,
+  autosave with
   external-edit conflict guard, frontmatter icon/cover/
   description, search (Ctrl+K), outline.
 - One to-do dataset across Kanban, To Do, Schedule, Calendar

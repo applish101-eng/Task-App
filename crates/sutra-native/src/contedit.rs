@@ -402,7 +402,8 @@ fn scan_inline(
                     None => (inner.trim().to_string(), None),
                 };
                 if !target.is_empty() {
-                    let missing = !existing.contains(&target.to_lowercase());
+                    let missing = !existing.contains(target.as_str())
+                        && !existing.contains(&target.to_lowercase());
                     let disp_start = b.disp_len();
                     if show {
                         for k in i..close + 2 {
@@ -658,7 +659,7 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
             if show {
                 emit_range(&mut b, 0, line.len(), sym);
             } else {
-                // "▸ Summary" — glyph stands for '<', space for
+                // "> Summary" — glyph stands for '<', space for
                 // the char before the summary text.
                 let sum_start = text.find(&summary).unwrap_or(indent);
                 hide_range(&mut b, 0, line.len());
@@ -666,7 +667,7 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
                     // unreachable: summary line is non-empty
                 } else {
                     b.rev[line[0].1] = b.disp_len();
-                    b.emit('▸', line[0].1, Sty::default());
+                    b.emit('>', line[0].1, Sty::default()); // ▸ missing from Paragraph font
                     if sum_start > 0 {
                         b.rev[line[sum_start - 1].1] = b.disp_len();
                         b.emit(' ', line[sum_start - 1].1, Sty::default());
@@ -697,7 +698,7 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
                 for n in 0..16 {
                     let k = indent + (n * trimmed.trim_end().len() / 16).min(line.len() - indent - 1);
                     b.rev[line[k].1] = b.disp_len().min(b.rev[line[k].1]);
-                    b.emit('─', line[k].1, Sty { divider: true, ..Default::default() });
+                    b.emit('—', line[k].1, Sty { divider: true, ..Default::default() }); // ─ missing from Paragraph font
                 }
             }
             prev_table = false;
@@ -1039,6 +1040,25 @@ pub fn wiki_trigger(source: &str, cursor_char: usize) -> Option<Trigger> {
     // Not an image embed ![[…]].
     if start > line_start && src[start - 1] == '!' {
         return None;
+    }
+    // Cursor inside an already-closed [[link]] is editing
+    // that link, not starting a new one: no menu (this also
+    // lets a click on a missing link reach the create
+    // offer instead of opening the search menu).
+    let line_end = src[cursor_char..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map(|i| cursor_char + i)
+        .unwrap_or(src.len());
+    let mut j = cursor_char;
+    while j + 1 < line_end {
+        if src[j] == '[' && src[j + 1] == '[' {
+            break;
+        }
+        if src[j] == ']' && src[j + 1] == ']' {
+            return None;
+        }
+        j += 1;
     }
     let query: String = src[start + 2..cursor_char].iter().collect();
     Some(Trigger { range: start..cursor_char, query })
@@ -1425,8 +1445,14 @@ pub struct ContState {
     menu: Option<MenuState>,
     dismissed: Option<(MenuKind, usize)>,
     link_prompt: Option<LinkPrompt>,
+    /// Selection latched for the toolbar: clicking a toolbar
+    /// button collapses the TextEdit selection on pointer
+    /// down, so the toolbar must remember what was selected.
+    toolbar_latch: Option<(usize, usize)>,
+    toolbar_rect: Option<Rect>,
     create_offer: Option<(String, egui::Pos2, Option<Rect>)>,
     qa_done: bool,
+    ever_focused: bool,
     frame: u64,
     existing_cache: (u64, Arc<HashSet<String>>),
 }
@@ -1454,8 +1480,11 @@ impl Default for ContState {
             menu: None,
             dismissed: None,
             link_prompt: None,
+            toolbar_latch: None,
+            toolbar_rect: None,
             create_offer: None,
             qa_done: false,
+            ever_focused: false,
             frame: 0,
             existing_cache: (0, Arc::new(HashSet::new())),
         }
@@ -1573,7 +1602,9 @@ fn layout_job(
                 } else {
                     egui::Stroke::NONE
                 },
-                background: if sty.code || sty.fence {
+                background: if sty.missing {
+                    pal.well
+                } else if sty.code || sty.fence {
                     pal.well
                 } else if sty.table_head {
                     pal.accent_bg
@@ -1633,7 +1664,7 @@ fn row_rect(galley: &egui::Galley, galley_pos: egui::Pos2, disp_char: usize, wid
     let mut idx = 0usize;
     for row in &galley.rows {
         let n = row.glyphs.len() + usize::from(row.ends_with_newline);
-        if disp_char < idx + n || (disp_char == idx + n && row.ends_with_newline) {
+        if disp_char < idx + n {
             return Some(Rect::from_min_size(
                 egui::pos2(galley_pos.x, galley_pos.y + row.rect.top()),
                 egui::vec2(width, row.rect.height()),
@@ -1690,6 +1721,8 @@ impl SutraApp {
         if self.cont.existing_cache.0 != hash {
             let mut set = HashSet::new();
             for (rel, stem) in &notes {
+                set.insert(stem.clone());
+                set.insert(rel.trim_end_matches(".md").to_string());
                 set.insert(stem.to_lowercase());
                 set.insert(rel.trim_end_matches(".md").to_lowercase());
             }
@@ -1746,9 +1779,16 @@ impl SutraApp {
             }
         }
         let t0 = Instant::now();
+        // Before the editor is first focused, no line is
+        // expanded: the note opens fully formatted.
+        let build_line = if self.cont.ever_focused {
+            cursor_line
+        } else {
+            usize::MAX
+        };
         self.cont.disp = Arc::new(build_display(
             &self.cont.source,
-            cursor_line,
+            build_line,
             &BuildOpts { folded: &folded, existing: &existing },
         ));
         if std::env::var("SUTRA_CONT_PERF").is_ok() {
@@ -1775,12 +1815,20 @@ impl SutraApp {
 
     fn cont_push_undo(&mut self, before: String, cursor: usize, typing: bool) {
         if typing {
-            if let Some(t) = self.cont.last_typing_push {
-                if t.elapsed() < std::time::Duration::from_millis(900) {
-                    return;
-                }
-            }
+            // Coalesce a typing burst: one undo entry per
+            // burst, where a burst ends after 900ms idle.
+            // (Keying off the last *push* would split a long
+            // fast burst in the middle.)
+            let idle = self
+                .cont
+                .last_typing_push
+                .map(|t| t.elapsed() >= std::time::Duration::from_millis(900))
+                .unwrap_or(true);
             self.cont.last_typing_push = Some(Instant::now());
+            if !idle {
+                self.cont.redo.clear();
+                return;
+            }
         } else {
             self.cont.last_typing_push = None;
         }
@@ -1801,6 +1849,7 @@ impl SutraApp {
         sel: (usize, usize),
         typing: bool,
     ) {
+        self.cont.toolbar_latch = None;
         if new_source != self.cont.source {
             let before = std::mem::replace(&mut self.cont.source, new_source);
             self.cont_push_undo(before, sel.0, typing);
@@ -2027,11 +2076,25 @@ impl SutraApp {
 /// open note). None when the clipboard holds text (normal
 /// paste wins) or no image.
 fn paste_clipboard_image(app: &mut SutraApp) -> Option<String> {
-    let mut clipboard = arboard::Clipboard::new().ok()?;
+    let mut clipboard = match arboard::Clipboard::new() {
+        Ok(c) => c,
+        Err(e) => {
+            cont_log(&format!("paste-image clipboard error: {e}"));
+            return None;
+        }
+    };
     if clipboard.get_text().is_ok_and(|t| !t.trim().is_empty()) {
+        cont_log("paste-image skipped: clipboard has text");
         return None;
     }
-    let img = clipboard.get_image().ok()?;
+    let img = match clipboard.get_image() {
+        Ok(i) => i,
+        Err(e) => {
+            cont_log(&format!("paste-image no image: {e}"));
+            return None;
+        }
+    };
+    cont_log(&format!("paste-image {}x{}", img.width, img.height));
     let rgba = image::RgbaImage::from_raw(
         img.width as u32,
         img.height as u32,
@@ -2301,6 +2364,7 @@ impl SutraApp {
             self.cont.dismissed = None;
             self.cont.link_prompt = None;
             self.cont.create_offer = None;
+            self.cont.ever_focused = false;
             self.cont.body_snapshot = String::new(); // force resync below
         }
         if self.cont.body_snapshot != self.body_buf && !self.cont.composing {
@@ -2339,6 +2403,9 @@ impl SutraApp {
         }
 
         let focused = ctx.memory(|m| m.focused()) == Some(editor_id);
+        if focused {
+            self.cont.ever_focused = true;
+        }
         let (disp_primary, disp_secondary) = egui::text_edit::TextEditState::load(&ctx, editor_id)
             .and_then(|s| s.cursor.char_range())
             .map(|r| (r.primary.index, r.secondary.index))
@@ -2606,6 +2673,15 @@ impl SutraApp {
             ctx.request_repaint();
         }
 
+        if !self.cont.composing {
+            let now_src = self.cont_cursor_src(&ctx);
+            if line_of(&self.cont.source, now_src) != self.cont.disp.cursor_line
+                && self.cont.ever_focused
+            {
+                ctx.request_repaint();
+            }
+        }
+
         // ---- dropped image files ----
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
@@ -2799,11 +2875,15 @@ impl SutraApp {
                                 m2.notes_filter.clear();
                                 m2.sel = 0;
                             }
+                            // egui clears focus on Escape at
+                            // frame start; take it back.
+                            ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
                             return false;
                         }
                         self.cont.dismissed = Some((m.kind, m.anchor));
                     }
                     self.cont.menu = None;
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
                     return false;
                 }
                 Some("enter") => {
@@ -2899,9 +2979,15 @@ impl SutraApp {
         }
 
         // --- image paste (Ctrl+V with an image clipboard) ---
+        // egui-winit swallows the Ctrl+V *press* when the
+        // clipboard holds no text (it becomes a Paste event
+        // only when text exists), so an image-only clipboard
+        // is detected on the V *release* with Ctrl held. If
+        // text was pasted on press, paste_clipboard_image
+        // sees clipboard text and declines.
         let paste_key = ctx.input(|i| {
             i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. }
+                matches!(e, egui::Event::Key { key: egui::Key::V, pressed: false, modifiers, .. }
                     if modifiers.ctrl || modifiers.command)
                     || matches!(e, egui::Event::Paste(_))
             })
@@ -2954,6 +3040,22 @@ impl SutraApp {
             }
         }
 
+        if std::env::var_os("SUTRA_CONT_LOG").is_some() {
+            ctx.input(|i| {
+                for e in &i.events {
+                    if let egui::Event::Key { key, pressed, modifiers, .. } = e {
+                        if matches!(key, egui::Key::Tab | egui::Key::V) {
+                            cont_log(&format!(
+                                "key {key:?} pressed={pressed} shift={} ctrl={} state_shift={} state_ctrl={}",
+                                modifiers.shift, modifiers.ctrl,
+                                i.modifiers.shift, i.modifiers.ctrl
+                            ));
+                        }
+                    }
+                }
+            });
+        }
+
         // --- Tab / Shift+Tab indent ---
         let tab = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
@@ -2968,6 +3070,8 @@ impl SutraApp {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             });
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+            cont_log(&format!("tab shift={shift} sel={src_lo}..{src_hi}"));
             match crate::liveedit::indent_lines(&self.cont.source, src_lo, src_hi, shift) {
                 Some((new_source, lo, hi)) => {
                     let (p, s) = if src_primary >= src_secondary_of(src_lo, src_hi, src_primary) {
@@ -3017,6 +3121,7 @@ impl SutraApp {
         trig: &Trigger,
         menu_rows: &[MenuRow],
     ) -> bool {
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
         let Some(menu) = self.cont.menu.clone() else {
             return false;
         };
@@ -3426,8 +3531,23 @@ impl SutraApp {
         }
 
         // ---- selection toolbar ----
-        if src_lo != src_hi || self.cont.link_prompt.is_some() {
-            if self.cont_toolbar(ui, pal, galley, galley_pos, src_lo, src_hi) {
+        if src_lo != src_hi {
+            self.cont.toolbar_latch = Some((src_lo, src_hi));
+        } else if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+            // A click that collapsed the selection clears the
+            // latch, unless it landed on the toolbar itself.
+            let pos = ctx.input(|i| i.pointer.latest_pos());
+            let on_bar = match (pos, self.cont.toolbar_rect) {
+                (Some(p), Some(r)) => r.contains(p),
+                _ => false,
+            };
+            if !on_bar && self.cont.link_prompt.is_none() {
+                self.cont.toolbar_latch = None;
+            }
+        }
+        if self.cont.toolbar_latch.is_some() || self.cont.link_prompt.is_some() {
+            let (lo, hi) = self.cont.toolbar_latch.unwrap_or((src_lo, src_hi));
+            if self.cont_toolbar(ui, pal, galley, galley_pos, lo, hi) {
                 return;
             }
         }
@@ -3611,6 +3731,10 @@ impl SutraApp {
             sel_rect.top() - bar_h - tokens::S1
         };
         let pos = egui::pos2(sel_rect.left(), y);
+        self.cont.toolbar_rect = Some(Rect::from_min_size(
+            pos,
+            egui::vec2(280.0, bar_h + tokens::S2),
+        ));
 
         if let Some(mut prompt) = self.cont.link_prompt.take() {
             let mut apply = false;
@@ -3690,6 +3814,7 @@ impl SutraApp {
                     );
                     let resp = resp.on_hover_text(tip);
                     if resp.clicked() {
+                        cont_log(&format!("toolbar {act} sel={src_lo}..{src_hi}"));
                         action = Some(act);
                     }
                 }
@@ -3824,7 +3949,7 @@ mod tests {
         folded.insert(key_a);
         folded.insert(key_t);
         let d = build_display(src, 4, &opts(&folded, &existing));
-        assert_eq!(d.text, "A\n# C\nbody c\n▸ More\nafter");
+        assert_eq!(d.text, "A\n# C\nbody c\n> More\nafter");
         assert!(d.hidden_lines.contains(&1));
         assert!(d.hidden_lines.contains(&7));
         // Map still covers the whole source.
@@ -3851,6 +3976,9 @@ mod tests {
         assert_eq!(wiki_trigger("[[", 2).unwrap().query, "");
         assert_eq!(wiki_trigger("see [[My Note", 13).unwrap().query, "My Note");
         assert!(wiki_trigger("[[Done]]", 8).is_none());
+        // Inside a closed link: editing, no menu.
+        assert!(wiki_trigger("[[Ghost Note]] here", 5).is_none());
+        assert!(wiki_trigger("[[Ghost Note]] [[New", 20).is_some());
         assert!(wiki_trigger("```\n[[x", 7).is_none());
         assert!(wiki_trigger("![[img", 6).is_none());
         assert!(wiki_trigger("[single", 7).is_none());
@@ -3909,7 +4037,7 @@ mod tests {
         assert_eq!(lines[1], "");
         assert_eq!(lines[2], "code");
         assert_eq!(lines[3], "");
-        assert!(lines[4].chars().all(|c| c == '─'));
+        assert!(lines[4].chars().all(|c| c == '—'));
         let d2 = build_display(src, 4, &opts(&folded, &existing));
         assert_eq!(d2.text.lines().nth(4).unwrap(), "---");
     }
