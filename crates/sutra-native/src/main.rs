@@ -27,6 +27,7 @@ mod note_meta;
 mod noteui;
 mod outline;
 mod pomodoro;
+mod protoeditor;
 mod right;
 mod schedule;
 mod syncnet;
@@ -396,7 +397,12 @@ fn main() -> eframe::Result<()> {
                 .egui_ctx
                 .system_theme()
                 .map(|t| t == egui::Theme::Dark);
-            Ok(Box::new(SutraApp::new(system_dark)))
+            // PROTOTYPE Step 1: SUTRA_PROTO_EDITOR=1 runs only the
+        // continuous-editor prototype (seed text, no vault).
+        if std::env::var("SUTRA_PROTO_EDITOR").is_ok() {
+            return Ok(Box::new(protoeditor::ProtoApp::new()));
+        }
+        Ok(Box::new(SutraApp::new(system_dark)))
         }),
     )
 }
