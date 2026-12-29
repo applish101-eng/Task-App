@@ -1,7 +1,11 @@
-//! Left sidebar: icon row, the vault .md tree (folders carry the only
-//! dropdown chevrons; 32 px plain-text rows), Pinned pages, and the
-//! bottom vault switcher with status dot + Settings gear. Sync and
-//! help live inside Settings. Styled through theme/components/icons.
+//! Left sidebar (Round 6 chunk 2): one top icon row (Edit
+//! widgets, Home / Kanban / To Do / Calendar, Search, New
+//! note), plain sections — small muted label, plain icon+name
+//! rows, hover fill only, warm fill when active; no raised
+//! cards — and a pinned bottom vault row (vault name + status
+//! dot, collapse, Settings gear) with the switcher opening
+//! above it. Sync and help live inside Settings. Styled
+//! through theme/components/icons.
 
 use eframe::egui::{self, Align2, FontId, Rect, RichText};
 
@@ -666,11 +670,12 @@ fn folder_spec(
     }
 }
 
-/// Exact-enough block height for outer-stack viewport
-/// culling (C8: draw only visible blocks). Mirrors
-/// render_widget's layout: padding, header, gap, body.
+/// Exact-enough section height for outer-stack viewport
+/// culling (C8: draw only visible sections). Mirrors
+/// render_widget's layout: label row, gap, body. No card
+/// padding any more (Round 6 chunk 2).
 fn widget_height(spec: &WidgetSpec, widgets: &crate::widgets::WidgetState) -> f32 {
-    let chrome = crate::tokens::WIDGET_PAD * 2.0 + crate::tokens::ROW_H;
+    let chrome = crate::tokens::SECTION_LABEL_H;
     if widgets.is_folded(&spec.id)
         || spec.layout == crate::widgets::WidgetLayout::Link
     {
@@ -820,29 +825,24 @@ fn render_widget(
     let folded = widgets.is_folded(&spec.id)
         || spec.layout == crate::widgets::WidgetLayout::Link;
     let (zone, hover, released) = components::drop_zone::<String, _>(ui, |ui| {
-        egui::Frame::none()
-            .fill(pal.surface)
-            .rounding(crate::tokens::RADIUS_CARD)
-            .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
-            .show(ui, |ui| {
+        // Plain section (Round 6 chunk 2): no raised card, no
+        // fill, no padding — a small muted label over plain
+        // rows, grouped by space alone.
+        egui::Frame::none().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // ---- header ----
+                // ---- section label ----
                 let header_rect = Rect::from_min_size(
                     ui.cursor().min,
-                    egui::vec2(ui.available_width(), crate::tokens::ROW_H),
+                    egui::vec2(ui.available_width(), crate::tokens::SECTION_LABEL_H),
                 );
                 let header_hovered = ui.rect_contains_pointer(header_rect);
                 let btn = crate::tokens::HIT_MIN;
-                let chev_rect = Rect::from_min_size(
-                    egui::pos2(header_rect.right() - btn, header_rect.top() + 2.0),
-                    egui::vec2(btn, btn),
-                );
                 let more_rect = Rect::from_min_size(
-                    egui::pos2(chev_rect.left() - btn, header_rect.top() + 2.0),
+                    egui::pos2(header_rect.right() - btn, header_rect.top()),
                     egui::vec2(btn, btn),
                 );
                 let plus_rect = Rect::from_min_size(
-                    egui::pos2(more_rect.left() - btn, header_rect.top() + 2.0),
+                    egui::pos2(more_rect.left() - btn, header_rect.top()),
                     egui::vec2(btn, btn),
                 );
                 let name_rect = Rect::from_min_max(
@@ -854,11 +854,50 @@ fn render_widget(
                     ui.id().with(("widget_header", &spec.id)),
                     egui::Sense::click(),
                 );
-                // Folder widgets show the folder's own icon
-                // when set (Step 3).
-                let header_icon_rect = Rect::from_min_size(
-                    egui::pos2(header_rect.left(), header_rect.center().y - icons::ICON_MD / 2.0),
-                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                // Fold chevron in its own slot at the label's
+                // left, aligned with the rows' chevron slot:
+                // always there, subtle until hover. Clicking
+                // the label folds too.
+                let chev_rect = Rect::from_min_size(
+                    header_rect.min,
+                    egui::vec2(crate::tokens::S1 + icons::ICON_MD, crate::tokens::SECTION_LABEL_H),
+                );
+                let chev = {
+                    let resp = ui.interact(
+                        chev_rect,
+                        ui.id().with(("widget_fold_chev", &spec.id)),
+                        egui::Sense::click(),
+                    );
+                    let ir = Rect::from_center_size(
+                        egui::pos2(
+                            header_rect.left() + crate::tokens::S1 + icons::ICON_SM / 2.0,
+                            header_rect.center().y,
+                        ),
+                        egui::vec2(icons::ICON_SM, icons::ICON_SM),
+                    );
+                    icons::chevron_rot(
+                        ui.painter(),
+                        ir,
+                        if header_hovered { pal.secondary } else { pal.muted },
+                        crate::motion::collapse_t(
+                            ui.ctx(),
+                            egui::Id::new(("widget_fold", &spec.id)),
+                            !folded,
+                        ),
+                    );
+                    resp.clone().on_hover_text(if folded { "Expand" } else { "Fold" });
+                    resp
+                };
+                // Folder sections show the folder's own icon
+                // when set (Step 3), small and muted like the
+                // label, aligned with the rows' icons.
+                let header_icon_rect = Rect::from_center_size(
+                    egui::pos2(
+                        header_rect.left() + crate::tokens::S1 + icons::ICON_MD
+                            + crate::tokens::S1 + icons::ICON_MD / 2.0,
+                        header_rect.center().y,
+                    ),
+                    egui::vec2(icons::ICON_SM, icons::ICON_SM),
                 );
                 match &spec.folder_rel {
                     Some(rel) => {
@@ -869,7 +908,7 @@ fn render_widget(
                             None,
                             snap,
                             spec.icon,
-                            pal.secondary,
+                            pal.muted,
                             image_wanted,
                         );
                     }
@@ -877,24 +916,27 @@ fn render_widget(
                         ui.painter(),
                         spec.icon,
                         header_icon_rect,
-                        pal.secondary,
+                        pal.muted,
                     ),
                 }
-                let title_x = header_rect.left() + icons::ICON_MD + crate::tokens::S2;
+                // Label aligned with the rows' names.
+                let title_x = header_rect.left() + crate::tokens::S1 + icons::ICON_MD
+                    + crate::tokens::S1 + icons::ICON_MD + crate::tokens::S2;
+                let label_color = if header_hovered { pal.secondary } else { pal.muted };
                 ui.painter().text(
                     egui::pos2(title_x, header_rect.center().y),
                     Align2::LEFT_CENTER,
                     &spec.title,
-                    FontId::proportional(crate::tokens::TYPE_UI.size),
-                    pal.text,
+                    FontId::proportional(crate::tokens::TYPE_CAPTION.size),
+                    label_color,
                 );
-                // Clay dot: folded block holding the active note.
+                // Clay dot: folded section holding the active note.
                 if folded && spec.contains_active {
                     let title_w = ui.fonts(|f| {
                         f.layout_no_wrap(
                             spec.title.clone(),
-                            FontId::proportional(crate::tokens::TYPE_UI.size),
-                            pal.text,
+                            FontId::proportional(crate::tokens::TYPE_CAPTION.size),
+                            label_color,
                         )
                         .size()
                         .x
@@ -931,34 +973,8 @@ fn render_widget(
                     if inner.response.clicked() {
                         header_action = true;
                     }
-                    inner.response.on_hover_text("Widget options");
+                    inner.response.on_hover_text("Section options");
                 });
-                let chev = {
-                    let resp = ui.interact(
-                        chev_rect,
-                        ui.id().with(("widget_fold_chev", &spec.id)),
-                        egui::Sense::click(),
-                    );
-                    if resp.hovered() {
-                        ui.painter().rect_filled(chev_rect, crate::tokens::RADIUS_CONTROL, pal.hover);
-                    }
-                    let ir = Rect::from_center_size(
-                        chev_rect.center(),
-                        egui::vec2(icons::ICON_SM, icons::ICON_SM),
-                    );
-                    icons::chevron_rot(
-                        ui.painter(),
-                        ir,
-                        pal.secondary,
-                        crate::motion::collapse_t(
-                            ui.ctx(),
-                            egui::Id::new(("widget_fold", &spec.id)),
-                            !folded,
-                        ),
-                    );
-                    resp.clone().on_hover_text(if folded { "Expand" } else { "Fold" });
-                    resp
-                };
                 if chev.clicked() || (name_resp.clicked() && !header_action) {
                     widgets.folded.insert(spec.id.clone(), !folded);
                     *widgets_changed = true;
@@ -966,12 +982,8 @@ fn render_widget(
                 name_resp.context_menu(|ui| {
                     widget_menu(ui, spec, widgets, widgets_changed, it)
                 });
-                // The "..." allocate_new_ui already advanced
-                // the cursor by its 28px; top up to ROW_H.
-                ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), crate::tokens::S1),
-                    egui::Sense::hover(),
-                );
+                // The "..." allocate_new_ui advanced the cursor
+                // to the label row's bottom edge.
                 // Body glides open/closed (240ms) instead of
                 // snapping in one frame beside the animated
                 // panels; clip only, canvas shows through any
@@ -984,15 +996,25 @@ fn render_widget(
                 ui.add_space(crate::tokens::S1);
                 // ---- body: rows, capped height, inner scroll ----
                 if spec.rows.is_empty() {
-                    ui.label(
-                        RichText::new(spec.empty_text)
-                            .size(crate::tokens::TYPE_CAPTION.size)
-                            .color(pal.muted),
-                    );
+                    // Plain empty state, aligned with the
+                    // section label / row names.
+                    let indent = crate::tokens::S1 + icons::ICON_MD
+                        + crate::tokens::S1 + icons::ICON_MD + crate::tokens::S2;
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        ui.label(
+                            RichText::new(spec.empty_text)
+                                .size(crate::tokens::TYPE_CAPTION.size)
+                                .color(pal.muted),
+                        );
+                    });
                     if let Some(folder) = &spec.new_note_folder {
-                        if components::ghost_button(ui, pal, "+ New note").clicked() {
-                            it.vault_new_note = Some(folder.clone());
-                        }
+                        ui.horizontal(|ui| {
+                            ui.add_space(indent);
+                            if components::ghost_button(ui, pal, "+ New note").clicked() {
+                                it.vault_new_note = Some(folder.clone());
+                            }
+                        });
                     }
                     return;
                 }
@@ -1111,13 +1133,13 @@ fn render_widget(
                 if out.content_size.y > out.inner_rect.height() + 1.0
                     && off + out.inner_rect.height() < out.content_size.y - 1.0
                 {
-                    paint_bottom_fade(ui, out.inner_rect, pal.surface);
+                    paint_bottom_fade(ui, out.inner_rect, pal.sidebar);
                 }
                     },
                 );
             });
     });
-    // Drop highlight + commit for the whole block.
+    // Drop highlight + commit for the whole section.
     if spec.drop != DropKind::None {
         if let Some(payload) = &hover {
             let valid = match &spec.drop {
@@ -1132,7 +1154,7 @@ fn render_widget(
             if valid {
                 ui.painter().rect_stroke(
                     zone.response.rect.shrink(1.0),
-                    crate::tokens::RADIUS_CARD,
+                    crate::tokens::RADIUS_CONTROL,
                     egui::Stroke::new(1.5_f32, pal.accent),
                 );
             }
@@ -1160,10 +1182,11 @@ fn render_widget(
 }
 
 
-/// One edit-mode card: grip to drag-reorder, eye to
-/// show/hide, layout + limit menus, remove for added
-/// subfolder widgets. The card is the drop target; the
-/// insertion line shows where the dragged widget lands.
+/// One edit-mode row (plain, no card — Round 6 chunk 2):
+/// grip to drag-reorder, eye to show/hide, layout + limit
+/// menus, remove for added subfolder widgets. The row is
+/// the drop target; the insertion line shows where the
+/// dragged widget lands.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn render_edit_card(
@@ -1180,15 +1203,11 @@ fn render_edit_card(
 ) {
     let hidden = widgets.hidden.contains(&spec.id);
     let (zone, hover, released) = components::drop_zone::<String, _>(ui, |ui| {
-        egui::Frame::none()
-            .fill(pal.surface)
-            .rounding(crate::tokens::RADIUS_CARD)
-            .inner_margin(egui::Margin::same(crate::tokens::WIDGET_PAD))
-            .show(ui, |ui| {
+        egui::Frame::none().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = crate::tokens::S2;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = crate::tokens::S1;
-                    // Grip: the drag handle (whole card is the
+                    // Grip: the drag handle (whole row is the
                     // drop target, grip starts the drag).
                     let (grip_rect, grip) = ui.allocate_exact_size(
                         egui::vec2(crate::tokens::HIT_MIN, crate::tokens::ROW_H),
@@ -1404,7 +1423,7 @@ impl SutraApp {
         let mut cycle_theme = false;
         let mut open_settings = false;
         let mut pick_appearance: Option<Appearance> = None;
-        // Vault switcher popup anchor (vault card, painted after panel).
+        // Vault switcher popup anchor (bottom vault row, painted after panel).
         let mut switcher_rect: Option<Rect> = None;
         let mut switcher_clicked = false;
         let recent_vaults = self.recent_vaults.clone();
@@ -1426,25 +1445,52 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 let active = self.active_view();
-                // Navigation icon rows (no tab strip, waa
-                // 2026-12-27): Home / Kanban / To Do / Calendar
-                // with the active view in warm fill + clay bar,
-                // collapse at the right; Search / New note /
-                // appearance on the second row. Words live in
-                // tooltips. Five 32px buttons + gaps need 176px;
-                // at the narrowest sidebar collapse steps down
-                // to the second row and appearance (also in
-                // Settings) steps aside instead of clipping.
+                // One top icon row (no tab strip; Round 6
+                // chunk 2): Edit widgets at the top-left, then
+                // Home / Kanban / To Do / Calendar (active view
+                // in warm fill + clay bar), Search and New note
+                // at the right end. Words live in tooltips.
+                // Seven compact 28px buttons share the row at
+                // the default 232px width; below ~220px Search /
+                // New note wrap to a second left-aligned row
+                // instead of clipping (skill section 4). The
+                // wrap decision uses the saved width, not the
+                // gliding one, so collapse stays smooth.
+                // Collapse lives in the bottom vault row.
                 let nav = [
                     (Icon::Home, "Home (Ctrl+H)", TabView::Home),
                     (Icon::Board, "Kanban", TabView::Board),
                     (Icon::Tasks, "To Do", TabView::Tasks),
                     (Icon::Calendar, "Calendar", TabView::Calendar),
                 ];
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = crate::tokens::S1;
+                let editing_now = self.widgets_editing;
+                let one_row = shown_width
+                    >= 7.0 * crate::tokens::SIDEBAR_ICON_BTN + 24.0;
+                let mut top_row = |ui: &mut egui::Ui,
+                                   it: &mut Intents,
+                                   toggle_editing: &mut bool| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let edit_tip = if vault_name.is_none() {
+                        "Edit widgets (open a vault first)"
+                    } else if editing_now {
+                        "Done editing widgets"
+                    } else {
+                        "Edit widgets"
+                    };
+                    if components::icon_button_compact(
+                        ui,
+                        &pal,
+                        Icon::Sliders,
+                        edit_tip,
+                        editing_now,
+                    )
+                    .clicked()
+                        && vault_name.is_some()
+                    {
+                        *toggle_editing = true;
+                    }
                     for (icon, tip, view) in &nav {
-                        if components::icon_button_active(
+                        if components::icon_button_compact(
                             ui,
                             &pal,
                             *icon,
@@ -1456,132 +1502,74 @@ impl SutraApp {
                             it.go = Some(view.clone());
                         }
                     }
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if components::icon_button(
-                                ui,
-                                &pal,
-                                Icon::PanelLeft,
-                                "Collapse sidebar (Ctrl+Shift+B)",
-                            )
-                            .clicked()
-                            {
-                                toggle_left = true;
-                            }
-                        },
-                    );
-                });
-                ui.add_space(crate::tokens::S2);
-
-                // ---- Vault card (fixed): icon, name, status
-                // dot, gear. Click/hover opens the switcher
-                // directly below it (Part C Step 1; replaces the
-                // old bottom switcher row).
-                let card_frame = egui::Frame::none()
-                    .fill(pal.surface)
-                    .rounding(crate::tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::symmetric(crate::tokens::S2, 6.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = crate::tokens::S1;
-                            let (icon_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
-                                egui::Sense::hover(),
-                            );
-                            icons::paint(
-                                ui.painter(),
-                                Icon::Folder,
-                                Rect::from_center_size(
-                                    icon_rect.center(),
-                                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
-                                ),
-                                pal.secondary,
-                            );
-                            let name = vault_name.as_deref().unwrap_or("No vault");
-                            let name_w = (ui.available_width() - 132.0).max(36.0);
-                            let name_resp = ui
-                                .allocate_ui_with_layout(
-                                    egui::vec2(name_w, crate::tokens::ROW_H),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(name)
-                                                    .size(crate::tokens::TYPE_UI.size)
-                                                    .strong()
-                                                    .color(pal.text),
-                                            )
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
-                                        )
-                                    },
+                    if one_row {
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if components::icon_button_compact(
+                                    ui,
+                                    &pal,
+                                    Icon::Plus,
+                                    "New note (Ctrl+N)",
+                                    false,
                                 )
-                                .inner;
-                            if name_resp.clicked() {
-                                switcher_clicked = true;
-                            }
-                            let (shape, dot_color, dot_tip) = self.status_dot();
-                            let (dot_rect, dot_resp) = ui.allocate_exact_size(
-                                egui::vec2(icons::ICON_MD, crate::tokens::ROW_H),
-                                egui::Sense::hover(),
-                            );
-                            paint_status_mark(
-                                ui.painter(),
-                                Rect::from_center_size(
-                                    dot_rect.center(),
-                                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
-                                ),
-                                shape,
-                                dot_color,
-                            );
-                            dot_resp.on_hover_text(dot_tip);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let gear = components::icon_button(
-                                        ui,
-                                        &pal,
-                                        Icon::Gear,
-                                        if self.update.dot() {
-                                            "Settings — update available"
-                                        } else {
-                                            "Settings"
-                                        },
-                                    );
-                                    if self.update.dot() {
-                                        paint_update_dot(ui, &pal, gear.rect);
-                                    }
-                                    if gear.clicked() {
-                                        open_settings = true;
-                                    }
-                                    if components::icon_button(ui, &pal, Icon::Plus, "New note (Ctrl+N)").clicked() {
-                                        it.new_note = true;
-                                    }
-                                    if components::icon_button(ui, &pal, Icon::Search, "Search (Ctrl+K)").clicked() {
-                                        it.open_search = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-                switcher_rect = Some(card_frame.response.rect);
-                if card_frame.response.hovered() && ctx.input(|i| i.pointer.primary_clicked()) {
-                    // Click anywhere on the card (gear handles
-                    // itself above) pins the switcher open.
-                    let pos = ctx.pointer_latest_pos();
-                    if pos.is_some_and(|p| {
-                        card_frame.response.rect.contains(p)
-                            && p.x < card_frame.response.rect.right() - 108.0
-                    }) {
-                        switcher_clicked = true;
+                                .clicked()
+                                {
+                                    it.new_note = true;
+                                }
+                                if components::icon_button_compact(
+                                    ui,
+                                    &pal,
+                                    Icon::Search,
+                                    "Search (Ctrl+K)",
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    it.open_search = true;
+                                }
+                            },
+                        );
                     }
+                };
+                ui.horizontal(|ui| top_row(ui, &mut it, &mut toggle_editing));
+                if !one_row {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if components::icon_button_compact(
+                            ui,
+                            &pal,
+                            Icon::Search,
+                            "Search (Ctrl+K)",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            it.open_search = true;
+                        }
+                        if components::icon_button_compact(
+                            ui,
+                            &pal,
+                            Icon::Plus,
+                            "New note (Ctrl+N)",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            it.new_note = true;
+                        }
+                    });
                 }
-                ui.add_space(crate::tokens::WIDGET_GAP);
+                ui.add_space(crate::tokens::S3);
 
-                // ---- Widget stack (scrolls) ----
-                // Reserve the Edit widgets button at the bottom.
-                let stack_height = (ui.available_height() - 44.0).max(80.0);
+                // ---- Section stack (scrolls) ----
+                // Reserve the pinned bottom vault row
+                // (divider + VAULT_ROW_H).
+                let stack_height = (ui.available_height()
+                    - crate::tokens::VAULT_ROW_H
+                    - crate::tokens::S2)
+                    .max(80.0);
                 let active_rel = match &active {
                     TabView::Note(rel) => Some(rel.clone()),
                     _ => None,
@@ -1789,7 +1777,7 @@ impl SutraApp {
                         if let Some(path) = &vault_missing {
                             ui.label(
                                 RichText::new(format!(
-                                    "Vault folder missing:\n{path}\nUse the vault card above to open or create a vault."
+                                    "Vault folder missing:\n{path}\nUse the vault row below to open or create a vault."
                                 ))
                                 .size(crate::tokens::TYPE_CAPTION.size)
                                 .color(pal.error),
@@ -1797,7 +1785,7 @@ impl SutraApp {
                         } else {
                             ui.label(
                                 RichText::new(
-                                    "Notes as plain .md files you own. Use the vault card above to open or create a vault.",
+                                    "Notes as plain .md files you own. Use the vault row below to open or create a vault.",
                                 )
                                 .size(crate::tokens::TYPE_CAPTION.size)
                                 .color(pal.muted),
@@ -1821,7 +1809,7 @@ impl SutraApp {
                         ui.add_space(crate::tokens::S2);
                         for (i, spec) in specs.iter().enumerate() {
                             if i > 0 {
-                                ui.add_space(crate::tokens::WIDGET_GAP);
+                                ui.add_space(crate::tokens::SECTION_GAP);
                             }
                             render_edit_card(
                                 ui,
@@ -2018,8 +2006,8 @@ impl SutraApp {
                     let mut block_y = ui.cursor().min.y - ui.max_rect().min.y;
                     for (i, spec) in specs.iter().enumerate() {
                         if i > 0 {
-                            ui.add_space(crate::tokens::WIDGET_GAP);
-                            block_y += crate::tokens::WIDGET_GAP;
+                            ui.add_space(crate::tokens::SECTION_GAP);
+                            block_y += crate::tokens::SECTION_GAP;
                         }
                         let h = widget_height(spec, &widgets);
                         let visible = block_y + h >= viewport.top() - 200.0
@@ -2088,29 +2076,137 @@ impl SutraApp {
                 {
                     paint_bottom_fade(ui, stack_out.inner_rect, pal.sidebar);
                 }
-                ui.add_space(crate::tokens::WIDGET_GAP);
-                let edit_btn = ui.add_enabled(
-                    vault_name.is_some(),
-                    egui::Button::new(
-                        RichText::new(if editing { "Done" } else { "Edit widgets" })
-                            .size(crate::tokens::TYPE_UI.size)
-                            .color(pal.secondary),
-                    )
-                    .min_size(egui::vec2(ui.available_width(), crate::tokens::CONTROL_H)),
+                // ---- Pinned bottom vault row (Round 6
+                // chunk 2): vault name + status dot left,
+                // collapse + Settings gear right. Hover/click
+                // on the name opens the switcher directly
+                // ABOVE the row. No card fill; a hairline
+                // separates it from the scrolling sections.
+                ui.add_space(crate::tokens::S1);
+                let (line_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
                 );
-                if edit_btn.clicked() {
-                    toggle_editing = true;
+                ui.painter().rect_filled(line_rect, 0.0, pal.border);
+                let row_rect = Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), crate::tokens::VAULT_ROW_H),
+                );
+                let btn = crate::tokens::SIDEBAR_ICON_BTN;
+                let gear_rect = Rect::from_min_size(
+                    egui::pos2(
+                        row_rect.right() - btn,
+                        row_rect.center().y - btn / 2.0,
+                    ),
+                    egui::vec2(btn, btn),
+                );
+                let collapse_rect = Rect::from_min_size(
+                    egui::pos2(gear_rect.left() - btn, gear_rect.top()),
+                    egui::vec2(btn, btn),
+                );
+                let trigger_rect = Rect::from_min_max(
+                    row_rect.min,
+                    egui::pos2(collapse_rect.left() - crate::tokens::S1, row_rect.bottom()),
+                );
+                let trigger_resp = ui.interact(
+                    trigger_rect,
+                    ui.id().with("vault_row_trigger"),
+                    egui::Sense::click(),
+                );
+                let t = crate::motion::hover_t(ui, trigger_resp.id, trigger_resp.hovered());
+                if t > 0.0 {
+                    ui.painter().rect_filled(
+                        trigger_rect,
+                        crate::tokens::RADIUS_CONTROL,
+                        crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                    );
                 }
-                if vault_name.is_none() {
-                    edit_btn.on_disabled_hover_text("Open a vault first");
+                if trigger_resp.clicked() {
+                    switcher_clicked = true;
                 }
+                switcher_rect = Some(trigger_rect);
+                let icon_cx = row_rect.left() + crate::tokens::S1 + icons::ICON_MD / 2.0;
+                icons::paint(
+                    ui.painter(),
+                    Icon::Folder,
+                    Rect::from_center_size(
+                        egui::pos2(icon_cx, row_rect.center().y),
+                        egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                    ),
+                    pal.secondary,
+                );
+                let (shape, dot_color, dot_tip) = self.status_dot();
+                let dot_cx = trigger_rect.right() - crate::tokens::S1 - icons::ICON_MD / 2.0;
+                let name_x = icon_cx + icons::ICON_MD / 2.0 + crate::tokens::S2;
+                let name_avail = (dot_cx - icons::ICON_MD / 2.0 - crate::tokens::S1 - name_x)
+                    .max(24.0);
+                let name = vault_name.as_deref().unwrap_or("No vault");
+                let mut job = egui::text::LayoutJob::default();
+                job.append(name, 0.0, egui::TextFormat {
+                    font_id: FontId::proportional(crate::tokens::TYPE_UI.size),
+                    line_height: Some(crate::tokens::TYPE_UI.line_height),
+                    color: pal.text,
+                    ..Default::default()
+                });
+                job.wrap.max_width = name_avail;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = false;
+                let galley = ui.fonts(|f| f.layout_job(job));
+                ui.painter().galley(
+                    egui::pos2(name_x, row_rect.center().y - crate::tokens::TYPE_UI.line_height / 2.0),
+                    galley,
+                    pal.text,
+                );
+                let dot_rect = Rect::from_center_size(
+                    egui::pos2(dot_cx, row_rect.center().y),
+                    egui::vec2(icons::ICON_MD, icons::ICON_MD),
+                );
+                paint_status_mark(ui.painter(), dot_rect, shape, dot_color);
+                ui.interact(dot_rect, ui.id().with("vault_status_dot"), egui::Sense::hover())
+                    .on_hover_text(dot_tip);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(collapse_rect), |ui| {
+                    if components::icon_button_compact(
+                        ui,
+                        &pal,
+                        Icon::PanelLeft,
+                        "Collapse sidebar (Ctrl+Shift+B)",
+                        false,
+                    )
+                    .clicked()
+                    {
+                        toggle_left = true;
+                    }
+                });
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(gear_rect), |ui| {
+                    let gear = components::icon_button_compact(
+                        ui,
+                        &pal,
+                        Icon::Gear,
+                        if self.update.dot() {
+                            "Settings — update available"
+                        } else {
+                            "Settings"
+                        },
+                        false,
+                    );
+                    if self.update.dot() {
+                        paint_update_dot(ui, &pal, gear.rect);
+                    }
+                    if gear.clicked() {
+                        open_settings = true;
+                    }
+                });
+                ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), crate::tokens::VAULT_ROW_H),
+                    egui::Sense::hover(),
+                );
             });
 
-        // Vault switcher popup: directly BELOW the vault card
-        // (Part C Step 1), 4px gap, left edges aligned.
-        // Trigger + gap + popover are one hover area with a
-        // ~300ms close delay; clicking the card pins it;
-        // Esc/outside click closes it.
+        // Vault switcher popup: directly ABOVE the bottom
+        // vault row (Round 6 chunk 2), 4px gap, left edges
+        // aligned. Trigger + gap + popover are one hover area
+        // with a ~300ms close delay; clicking the row pins
+        // it; Esc/outside click closes it.
         let now = ctx.input(|i| i.time);
         self.vault_popup.tick(now);
         if let Some(trigger) = switcher_rect {
@@ -2130,10 +2226,10 @@ impl SutraApp {
                     crate::motion::popup_t(ctx, egui::Id::new("vault_switcher_menu"));
                 let area = egui::Area::new(egui::Id::new("vault_switcher_menu"))
                     .order(egui::Order::Foreground)
-                    .pivot(Align2::LEFT_TOP)
+                    .pivot(Align2::LEFT_BOTTOM)
                     .fixed_pos(egui::pos2(
                         trigger.left(),
-                        trigger.bottom() + crate::tokens::POPUP_GAP - rise,
+                        trigger.top() - crate::tokens::POPUP_GAP + rise,
                     ))
                     .show(ctx, |ui| {
                         ui.set_opacity(fade);

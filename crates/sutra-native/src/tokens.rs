@@ -60,9 +60,14 @@ pub const POPUP_GAP: f32 = S1;
 /// trigger + gap + popover union (Final Phase 2).
 pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
-/// Only non-button hit areas (checkbox, outline dashes) use it;
-/// icon buttons are ICON_BTN.
+/// Non-button hit areas (checkbox, outline dashes) use it, and
+/// so does the left sidebar's top icon row (Round 6 chunk 2):
+/// seven actions (Edit widgets, Home, Kanban, To Do, Calendar,
+/// Search, New note) must share one row at the default 232px
+/// sidebar width, which 32px buttons cannot do.
 pub const HIT_MIN: f32 = 28.0;
+/// Left sidebar top-row icon buttons (see HIT_MIN).
+pub const SIDEBAR_ICON_BTN: f32 = HIT_MIN;
 
 // ---------------------------------------------------------------------------
 // Motion (Round 3 §3, skill §10): visible, ease-out, tiny
@@ -110,11 +115,14 @@ pub const MOTION_STAGGER_SECS: f32 = 0.150;
 pub const LEFT_PANEL_MIN: f32 = 180.0;
 pub const LEFT_PANEL_MAX: f32 = 340.0;
 pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
-/// Sidebar widgets (Part C Step 1): raised block, 12 radius /
-/// padding, 8 between blocks; a block grows to 280px of rows
-/// then scrolls inside; tree indent 16px per level.
-pub const WIDGET_PAD: f32 = S2;
-pub const WIDGET_GAP: f32 = S2;
+/// Sidebar sections (Round 6 chunk 2): plain sections, no
+/// raised card — a small muted label row, then plain rows
+/// (hover fill only, warm fill when active). Sections are
+/// grouped by space alone: S4 between sections, S1 from label
+/// to first row. A section grows to 280px of rows then scrolls
+/// inside; tree indent 16px per level.
+pub const SECTION_LABEL_H: f32 = HIT_MIN;
+pub const SECTION_GAP: f32 = S4;
 pub const WIDGET_MAX_BODY_H: f32 = 280.0;
 pub const WIDGET_INDENT: f32 = S4;
 pub const WIDGET_FADE_H: f32 = S5;
@@ -125,8 +133,10 @@ pub const WIDGET_FADE_H: f32 = S5;
 pub const WIDGET_ROW_H: f32 = 30.0;
 pub const WIDGET_COMPACT_ROW_H: f32 = S6;
 pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
-/// Edit-widgets card: grip + name/layout line + limit/eye row.
-pub const WIDGET_EDIT_CARD_H: f32 = ROW_H + CONTROL_H + S2;
+/// Pinned bottom vault row in the left sidebar (Round 6
+/// chunk 2): vault name + status dot left, collapse + gear
+/// right; the switcher opens above it.
+pub const VAULT_ROW_H: f32 = CONTROL_H + S2;
 /// Note page header (Part C Step 3): centred column, cover
 /// 200 high, 56px icon overlapping the cover's bottom edge.
 pub const NOTE_COLUMN_W: f32 = 680.0;

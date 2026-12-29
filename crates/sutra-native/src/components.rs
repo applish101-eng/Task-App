@@ -135,8 +135,33 @@ pub fn icon_button_active(
     tooltip: &str,
     active: bool,
 ) -> Response {
+    icon_button_active_sized(ui, pal, icon, tooltip, active, tokens::ICON_BTN)
+}
+
+/// Compact icon button (SIDEBAR_ICON_BTN square) for the left
+/// sidebar's top icon row, where seven actions share one row
+/// at the default sidebar width (Round 6 chunk 2). Same
+/// hover/active treatment as the 32px button.
+pub fn icon_button_compact(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    tooltip: &str,
+    active: bool,
+) -> Response {
+    icon_button_active_sized(ui, pal, icon, tooltip, active, tokens::SIDEBAR_ICON_BTN)
+}
+
+fn icon_button_active_sized(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    tooltip: &str,
+    active: bool,
+    size: f32,
+) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN), Sense::click());
+        ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
     let (fill, press) = if active {
         (pal.accent_bg, motion::press_t(ui, resp.id, resp.is_pointer_button_down_on()))
     } else {
