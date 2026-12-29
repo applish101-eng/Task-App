@@ -48,6 +48,8 @@ pub enum Icon {
     Help,
     Switch,
     Timer,
+    Play,
+    Pause,
     Detach,
     Dock,
     ListChecks,
@@ -123,6 +125,8 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::Help, r#"<circle cx="12" cy="12" r="10" /> <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" /> <path d="M12 17h.01" />"#), // circle-help
     (Icon::Switch, r#"<path d="m9 7-5 5 5 5" /> <path d="m15 7 5 5-5 5" />"#), // chevrons-left-right
     (Icon::Timer, r#"<line x1="10" x2="14" y1="2" y2="2" /> <line x1="12" x2="15" y1="14" y2="11" /> <circle cx="12" cy="14" r="8" />"#), // timer
+    (Icon::Play, r#"<path d="M6 3l14 9-14 9V3z" />"#), // play
+    (Icon::Pause, r#"<rect x="6" y="4" width="4" height="16" rx="1" /> <rect x="14" y="4" width="4" height="16" rx="1" />"#), // pause
     (Icon::Detach, r#"<path d="M15 3h6v6" /> <path d="M10 14 21 3" /> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />"#), // square-arrow-out-up-right
     // panel-right-close: the chevron into the rail keeps Dock
     // distinct from the plain panel glyphs used for collapse.
@@ -743,6 +747,8 @@ impl Icon {
             Icon::Help => "help",
             Icon::Switch => "switch",
             Icon::Timer => "timer",
+            Icon::Play => "play",
+            Icon::Pause => "pause",
             Icon::Detach => "detach",
             Icon::Dock => "dock",
             Icon::ListChecks => "list-checks",

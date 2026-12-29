@@ -61,6 +61,13 @@ impl Pomodoro {
         self.note = None;
     }
 
+    /// QA only: start at half time so the progress ring arc
+    /// is visible in screenshots (SUTRA_QA_TIMER=half).
+    pub fn qa_start_half(&mut self) {
+        self.remaining = Self::len_for(self.mode) / 2;
+        self.start();
+    }
+
     pub fn pause(&mut self) {
         self.remaining = self.remaining_now();
         self.running = false;

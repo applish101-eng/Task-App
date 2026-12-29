@@ -712,13 +712,9 @@ pub struct SutraApp {
     /// Panels folded to their header via the chevron (Round 3
     /// §2.1), persisted in ui.layout under panels.folded.
     pub panel_folded: std::collections::HashSet<SidePanelKind>,
-    /// Remembered calendar size choice in the right column.
-    /// None = the default, the full month at every height
-    /// (waa, 2026-12-27); Some(true) = full month chosen with
-    /// the chevron; Some(false) = folded to one week.
-    /// Persisted in ui.layout under panels.cal_month
-    /// ("auto" | "month" | "week").
-    pub cal_month_choice: Option<bool>,
+    // Round 6: the right calendar is always the full month
+    // (no Week/Month choice to persist; an old panels.cal_month
+    // value in ui.layout is simply ignored on load).
 
 
     // Centre views
@@ -1096,7 +1092,6 @@ impl SutraApp {
             ],
             panel_detached: Vec::new(),
             panel_folded: std::collections::HashSet::new(),
-            cal_month_choice: None,
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
@@ -1199,8 +1194,11 @@ impl SutraApp {
         app.decorations_applied = Some(!app.hide_title_bar);
         // QA hook: SUTRA_QA_TIMER=1 starts the focus timer so
         // the running progress bar / 1s repaint can be checked.
-        if std::env::var("SUTRA_QA_TIMER").as_deref() == Ok("1") {
-            app.pomodoro.start();
+        match std::env::var("SUTRA_QA_TIMER").as_deref() {
+            Ok("1") => app.pomodoro.start(),
+            // Half-elapsed, so the ring arc shows in proof shots.
+            Ok("half") => app.pomodoro.qa_start_half(),
+            _ => {}
         }
         // QA hook: SUTRA_DETACH=<panel id> floats that panel over the
         // centre so detached rendering can be screenshot-verified.
@@ -1219,14 +1217,6 @@ impl SutraApp {
                     app.panel_folded.insert(kind);
                 }
             }
-        }
-        // QA hook: SUTRA_CAL_MONTH=week|month|auto forces the
-        // right-column calendar size choice for screenshots.
-        match std::env::var("SUTRA_CAL_MONTH").as_deref() {
-            Ok("month") => app.cal_month_choice = Some(true),
-            Ok("week") => app.cal_month_choice = Some(false),
-            Ok("auto") => app.cal_month_choice = None,
-            _ => {}
         }
         app.update_startup();
         app
@@ -1958,16 +1948,6 @@ impl SutraApp {
                     }
                     self.panel_detached = detached;
                 }
-                // Part A (A1): remembered calendar size choice;
-                // the QA hook wins over the saved value.
-                if std::env::var("SUTRA_CAL_MONTH").is_err() {
-                    self.cal_month_choice =
-                        match v["panels"]["cal_month"].as_str() {
-                            Some("month") => Some(true),
-                            Some("week") => Some(false),
-                            _ => None,
-                        };
-                }
                 if let Some(arr) = v["panels"]["folded"].as_array() {
                     self.panel_folded = arr
                         .iter()
@@ -2084,11 +2064,6 @@ impl SutraApp {
                 "folded": SidePanelKind::ALL.iter()
                     .filter(|k| self.panel_folded.contains(k))
                     .map(|k| k.id()).collect::<Vec<_>>(),
-                "cal_month": match self.cal_month_choice {
-                    Some(true) => "month",
-                    Some(false) => "week",
-                    None => "auto",
-                },
             },
         })
         .to_string();
@@ -3604,8 +3579,10 @@ fn scrim(ctx: &egui::Context, id: &str, alpha: u8) {
     // Painted directly on the Middle layer: an Area's clip
     // rect stops at the centre panel, leaving the right
     // column undimmed (§2.6 wants the whole app dimmed).
-    // The modal window is created after this in the same
-    // layer, so it stays above the scrim.
+    // The modal itself must use Order::Foreground (like
+    // search): a Middle window paints UNDER this scrim,
+    // which was the real "Settings too dark" bug (Round 6)
+    // — the 50% black dimmed the modal along with the app.
     let screen = ctx.screen_rect();
     ctx.layer_painter(egui::LayerId::new(
         egui::Order::Middle,
@@ -3700,7 +3677,25 @@ impl SutraApp {
             self.settings_open = false;
             return;
         }
-        let pal = self.pal();
+        // Round 6: Settings was too dark — on dark, the modal
+        // gets its own brighter surface steps (tokens::color::
+        // MODAL*) so it stands clear of the scrim and the
+        // section list stays readable. Light/glass already
+        // sit on white and keep their palette. 720x560 and
+        // the section list are unchanged.
+        let mut pal = self.pal();
+        if pal.dark {
+            pal.elevated = tokens::color::MODAL;
+            pal.surface = tokens::color::MODAL_RAISED;
+            pal.hover = tokens::color::MODAL_RAISED;
+            pal.accent_bg = tokens::color::MODAL_RAISED;
+            pal.faint = tokens::color::MODAL_WELL;
+            pal.well = tokens::color::MODAL_WELL;
+            pal.border = tokens::color::MODAL_BORDER;
+            pal.secondary = tokens::color::MODAL_TEXT_2;
+            pal.muted = tokens::color::MODAL_MUTED;
+            pal.meta = tokens::color::MODAL_MUTED;
+        }
         // Fade and small rise (150ms); scrim fades with it.
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("settings_window"));
         scrim(ctx, "settings_scrim", (128.0 * fade) as u8);
@@ -3709,6 +3704,7 @@ impl SutraApp {
         let height = tokens::SETTINGS_H.min(screen.height() - tokens::S8);
         let mut close = false;
         let resp = egui::Window::new("Settings")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -3766,6 +3762,15 @@ impl SutraApp {
                             );
                             ui.painter()
                                 .rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+                            if selected {
+                                // Clay bar marks the section by
+                                // shape as well as fill.
+                                let bar = egui::Rect::from_min_size(
+                                    egui::pos2(rect.left(), rect.top() + tokens::S2),
+                                    egui::vec2(3.0, rect.height() - 2.0 * tokens::S2),
+                                );
+                                ui.painter().rect_filled(bar, 1.5, pal.accent);
+                            }
                             ui.painter().text(
                                 egui::pos2(rect.left() + tokens::S3, rect.center().y),
                                 Align2::LEFT_CENTER,

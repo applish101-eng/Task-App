@@ -162,15 +162,24 @@ pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
 /// one week (panel header + date line + one to-do row).
 pub const RIGHT_ZONE_GAP: f32 = S5;
 pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
-/// The right-column calendar shows the FULL month by default
-/// at every window height (waa's call, 2026-12-27, overriding
-/// Part A's one-week-under-900 default). The chevron folds it
-/// to one week and the choice is remembered in ui.layout
-/// (`panels.cal_month`). Under this height the selected-date
-/// lines under the grid stay hidden (tight headers); that
-/// height belongs to the To Do list, which gets whatever the
-/// full month and the pinned timer leave it.
-pub const RIGHT_CAL_WEEK_BELOW_H: f32 = 900.0;
+/// Round 6: the right-column calendar is always the full
+/// month — no Week/Month switch, no Today button. The panel
+/// fold chevron still folds the whole panel to its header.
+/// Below this window height the grid scrolls inside a cap so
+/// the pinned timer and a few to-do rows survive; at normal
+/// heights the whole month shows and the To Do list gets the
+/// remaining height.
+pub const RIGHT_CAL_SCROLL_BELOW_H: f32 = 640.0;
+/// Calendar panel header: month title (H2) over the secondary
+/// calendar line, fold chevron left, prev/next + "..." right.
+pub const CAL_HEADER_H: f32 = 40.0;
+/// Day cell: big primary day over a small secondary date.
+/// Natural height, and the floor cells shrink to when the
+/// height budget protects to-do rows (both lines stay legible).
+pub const CAL_CELL_H: f32 = 36.0;
+pub const CAL_CELL_MIN_H: f32 = 30.0;
+/// Focus Timer progress ring diameter (Round 6 redesign).
+pub const TIMER_RING: f32 = 44.0;
 /// Floor the calendar may never squeeze the middle zone
 /// below, in fully visible two-line to-do rows under the
 /// panel header and "For <date>" line. Only a very short
@@ -182,11 +191,9 @@ pub const RIGHT_TODO_ROWS_FLOOR: usize = 1;
 /// under the title adds BADGE_H + S1.
 pub const PANEL_TODO_ROW_2LINE_H: f32 = 2.0 * S1 + 2.0 * TYPE_UI.line_height;
 /// Under this panel width the timer wraps Start/Reset below
-/// the time instead of sharing its row (Round 3 §2.1).
-pub const TIMER_WRAP_PANEL_W: f32 = 260.0;
-/// Below this panel width the compact calendar's Today pill
-/// wraps to its own row (height estimate for §2.1 zones).
-pub const CALENDAR_HEADER_WRAP_PANEL_W: f32 = 268.0;
+/// the ring + time row instead of sharing it (Round 6: the
+/// ring, large time and both buttons need ~252px of content).
+pub const TIMER_WRAP_PANEL_W: f32 = 284.0;
 /// To-do drawer (Round 3 §2.5): 420px, slides in from the
 /// right edge over the right column; the list stays visible.
 pub const DRAWER_W: f32 = 420.0;
@@ -248,6 +255,12 @@ pub const TYPE_BODY: TypeRole = TypeRole::new(16.0, 26.0); // note body
 pub const TYPE_SOURCE: TypeRole = TypeRole::new(14.0, 22.0); // source and code, mono
 pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 20.0); // chrome text
 pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
+/// Right-calendar day numbers (Round 6): big primary day,
+/// small secondary date under it. Secondary stays >= 11px.
+pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(17.0, 20.0);
+pub const TYPE_CAL_SECONDARY: TypeRole = TypeRole::new(11.0, 13.0);
+/// Focus Timer large time (Round 6).
+pub const TYPE_TIMER: TypeRole = TypeRole::new(28.0, 32.0);
 
 // ---------------------------------------------------------------------------
 // Colour (skill §6, dark). Light/Glass palettes stay in theme.rs;
@@ -289,6 +302,16 @@ pub mod color {
     pub const HOVER: Color32 = rgb(0x29_29_27);
     pub const ACCENT_BG: Color32 = rgb(0x30_30_2E); // selected-row fill
     pub const PRIMARY_HOVER: Color32 = rgb(0xE8_E6_DC);
+    // Settings modal (Round 6: "too dark"): a clearly raised
+    // surface against the 50% scrim, with its own raised /
+    // well / border steps so nav selection, segmented pills
+    // and inputs keep contrast on the brighter ground.
+    pub const MODAL: Color32 = rgb(0x3F_3F_3B);
+    pub const MODAL_RAISED: Color32 = rgb(0x50_50_4B);
+    pub const MODAL_WELL: Color32 = rgb(0x2C_2C_2A);
+    pub const MODAL_BORDER: Color32 = rgb(0x5C_5B_54);
+    pub const MODAL_TEXT_2: Color32 = rgb(0xC9_C7_BC);
+    pub const MODAL_MUTED: Color32 = rgb(0xAC_AA_A0);
     pub const PRIMARY_PRESS: Color32 = rgb(0xD8_D5_C8);
 
     // Light-theme text steps (for meta text where TEXT_MUTED fails:
@@ -491,6 +514,24 @@ mod tests {
                 contrast_ratio(dot, Color32::WHITE)
             );
         }
+    }
+
+    #[test]
+    fn settings_modal_text_meets_4_5() {
+        // Round 6 brighter Settings surface: primary, helper
+        // and muted text all pass on the modal ground, and the
+        // surface itself stands clear of the scrimmed canvas
+        // (50% black over CANVAS is ~#100f0f).
+        for fg in [color::TEXT, color::MODAL_TEXT_2, color::MODAL_MUTED] {
+            assert!(
+                contrast_ratio(fg, color::MODAL) >= 4.5,
+                "modal text {fg:?}: {:.2}:1",
+                contrast_ratio(fg, color::MODAL)
+            );
+        }
+        assert!(contrast_ratio(color::MODAL_TEXT_2, color::MODAL_RAISED) >= 4.5);
+        let scrimmed = Color32::from_rgb(0x10, 0x0F, 0x0F);
+        assert!(contrast_ratio(color::MODAL, scrimmed) >= 1.8);
     }
 
     #[test]

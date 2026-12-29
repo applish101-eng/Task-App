@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use eframe::egui::{self, RichText, Stroke};
-use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
+use sutra_core::calendar::{format_bs_en, BsDate};
 
 use crate::app::{SidePanelKind, SutraApp, TabView};
 use crate::tokens;
@@ -40,25 +40,21 @@ struct PanelData {
     timer_frac: f32,
 }
 
-/// How the Calendar panel lays out this frame (Part A A1):
-/// one week or full month, the day-cell height the height
-/// budget allows, an optional grid cap (scroll backstop),
-/// and whether the selected-date lines under the grid show.
+/// How the Calendar panel lays out this frame (Round 6):
+/// always the full month; the day-cell height the height
+/// budget allows, and an optional grid cap (scroll backstop
+/// in a very short window only).
 #[derive(Clone, Copy)]
 struct CalLayout {
-    one_week: bool,
     cell_h: f32,
     max_grid_h: Option<f32>,
-    date_lines: bool,
 }
 
 impl CalLayout {
-    fn natural(one_week: bool, display: u8) -> Self {
+    fn natural(display: u8) -> Self {
         Self {
-            one_week,
             cell_h: calendar::compact_cell_h(display),
             max_grid_h: None,
-            date_lines: !one_week,
         }
     }
 }
@@ -84,10 +80,6 @@ struct PanelIntents {
     /// target None = dropped below the stack (move to end).
     reorder: Option<(SidePanelKind, Option<SidePanelKind>)>,
     move_detached: Option<(SidePanelKind, egui::Vec2)>,
-    /// Part A (A1): calendar chevron — Some(true) expands to
-    /// the full month, Some(false) folds to one week; the
-    /// choice is remembered in ui.layout.
-    cal_month_choice: Option<bool>,
     detached_pos: Vec<(SidePanelKind, [f32; 2])>,
 }
 
@@ -133,11 +125,12 @@ fn panel_todo_row(
 }
 
 /// Height the pinned Focus Timer panel occupies in the right
-/// column's bottom zone (Round 3 §2.1): card frame margins +
-/// header + segmented control + time/Start/Reset row +
-/// progress bar, plus the optional note / session-count
-/// lines. Folded, it is just its header. Wrapped (panel under
-/// TIMER_WRAP_PANEL_W), Start/Reset take a second row.
+/// column's bottom zone (Round 6 redesign): card frame +
+/// header + segmented control + ring/time/Start/Reset row,
+/// plus the optional note / session-count lines. Folded, it
+/// is just its header. Wrapped (panel under
+/// TIMER_WRAP_PANEL_W), Start/Reset take a second row under
+/// the ring + time.
 pub fn timer_panel_reserve(
     folded: bool,
     wrap: bool,
@@ -147,21 +140,18 @@ pub fn timer_panel_reserve(
     if folded {
         return 2.0 * tokens::S1 + tokens::CONTROL_H;
     }
-    // Exact stack (Part A A1: the old reserve over-held ~30px
-    // and starved the To Do list): card frame, header, item
-    // spacing, body gap, segmented, spacing + gap, time row,
-    // spacing + gap, progress bar.
+    // Includes egui item spacing between header / segmented
+    // / ring row — under-reserving clipped the ring at the
+    // window bottom in the first Round 6 screenshot.
     let mut h = 2.0 * tokens::S1 // card frame top+bottom
         + tokens::CONTROL_H // header
-        + tokens::S1 // item spacing header -> body
-        + tokens::S1 // body gap (panel_card)
+        + tokens::S1 + tokens::S1 // spacing + gap header -> body
         + tokens::CONTROL_H // segmented control
-        + tokens::S1 + tokens::S1
-        + tokens::CONTROL_H // time + Start + Reset row
-        + tokens::S1 + tokens::S1
-        + 6.0; // progress bar
+        + tokens::S1 + tokens::S2 // spacing + gap
+        + tokens::TIMER_RING // ring + large time + buttons row
+        + tokens::S1; // spacing under the row
     if wrap {
-        h += tokens::CONTROL_H + tokens::S1;
+        h += tokens::S1 + tokens::CONTROL_H;
     }
     if has_note {
         h += tokens::S1 + tokens::TYPE_CAPTION.line_height;
@@ -172,71 +162,35 @@ pub fn timer_panel_reserve(
     h
 }
 
-/// Under 260px of panel width the timer's Start/Reset wrap
-/// below the time (Round 3 §2.1); at or above it they share
-/// the time's row.
+/// Under TIMER_WRAP_PANEL_W the ring + large time + Start +
+/// Reset no longer share one row, so Start/Reset wrap below.
 pub fn timer_wraps(panel_width: f32) -> bool {
     panel_width < tokens::TIMER_WRAP_PANEL_W
 }
 
-/// Fixed (non-grid) height of the Calendar panel: card frame,
-/// panel header, month header row, weekday row, and the date
-/// lines when they show. Grid rows add on top of this.
-pub fn calendar_fixed_height(header_wraps: bool, date_lines: bool) -> f32 {
+/// Fixed (non-grid) height of the Calendar panel (Round 6):
+/// card frame, month-title header, weekday-letter row.
+/// Grid rows add on top of this.
+pub fn calendar_fixed_height() -> f32 {
     2.0 * tokens::S1 // card frame
-        + tokens::CONTROL_H // panel header
-        + tokens::S1 // item spacing header -> body
-        + tokens::S1 // body gap (panel_card)
-        + tokens::CONTROL_H // month header row
-        + if header_wraps {
-            tokens::CONTROL_H + tokens::S1 // Today on its own row
-        } else {
-            0.0
-        }
-        + tokens::S1 // item spacing
-        + tokens::S1 // gap under month header
-        + tokens::TYPE_CAPTION.line_height // weekday row
-        + tokens::S1 // item spacing weekday -> grid
-        + if date_lines {
-            tokens::S1 + 2.0 * tokens::TYPE_CAPTION.line_height + tokens::S1
-        } else {
-            0.0
-        }
+        + tokens::CAL_HEADER_H // month title + secondary line
+        + tokens::S1 + tokens::S1 // spacing + gap header -> weekday
+        + tokens::TYPE_CAPTION.line_height // weekday letters
+        + tokens::S1 + tokens::S1 // spacing + gap weekday -> grid
 }
 
 /// Estimated height of the Calendar panel at a given cell
 /// height. The rendered height is measured for the zone
-/// layout itself; this estimate drives the A1 height budget.
+/// layout itself; this estimate drives the height budget.
 #[cfg(test)]
-pub fn calendar_panel_height(
-    weeks: usize,
-    cell_h: f32,
-    one_week: bool,
-    header_wraps: bool,
-    date_lines: bool,
-) -> f32 {
-    let rows = if one_week { 1 } else { weeks.max(1) } as f32;
-    calendar_fixed_height(header_wraps, date_lines)
-        + rows * cell_h
-        + (rows - 1.0).max(0.0) * 2.0 // grid row spacing
-}
-
-/// Full month by default at every window height (waa,
-/// 2026-12-27, overriding Part A's one-week-under-900
-/// default). Only a remembered chevron choice folds the
-/// calendar to one week.
-pub fn calendar_one_week(choice: Option<bool>) -> bool {
-    match choice {
-        Some(month) => !month,
-        None => false,
-    }
+pub fn calendar_panel_height(weeks: usize, cell_h: f32) -> f32 {
+    let rows = weeks.max(1) as f32;
+    calendar_fixed_height() + rows * cell_h + (rows - 1.0).max(0.0) * 2.0
 }
 
 /// Middle-zone height that shows `rows` fully visible to-do
 /// rows at the two-line panel height, under the To Do panel
-/// header and its "For <date>" line. With the full month as
-/// the default the list simply gets the remaining height;
-/// this only sets the one-row floor for very short windows.
+/// header and its "For <date>" line.
 pub fn todo_middle_min_height(rows: usize) -> f32 {
     2.0 * tokens::S1 // card frame
         + tokens::CONTROL_H // panel header
@@ -248,32 +202,23 @@ pub fn todo_middle_min_height(rows: usize) -> f32 {
         + rows.saturating_sub(1) as f32 * tokens::S1 // row spacing
 }
 
-/// Smallest day-cell height that stays readable: a 13px day
-/// number (BS/AD), or BS over AD stacked (Full).
-pub fn calendar_min_cell_h(display: u8) -> f32 {
-    if display == 2 {
-        26.0
-    } else {
-        16.0
-    }
+/// Smallest day-cell height that stays readable: the big
+/// primary day over the small secondary date (Round 6).
+pub fn calendar_min_cell_h(_display: u8) -> f32 {
+    tokens::CAL_CELL_MIN_H
 }
 
-/// Day-cell height for the full month inside
-/// `budget_h` of calendar-panel height. Cells shrink from
-/// their natural height toward the readable floor before the
-/// To Do list may drop below its row floor; if even the floor
-/// does not fit, the grid scrolls inside its cap instead
-/// (see `calendar_grid_cap`).
+/// Day-cell height for the full month inside `budget_h` of
+/// calendar-panel height. Cells shrink from natural toward
+/// the readable floor to protect to-do rows; the month
+/// itself never folds to a week (Round 6).
 pub fn calendar_cell_h_for_budget(
     weeks: usize,
     display: u8,
-    header_wraps: bool,
-    date_lines: bool,
     budget_h: f32,
 ) -> f32 {
     let rows = weeks.max(1) as f32;
-    let fixed = calendar_fixed_height(header_wraps, date_lines)
-        + (rows - 1.0) * 2.0;
+    let fixed = calendar_fixed_height() + (rows - 1.0) * 2.0;
     let fit = (budget_h - fixed) / rows;
     fit.clamp(
         calendar_min_cell_h(display),
@@ -281,17 +226,14 @@ pub fn calendar_cell_h_for_budget(
     )
 }
 
-/// Grid-area cap (backstop) so the month can never push the
-/// middle zone below `middle_min_h` in a very short window:
-/// whatever the cell height, the grid scrolls inside this
-/// height. At 768px the cap is above the natural grid, so
-/// the whole month shows without scrolling.
+/// Grid-area cap (backstop, very short windows only) so the
+/// month cannot push the middle zone below `middle_min_h`:
+/// the grid scrolls inside this height. At normal heights
+/// the caller passes no cap and the full month shows whole.
 pub fn calendar_grid_cap(
     available: f32,
     timer_reserve: f32,
     middle_min_h: f32,
-    header_wraps: bool,
-    date_lines: bool,
 ) -> f32 {
     // timer_reserve already includes the gap above the timer;
     // one more gap sits between calendar and middle zone.
@@ -299,7 +241,7 @@ pub fn calendar_grid_cap(
         - timer_reserve
         - tokens::RIGHT_ZONE_GAP
         - middle_min_h;
-    (panel_budget - calendar_fixed_height(header_wraps, date_lines)).max(0.0)
+    (panel_budget - calendar_fixed_height()).max(0.0)
 }
 
 /// Height of the middle (scrolling) zone once the calendar
@@ -507,22 +449,16 @@ impl SutraApp {
                     0.0
                 };
 
-                // Full month by default at every height (waa,
-                // 2026-12-27); the chevron folds to one week
-                // and the choice is remembered. The month
-                // renders at natural cell height and the To
-                // Do list gets the remaining height — cells
-                // shrink (and finally the grid scrolls) only
-                // in a window so short that the list would
-                // drop under its one-row floor.
+                // Round 6: always the full month — no
+                // Week/Month switch, no Today button. Cells
+                // shrink toward their readable floor to
+                // protect to-do rows, and only a very short
+                // window caps the grid (scrolling inside) so
+                // the pinned timer and a few rows survive.
+                // At normal heights the whole month shows
+                // and the To Do list gets what remains.
                 let avail_h = ui.available_height();
                 let window_h = ctx.screen_rect().height();
-                let cal_one_week = calendar_one_week(self.cal_month_choice)
-                    || window_h < 640.0; // short: fold calendar first (E)
-                let cal_date_lines = !cal_one_week
-                    && window_h >= tokens::RIGHT_CAL_WEEK_BELOW_H;
-                let cal_header_wraps =
-                    shown_width < tokens::CALENDAR_HEADER_WRAP_PANEL_W;
                 let todo_open = middle_kinds.contains(&SidePanelKind::Todo)
                     && !self.panel_folded.contains(&SidePanelKind::Todo);
                 let middle_min = if todo_open {
@@ -550,35 +486,28 @@ impl SutraApp {
                         - tokens::RIGHT_ZONE_GAP
                         - middle_min;
                     CalLayout {
-                        one_week: cal_one_week,
-                        cell_h: if cal_one_week {
-                            calendar::compact_cell_h(self.cal_display)
-                        } else {
-                            calendar_cell_h_for_budget(
-                                calendar::compact_weeks(
-                                    &self.right_cal,
-                                    self.cal_display,
-                                ),
+                        cell_h: calendar_cell_h_for_budget(
+                            calendar::compact_weeks(
+                                &self.right_cal,
                                 self.cal_display,
-                                cal_header_wraps,
-                                cal_date_lines,
-                                panel_budget,
-                            )
+                            ),
+                            self.cal_display,
+                            panel_budget,
+                        ),
+                        max_grid_h: if window_h
+                            < tokens::RIGHT_CAL_SCROLL_BELOW_H
+                        {
+                            Some(calendar_grid_cap(
+                                avail_h,
+                                timer_reserve,
+                                middle_min,
+                            ))
+                        } else {
+                            None
                         },
-                        max_grid_h: Some(calendar_grid_cap(
-                            avail_h,
-                            timer_reserve,
-                            middle_min,
-                            cal_header_wraps,
-                            cal_date_lines,
-                        )),
-                        date_lines: cal_date_lines,
                     }
                 } else {
-                    let mut layout =
-                        CalLayout::natural(cal_one_week, self.cal_display);
-                    layout.date_lines = cal_date_lines;
-                    layout
+                    CalLayout::natural(self.cal_display)
                 };
 
                 // -- top zone: Calendar --
@@ -789,13 +718,9 @@ impl SutraApp {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width().max(232.0));
-                    // Detached calendar follows the same
-                    // remembered month/one-week choice, at
+                    // Detached calendar: full month at
                     // natural cell height (it floats).
-                    let cal = CalLayout::natural(
-                        calendar_one_week(self.cal_month_choice),
-                        self.cal_display,
-                    );
+                    let cal = CalLayout::natural(self.cal_display);
                     self.panel_card(ui, pal, kind, data, it, true, cal);
                 });
             if let Some(inner) = resp {
@@ -862,28 +787,22 @@ impl SutraApp {
             egui::Frame::none().inner_margin(egui::Margin::symmetric(tokens::S1, tokens::S1));
         frame.show(ui, |ui| {
             // Header: fold chevron, icon + label, then extras /
-            // detach / close on the right. At the 220px panel
-            // minimum the chevron plus three right buttons
-            // leave no room for the kind icon, so the icon (not
-            // the label or any button) drops out there.
-            let label_w = ui
-                .fonts(|f| {
-                    f.layout_no_wrap(
-                        kind.label().to_string(),
-                        tokens::TYPE_UI.font_id(),
-                        pal.text,
-                    )
-                    .size()
-                    .x
-                })
-                + tokens::S2;
-            // "..." menu + one extra (plus / Week-Month).
-            let right_buttons = if matches!(
-                kind,
-                SidePanelKind::Today | SidePanelKind::Todo
-            ) || (kind == SidePanelKind::Calendar && !folded)
-            {
-                3.5
+            // detach / close on the right. Round 6: the
+            // Calendar header IS the month header — large
+            // primary month name over the secondary calendar
+            // line, prev/next chevrons top right, "..." for
+            // detach/close. No Week/Month switch, no Today.
+            let cal_title = if kind == SidePanelKind::Calendar {
+                Some(calendar::compact_title(&self.right_cal, self.cal_display))
+            } else {
+                None
+            };
+            // Right buttons: prev + next + "..." (Calendar),
+            // plus + "..." (Today / To Do), "..." alone else.
+            let right_buttons = if kind == SidePanelKind::Calendar && !folded {
+                3.0
+            } else if matches!(kind, SidePanelKind::Today | SidePanelKind::Todo) {
+                2.0
             } else {
                 1.0
             };
@@ -894,7 +813,76 @@ impl SutraApp {
             } else {
                 0.0
             };
-            let show_icon = !(kind == SidePanelKind::Calendar && !folded)
+            // Month title shrinks a step when a long name
+            // (December / September in AD display) would run
+            // under the chevrons: large, but never overlapping.
+            let title_avail = (ui.available_width()
+                - tokens::ICON_BTN
+                - tokens::S1
+                - grip_w
+                - tokens::S1
+                - right_w)
+                .max(60.0);
+            let cal_title_font = {
+                let mut chosen = egui::FontId::new(
+                    tokens::TYPE_H3.size,
+                    egui::FontFamily::Name("Inter-Bold".into()),
+                );
+                if let Some((primary, _)) = &cal_title {
+                    for size in [tokens::TYPE_H2.size, 18.0, tokens::TYPE_H3.size] {
+                        let font = egui::FontId::new(
+                            size,
+                            egui::FontFamily::Name("Inter-Bold".into()),
+                        );
+                        let w = ui.fonts(|f| {
+                            f.layout_no_wrap(primary.clone(), font.clone(), pal.text)
+                                .size()
+                                .x
+                        });
+                        chosen = font;
+                        if w <= title_avail {
+                            break;
+                        }
+                    }
+                }
+                chosen
+            };
+            let label_w = match &cal_title {
+                Some((primary, secondary)) => {
+                    let w = ui.fonts(|f| {
+                        let pw = f
+                            .layout_no_wrap(
+                                primary.clone(),
+                                cal_title_font.clone(),
+                                pal.text,
+                            )
+                            .size()
+                            .x;
+                        let sw = f
+                            .layout_no_wrap(
+                                secondary.clone(),
+                                tokens::TYPE_CAPTION.font_id(),
+                                pal.secondary,
+                            )
+                            .size()
+                            .x;
+                        pw.max(sw)
+                    });
+                    (w + tokens::S1).min(title_avail)
+                }
+                None => {
+                    ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            kind.label().to_string(),
+                            tokens::TYPE_UI.font_id(),
+                            pal.text,
+                        )
+                        .size()
+                        .x
+                    }) + tokens::S2
+                }
+            };
+            let show_icon = kind != SidePanelKind::Calendar
                 && ui.available_width()
                 >= tokens::ICON_BTN
                     + tokens::S1
@@ -930,8 +918,13 @@ impl SutraApp {
                             0.0
                         }
                         + label_w;
+                    let header_h = if cal_title.is_some() {
+                        tokens::CAL_HEADER_H
+                    } else {
+                        tokens::CONTROL_H
+                    };
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(drag_w, tokens::CONTROL_H),
+                        egui::vec2(drag_w, header_h),
                         egui::Sense::click_and_drag(),
                     );
                     let grip_rect = egui::Rect::from_center_size(
@@ -953,13 +946,33 @@ impl SutraApp {
                         );
                         text_x += tokens::ICON_MD + tokens::S2;
                     }
-                    ui.painter().text(
-                        egui::pos2(text_x, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        kind.label(),
-                        tokens::TYPE_UI.font_id(),
-                        pal.text,
-                    );
+                    if let Some((primary, secondary)) = &cal_title {
+                        ui.painter().text(
+                            egui::pos2(text_x, rect.top() + 1.0),
+                            egui::Align2::LEFT_TOP,
+                            primary,
+                            cal_title_font.clone(),
+                            pal.text,
+                        );
+                        ui.painter().text(
+                            egui::pos2(
+                                text_x,
+                                rect.top() + tokens::TYPE_H2.line_height - 2.0,
+                            ),
+                            egui::Align2::LEFT_TOP,
+                            secondary,
+                            tokens::TYPE_CAPTION.font_id(),
+                            pal.secondary,
+                        );
+                    } else {
+                        ui.painter().text(
+                            egui::pos2(text_x, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            kind.label(),
+                            tokens::TYPE_UI.font_id(),
+                            pal.text,
+                        );
+                    }
                     if resp.dragged() {
                         it.move_detached = Some((kind, resp.drag_delta()));
                     }
@@ -1025,8 +1038,13 @@ impl SutraApp {
                     } else {
                         0.0
                     } + label_w;
+                    let header_h = if cal_title.is_some() {
+                        tokens::CAL_HEADER_H
+                    } else {
+                        tokens::CONTROL_H
+                    };
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(drag_w, tokens::CONTROL_H),
+                        egui::vec2(drag_w, header_h),
                         egui::Sense::click(),
                     );
                     let mut text_x = rect.left();
@@ -1043,13 +1061,33 @@ impl SutraApp {
                         );
                         text_x += tokens::ICON_MD + tokens::S2;
                     }
-                    ui.painter().text(
-                        egui::pos2(text_x, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        kind.label(),
-                        tokens::TYPE_UI.font_id(),
-                        pal.text,
-                    );
+                    if let Some((primary, secondary)) = &cal_title {
+                        ui.painter().text(
+                            egui::pos2(text_x, rect.top() + 1.0),
+                            egui::Align2::LEFT_TOP,
+                            primary,
+                            cal_title_font.clone(),
+                            pal.text,
+                        );
+                        ui.painter().text(
+                            egui::pos2(
+                                text_x,
+                                rect.top() + tokens::TYPE_H2.line_height - 2.0,
+                            ),
+                            egui::Align2::LEFT_TOP,
+                            secondary,
+                            tokens::TYPE_CAPTION.font_id(),
+                            pal.secondary,
+                        );
+                    } else {
+                        ui.painter().text(
+                            egui::pos2(text_x, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            kind.label(),
+                            tokens::TYPE_UI.font_id(),
+                            pal.text,
+                        );
+                    }
                     if kind == SidePanelKind::Calendar && resp.clicked() {
                         it.go = Some(TabView::Calendar);
                     }
@@ -1092,25 +1130,36 @@ impl SutraApp {
                     }
                     match kind {
                         SidePanelKind::Calendar if !folded => {
-                            // Small Week / Month switch instead
-                            // of a second look-alike chevron.
-                            let mut seg = |ui: &mut egui::Ui, label: &str, active: bool| {
-                                let btn = egui::Button::new(
-                                    RichText::new(label)
-                                        .size(tokens::TYPE_CAPTION.size)
-                                        .color(if active { pal.text } else { pal.muted }),
-                                )
-                                .fill(if active { pal.accent_bg } else { egui::Color32::TRANSPARENT })
-                                .rounding(tokens::RADIUS_CONTROL)
-                                .min_size(egui::vec2(40.0, 24.0));
-                                ui.add(btn).clicked()
-                            };
-                            // right-to-left layout: Month first.
-                            if seg(ui, "Month", !cal.one_week) && cal.one_week {
-                                it.cal_month_choice = Some(true);
+                            // Prev / next month, top right
+                            // (right-to-left layout: next
+                            // first, so prev lands left of it).
+                            if components::icon_button(
+                                ui,
+                                pal,
+                                Icon::ChevronRight,
+                                "Next month",
+                            )
+                            .clicked()
+                            {
+                                calendar::compact_step(
+                                    &mut self.right_cal,
+                                    self.cal_display,
+                                    1,
+                                );
                             }
-                            if seg(ui, "Week", cal.one_week) && !cal.one_week {
-                                it.cal_month_choice = Some(false);
+                            if components::icon_button(
+                                ui,
+                                pal,
+                                Icon::ChevronLeft,
+                                "Previous month",
+                            )
+                            .clicked()
+                            {
+                                calendar::compact_step(
+                                    &mut self.right_cal,
+                                    self.cal_display,
+                                    -1,
+                                );
                             }
                         }
                         SidePanelKind::Today => {
@@ -1240,45 +1289,20 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Calendar => {
-                // BS/AD/Full lives only in Settings now
-                // (persisted cal_display); panel is just the grid.
+                // Round 6 full view: month title + chevrons
+                // live in the panel header; the body is the
+                // weekday letters + full-month grid. BS/AD/
+                // Full lives only in Settings (cal_display).
                 if let Some(d) = calendar::compact(
                     ui,
                     &mut self.right_cal,
                     self.selected_bs,
                     &data.marked,
                     self.cal_display,
-                    cal.one_week,
                     cal.cell_h,
                     cal.max_grid_h,
                 ) {
                     it.date_clicked = Some(d);
-                }
-                // Date lines drop out in one-week mode and in
-                // short windows: that height belongs to
-                // the To Do list; the "For <date>" line and
-                // Today panel already name the date.
-                if cal.date_lines {
-                    ui.add_space(tokens::S1);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {}",
-                            format_bs_en(self.selected_bs),
-                            data.weekday
-                        ))
-                        .size(12.0)
-                        .color(pal.secondary),
-                    );
-                    if let Some(ad) = bs_to_ad(self.selected_bs).ok() {
-                        ui.label(
-                            RichText::new(format!(
-                                "AD {:04}-{:02}-{:02}",
-                                ad.year, ad.month, ad.day
-                            ))
-                            .size(11.5)
-                            .color(pal.muted),
-                        );
-                    }
                 }
             }
             SidePanelKind::Todo => {
@@ -1337,12 +1361,12 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Timer => {
-                // Compact (P0): mode segment, then time + Start/
-                // Pause + Reset on ONE row, progress under. No
-                // repeated mode label under the time — the segment
-                // already says it. Primary action stays visible in
-                // the default 3-panel stack at 768px height, and
-                // the stack scrolls for anything beyond that.
+                // Round 6 redesign: segmented Focus/Short/
+                // Long, then progress ring + large time +
+                // Start (primary) + Reset (ghost) on one
+                // row, pinned at the bottom, foldable to
+                // its header. Under TIMER_WRAP_PANEL_W the
+                // buttons wrap below the ring + time.
                 let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
                 let current =
                     modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
@@ -1351,25 +1375,32 @@ impl SutraApp {
                 {
                     self.pomodoro.set_mode(modes[idx]);
                 }
-                ui.add_space(tokens::S1);
-                // Compact: time, Start and Reset on one row.
-                // Under 260px of panel width Start/Reset wrap
-                // below the time (Round 3 §2.1). Content width
-                // is panel width minus the S3 outer + S1 card
-                // margins on both sides.
+                ui.add_space(tokens::S2);
+                // Content width is panel width minus the S3
+                // outer + S1 card margins on both sides.
                 let panel_width =
                     ui.available_width() + 2.0 * (tokens::S3 + tokens::S1);
                 let label = if self.pomodoro.running { "Pause" } else { "Start" };
+                let reset_w = 52.0;
                 if timer_wraps(panel_width) {
-                    ui.label(
-                        RichText::new(self.pomodoro.display())
-                            .size(tokens::TYPE_H1.size)
-                            .color(pal.text),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S3;
+                        components::timer_ring(
+                            ui,
+                            pal,
+                            data.timer_frac,
+                            self.pomodoro.running,
+                        );
+                        ui.label(
+                            RichText::new(self.pomodoro.display())
+                                .size(tokens::TYPE_TIMER.size)
+                                .strong()
+                                .color(pal.text),
+                        );
+                    });
                     ui.add_space(tokens::S1);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
-                        let reset_w = 56.0;
                         let primary_w =
                             (ui.available_width() - reset_w - tokens::S2).max(40.0);
                         if components::primary_button_wide(ui, pal, label, primary_w)
@@ -1381,21 +1412,27 @@ impl SutraApp {
                                 self.pomodoro.start();
                             }
                         }
-                        if components::secondary_button(ui, pal, "Reset").clicked() {
+                        if components::ghost_button_wide(ui, pal, "Reset", reset_w)
+                            .clicked()
+                        {
                             self.pomodoro.reset();
                         }
                     });
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
+                        components::timer_ring(
+                            ui,
+                            pal,
+                            data.timer_frac,
+                            self.pomodoro.running,
+                        );
                         ui.label(
                             RichText::new(self.pomodoro.display())
-                                .size(tokens::TYPE_H1.size)
+                                .size(tokens::TYPE_TIMER.size)
+                                .strong()
                                 .color(pal.text),
                         );
-                        // Reset is the small secondary beside the
-                        // primary; primary takes the remaining width.
-                        let reset_w = 56.0;
                         let primary_w =
                             (ui.available_width() - reset_w - tokens::S2).max(40.0);
                         if components::primary_button_wide(ui, pal, label, primary_w)
@@ -1407,13 +1444,13 @@ impl SutraApp {
                                 self.pomodoro.start();
                             }
                         }
-                        if components::secondary_button(ui, pal, "Reset").clicked() {
+                        if components::ghost_button_wide(ui, pal, "Reset", reset_w)
+                            .clicked()
+                        {
                             self.pomodoro.reset();
                         }
                     });
                 }
-                ui.add_space(tokens::S1);
-                components::progress_bar(ui, pal, data.timer_frac);
                 if let Some(note) = &self.pomodoro.note {
                     ui.add_space(tokens::S1);
                     ui.label(
@@ -1514,10 +1551,6 @@ impl SutraApp {
                     self.layout_dirty = true;
                 }
             }
-        }
-        if let Some(month) = it.cal_month_choice {
-            self.cal_month_choice = Some(month);
-            self.layout_dirty = true;
         }
         if let Some(kind) = it.fold_panel {
             if !self.panel_folded.remove(&kind) {
@@ -1677,8 +1710,8 @@ impl SutraApp {
 mod zone_tests {
     use super::{
         calendar_cell_h_for_budget, calendar_grid_cap, calendar_min_cell_h,
-        calendar_one_week, calendar_panel_height, middle_height,
-        timer_panel_reserve, timer_wraps, todo_middle_min_height,
+        calendar_panel_height, middle_height, timer_panel_reserve,
+        timer_wraps, todo_middle_min_height,
     };
     use crate::calendar;
     use crate::tokens;
@@ -1690,11 +1723,11 @@ mod zone_tests {
     }
 
     #[test]
-    fn timer_reserve_covers_time_start_reset() {
-        // Header + segmented + time row + progress + margins,
-        // exact stack (A1: no over-reserve starving the list).
+    fn timer_reserve_covers_ring_time_start_reset() {
+        // Round 6: header + segmented + ring/time/buttons
+        // row + frame, exact stack (no over-reserve).
         let base = timer_panel_reserve(false, false, false, false);
-        assert!(base >= 130.0 && base <= 145.0, "reserve {base}");
+        assert_eq!(base, 140.0, "reserve {base}");
         assert!(timer_panel_reserve(false, false, true, true) > base);
         // Wrapped Start/Reset add exactly one control row.
         assert_eq!(
@@ -1709,10 +1742,10 @@ mod zone_tests {
     }
 
     #[test]
-    fn timer_wraps_under_260_panel_width() {
+    fn timer_wraps_when_ring_row_cannot_fit() {
         assert!(timer_wraps(220.0));
-        assert!(timer_wraps(259.0));
-        assert!(!timer_wraps(260.0));
+        assert!(timer_wraps(283.0));
+        assert!(!timer_wraps(284.0));
         assert!(!timer_wraps(tokens::RIGHT_PANEL_DEFAULT));
         assert!(!timer_wraps(420.0));
     }
@@ -1724,87 +1757,77 @@ mod zone_tests {
         assert!(tokens::RIGHT_PANEL_DEFAULT < tokens::RIGHT_PANEL_MAX);
     }
 
-    #[test]
-    fn full_month_is_the_default_remembered_choice_wins() {
-        // waa, 2026-12-27: full month by default at every
-        // height (overrides Part A's one-week-under-900).
-        assert!(!calendar_one_week(None));
-        // Remembered chevron choice: week folds, month shows.
-        assert!(calendar_one_week(Some(false)));
-        assert!(!calendar_one_week(Some(true)));
-    }
-
-    /// Fully visible two-line to-do rows the middle zone
-    /// holds at a window height with Calendar + To Do +
-    /// Timer open and the calendar at natural cell height.
-    fn rows_at(window_h: f32, weeks: usize, display: u8, one_week: bool) -> usize {
+    /// Middle-zone height at a window height with Calendar
+    /// (full month, cells shrunk to protect the row floor)
+    /// + To Do + Timer open.
+    fn middle_at(window_h: f32, weeks: usize, display: u8) -> f32 {
         let avail = zones_avail(window_h);
         let timer = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, false, false);
-        // Cells shrink inside the budget that protects the
-        // to-do row floor (5 at >=700px, 3 below; Round 5 E).
         let floor = if window_h >= 700.0 { 5 } else { 3 };
         let budget = avail - timer - tokens::RIGHT_ZONE_GAP
             - todo_middle_min_height(floor);
-        let cell = if one_week {
-            calendar::compact_cell_h(display)
-        } else {
-            calendar_cell_h_for_budget(weeks, display, false, false, budget)
-        };
-        let cal = calendar_panel_height(weeks, cell, one_week, false, false);
-        let middle =
-            middle_height(avail - cal - tokens::RIGHT_ZONE_GAP, timer);
+        let cell = calendar_cell_h_for_budget(weeks, display, budget);
+        let cal = calendar_panel_height(weeks, cell);
+        middle_height(avail - cal - tokens::RIGHT_ZONE_GAP, timer)
+    }
+
+    fn two_line_rows(middle: f32) -> usize {
         (0..=12)
             .rev()
             .find(|r| middle >= todo_middle_min_height(*r))
             .unwrap_or(0)
     }
 
+    fn single_line_rows(middle: f32) -> usize {
+        // Same panel chrome as todo_middle_min_height, but
+        // one-line rows at the shared ROW_H.
+        let chrome = todo_middle_min_height(0);
+        (0..=12usize)
+            .rev()
+            .find(|r| {
+                middle
+                    >= chrome
+                        + *r as f32 * tokens::ROW_H
+                        + (*r).saturating_sub(1) as f32 * tokens::S1
+            })
+            .unwrap_or(0)
+    }
+
     #[test]
-    fn full_month_at_768_leaves_the_list_the_rest() {
-        // The month renders whole at natural cell height;
-        // the To Do list gets the remaining height. Honest
-        // counts at 768px (two-line rows): BS/AD five-week
-        // month 4 rows, six-week month 3, Full (BS over AD)
-        // five-week 3. Folding to one week gives the list
-        // back its rows.
-        assert!(rows_at(768.0, 5, 0, false) >= 5);
-        assert!(rows_at(768.0, 6, 0, false) >= 5);
-        assert!(rows_at(768.0, 5, 2, false) >= 4); // Full BS+AD stacked cells stay taller
-        assert!(rows_at(768.0, 5, 0, true) >= 5);
-        // The grid cap at 768 sits above the natural grid:
-        // the whole month shows, nothing scrolls inside it.
-        let avail = zones_avail(768.0);
-        let timer = tokens::RIGHT_ZONE_GAP
-            + timer_panel_reserve(false, false, false, false);
-        let need = todo_middle_min_height(5);
-        for (weeks, display) in [(5, 0), (6, 0)] { // Full mode scrolls inside cap
-            let cap = calendar_grid_cap(avail, timer, need, false, false);
-            // Cells shrink to protect the five-row floor;
-            // the cap must still hold the grid at min cell.
-            let grid = weeks as f32 * calendar_min_cell_h(display)
-                + (weeks - 1) as f32 * 2.0;
-            assert!(cap >= grid, "weeks {weeks} display {display}: cap {cap} < grid {grid}");
+    fn full_month_at_768_row_counts() {
+        // Round 6 honest counts at 1365x768, full month +
+        // timer pinned: five-week month leaves ~298px of
+        // middle zone = 4 two-line rows / 6 single-line
+        // rows; six-week leaves ~266px = 3 / 5. So >= 5
+        // to-do rows show for single-line titles in every
+        // display mode; two-line titles get 4 (3 in a
+        // six-week month).
+        for display in [0, 1, 2] {
+            let m5 = middle_at(768.0, 5, display);
+            assert_eq!(two_line_rows(m5), 4, "display {display} middle {m5}");
+            assert!(single_line_rows(m5) >= 5, "display {display} middle {m5}");
+            let m6 = middle_at(768.0, 6, display);
+            assert_eq!(two_line_rows(m6), 3, "display {display} middle {m6}");
+            assert!(single_line_rows(m6) >= 5, "display {display} middle {m6}");
         }
     }
 
     #[test]
-    fn very_short_window_keeps_the_one_row_floor() {
-        // Only a very short window shrinks cells / caps the
-        // grid, and then only down to the one-row floor;
-        // the timer is never squeezed.
+    fn very_short_window_caps_grid_and_keeps_rows() {
+        // 560px: the grid scrolls inside its cap so three
+        // two-line rows and the pinned timer survive; the
+        // month itself never folds to one week.
         let avail = zones_avail(560.0);
         let timer = tokens::RIGHT_ZONE_GAP
             + timer_panel_reserve(false, false, false, false);
         let need = todo_middle_min_height(3);
         for (weeks, display) in [(5, 0), (6, 0), (6, 2)] {
             let budget = avail - timer - tokens::RIGHT_ZONE_GAP - need;
-            let cell = calendar_cell_h_for_budget(
-                weeks, display, false, false, budget,
-            );
+            let cell = calendar_cell_h_for_budget(weeks, display, budget);
             assert!(cell >= calendar_min_cell_h(display));
-            let cal = calendar_panel_height(weeks, cell, false, false, false);
-            let cap = calendar_grid_cap(avail, timer, need, false, false);
+            let cal = calendar_panel_height(weeks, cell);
+            let cap = calendar_grid_cap(avail, timer, need);
             let grid = weeks as f32 * cell + (weeks - 1) as f32 * 2.0;
             let cal_capped = cal - (grid - cap).max(0.0);
             let middle = middle_height(
@@ -1823,11 +1846,13 @@ mod zone_tests {
     fn cells_shrink_only_when_budget_forces_it() {
         // Roomy budget: natural cell height, untouched.
         assert_eq!(
-            calendar_cell_h_for_budget(5, 0, false, false, 600.0),
+            calendar_cell_h_for_budget(5, 0, 600.0),
             calendar::compact_cell_h(0)
         );
-        // Tight budget: shrinks, but never under the floor.
-        let cell = calendar_cell_h_for_budget(6, 2, false, false, 200.0);
+        // Tight budget: shrinks, but never under the floor
+        // that keeps both date lines legible.
+        let cell = calendar_cell_h_for_budget(6, 2, 200.0);
         assert_eq!(cell, calendar_min_cell_h(2));
+        assert_eq!(cell, tokens::CAL_CELL_MIN_H);
     }
 }

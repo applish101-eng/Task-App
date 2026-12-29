@@ -379,11 +379,18 @@ pub fn show(
     clicked
 }
 
+/// Right-panel month calendar (Round 6 full view): large
+/// month title in the panel header (see `compact_title`),
+/// weekday single letters, big primary day number with the
+/// small secondary date under it in every cell, today as a
+/// filled rounded block, event dots beside the secondary
+/// date. Always the full month — no Week/Month switch and
+/// no Today button. `display` follows Settings > Calendar
+/// dates: 0 = BS primary + AD secondary, 1 = AD primary +
+/// BS secondary, 2 = Full (BS primary + full AD secondary).
+/// Returns the BS date the user clicked, if any; `marked`
+/// days (tasks due or events) get a dot.
 
-/// Compact month widget for the right sidebar. Returns the BS date the
-/// user clicked, if any. `marked` days get a dot (tasks due or events
-/// that day). `display`: 0 = BS primary, 1 = AD primary, 2 = Full
-/// (BS big + AD small in every cell). Today keeps its clay marker.
 /// Week rows the compact grid needs for the displayed month.
 pub fn compact_weeks(state: &CalState, display: u8) -> usize {
     let (days, first_weekday) = compact_grid(state, display);
@@ -407,184 +414,133 @@ fn compact_grid(state: &CalState, display: u8) -> (u32, usize) {
     }
 }
 
-/// Height of one compact day cell (Full mode stacks BS + AD).
-pub fn compact_cell_h(display: u8) -> f32 {
-    if display == 2 { 36.0 } else { tokens::S6 }
+/// Height of one day cell at natural size (both date lines).
+pub fn compact_cell_h(_display: u8) -> f32 {
+    tokens::CAL_CELL_H
 }
 
-/// Which week row stays visible when the calendar folds to
-/// one week in a short window (Round 3 §2.1): the row holding
-/// today when today is in the displayed month, else the row
-/// holding the selected day, else the first row.
-pub fn compact_current_week(
-    state: &CalState,
-    selected: BsDate,
-    display: u8,
-) -> usize {
-    let (days, first_weekday) = compact_grid(state, display);
-    let row_of = |day: u32| (first_weekday + day as usize - 1) / 7;
-    let today = today_ad();
-    let today_day = if display == 1 {
-        if today.year == state.ad_year && today.month == state.ad_month {
-            Some(today.day)
-        } else {
-            None
-        }
-    } else {
-        ad_to_bs(today).ok().and_then(|bs| {
-            if bs.year == state.year && bs.month == state.month {
-                Some(bs.day)
-            } else {
-                None
-            }
+/// Panel-header title for the right calendar: primary month
+/// name (large) + the other calendar's range (secondary
+/// line). BS first unless Settings > Calendar dates is AD.
+pub fn compact_title(state: &CalState, display: u8) -> (String, String) {
+    if display == 1 {
+        let primary = format!(
+            "{} {}",
+            AD_MONTHS_FULL[(state.ad_month - 1) as usize], state.ad_year
+        );
+        let days = days_in_ad_month(state.ad_year, state.ad_month);
+        let first_bs = ad_to_bs(AdDate {
+            year: state.ad_year,
+            month: state.ad_month,
+            day: 1,
         })
-    };
-    if let Some(day) = today_day {
-        return row_of(day);
+        .ok();
+        let last_bs = ad_to_bs(AdDate {
+            year: state.ad_year,
+            month: state.ad_month,
+            day: days,
+        })
+        .ok();
+        let secondary = match (first_bs, last_bs) {
+            (Some(a), Some(b)) if a.month == b.month && a.year == b.year => {
+                format!("{} {}", BS_MONTHS[(a.month - 1) as usize], a.year)
+            }
+            (Some(a), Some(b)) if a.year == b.year => format!(
+                "{}–{} {}",
+                BS_MONTHS[(a.month - 1) as usize],
+                BS_MONTHS[(b.month - 1) as usize],
+                a.year
+            ),
+            (Some(a), Some(b)) => format!(
+                "{} {} – {} {}",
+                BS_MONTHS[(a.month - 1) as usize],
+                a.year,
+                BS_MONTHS[(b.month - 1) as usize],
+                b.year
+            ),
+            _ => String::new(),
+        };
+        (primary, secondary)
+    } else {
+        let primary = format!(
+            "{} {}",
+            BS_MONTHS[(state.month - 1) as usize], state.year
+        );
+        let days = days_in_bs_month(state.year, state.month).unwrap_or(30);
+        let first_ad = bs_to_ad(BsDate {
+            year: state.year,
+            month: state.month,
+            day: 1,
+        })
+        .ok();
+        let last_ad = bs_to_ad(BsDate {
+            year: state.year,
+            month: state.month,
+            day: days,
+        })
+        .ok();
+        let secondary = match (first_ad, last_ad) {
+            (Some(a), Some(b)) if a.month == b.month && a.year == b.year => {
+                format!("{} {}", AD_MONTHS_FULL[(a.month - 1) as usize], a.year)
+            }
+            (Some(a), Some(b)) if a.year == b.year => format!(
+                "{} – {} {}",
+                AD_MONTHS[(a.month - 1) as usize],
+                AD_MONTHS[(b.month - 1) as usize],
+                a.year
+            ),
+            (Some(a), Some(b)) => format!(
+                "{} {} – {} {}",
+                AD_MONTHS[(a.month - 1) as usize],
+                a.year,
+                AD_MONTHS[(b.month - 1) as usize],
+                b.year
+            ),
+            _ => String::new(),
+        };
+        (primary, secondary)
     }
-    let selected_day = if display == 1 {
-        bs_to_ad(selected).ok().and_then(|ad| {
-            if ad.year == state.ad_year && ad.month == state.ad_month {
-                Some(ad.day)
-            } else {
-                None
-            }
-        })
-    } else if selected.year == state.year && selected.month == state.month {
-        Some(selected.day)
+}
+
+/// Step the displayed month (prev/next chevrons in the
+/// panel header): AD months in AD display, BS otherwise.
+pub fn compact_step(state: &mut CalState, display: u8, delta: i32) {
+    if display == 1 {
+        state.step_ad(delta);
     } else {
-        None
-    };
-    match selected_day {
-        Some(day) if day >= 1 && day <= days => row_of(day),
-        _ => 0,
+        state.step(delta);
     }
 }
 
 /// `cell_h` is the caller's height budget for day cells
-/// (Part A A1: expanded month shrinks cells before it may
-/// starve the To Do list); `max_grid_h` caps the grid area
-/// itself, scrolling inside as a backstop so the list below
-/// never drops under its row floor.
-#[allow(clippy::too_many_arguments)]
+/// (cells shrink toward CAL_CELL_MIN_H before the To Do
+/// list loses rows); `max_grid_h` caps the grid area itself
+/// in a very short window, scrolling inside as a backstop.
+/// At normal heights the caller passes no cap: the full
+/// month always shows whole.
 pub fn compact(
     ui: &mut egui::Ui,
     state: &mut CalState,
     selected: BsDate,
     marked: &HashSet<(i32, u32, u32)>,
     display: u8,
-    one_week: bool,
     cell_h: f32,
     max_grid_h: Option<f32>,
 ) -> Option<BsDate> {
     let pal = crate::theme::palette_of(ui.ctx());
     let mut clicked = None;
-    let today_ad_date = today_ad();
-    let today_bs = ad_to_bs(today_ad_date).ok();
+    let today_bs = ad_to_bs(today_ad()).ok();
     let ad_mode = display == 1;
     let full_mode = display == 2;
-
     let meta = pal.meta;
-    // ---- header: prev / month name / next / Today ----
-    // One row of 32px controls (Phase 5); Today drops to its
-    // own right-aligned row when the panel is too narrow for
-    // chevrons + month + Today on one centre line.
-    let title = if ad_mode {
-        format!(
-            "{} {}",
-            AD_MONTHS_FULL[(state.ad_month - 1) as usize], state.ad_year
-        )
-    } else {
-        format!("{} {}", BS_MONTHS[(state.month - 1) as usize], state.year)
-    };
-    let title_w = ui
-        .fonts(|f| {
-            f.layout_no_wrap(
-                title.clone(),
-                egui::FontId::proportional(tokens::TYPE_UI.size),
-                pal.text,
-            )
-            .size()
-            .x
-        })
-        + tokens::S2;
-    let today_w = ui
-        .fonts(|f| {
-            f.layout_no_wrap(
-                "Today".to_string(),
-                tokens::TYPE_UI.font_id(),
-                pal.text,
-            )
-            .size()
-            .x
-        })
-        + 2.0 * tokens::CONTROL_PAD_X;
-    let header_fits = ui.available_width()
-        >= 2.0 * tokens::ICON_BTN + title_w + today_w + 3.0 * tokens::CONTROL_GAP;
-    let mut go_today = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
-        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronLeft, "Previous month")
-            .clicked()
-        {
-            if ad_mode {
-                state.step_ad(-1);
-            } else {
-                state.step(-1);
-            }
-        }
-        ui.label(
-            egui::RichText::new(&title)
-                .size(tokens::TYPE_UI.size)
-                .strong()
-                .color(pal.text),
-        );
-        if crate::components::icon_button(ui, &pal, crate::icons::Icon::ChevronRight, "Next month")
-            .clicked()
-        {
-            if ad_mode {
-                state.step_ad(1);
-            } else {
-                state.step(1);
-            }
-        }
-        if header_fits {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::components::secondary_button(ui, &pal, "Today").clicked() {
-                    go_today = true;
-                }
-            });
-        }
-    });
-    if !header_fits {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::components::secondary_button(ui, &pal, "Today").clicked() {
-                    go_today = true;
-                }
-            });
-        });
-    }
-    if go_today {
-        *state = CalState::current();
-        if let Some(t) = today_bs {
-            clicked = Some(t);
-        }
-    }
-    ui.add_space(tokens::S1);
 
-    // ---- grid geometry ----
-    // Cells are (primary label, secondary label, BS date) so all three
-    // display modes share one painter.
+    // ---- grid geometry: seven equal columns across the
+    // full panel content width, no clamp stranding space. ----
     let (days, first_weekday) = compact_grid(state, display);
-    // Seven equal columns spanning the FULL panel content width
-    // (round 13): no max clamp — a clamp stranded dead space on
-    // the right whenever the panel was wider than ~290px. Cells
-    // only shrink below the 28px hit minimum in a very narrow
-    // detached panel, where equal columns still beat a gap.
     let cell_w = (ui.available_width() - 6.0 * tokens::S1) / 7.0;
-    let cell_h = cell_h.min(compact_cell_h(display));
+    let cell_h = cell_h.clamp(tokens::CAL_CELL_MIN_H, compact_cell_h(display));
     let cell = egui::vec2(cell_w, cell_h);
+    // Weekday single letters.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
         for wd in ["S", "M", "T", "W", "T", "F", "S"] {
@@ -603,108 +559,150 @@ pub fn compact(
     });
     let total_cells = first_weekday + days as usize;
     let weeks = total_cells.div_ceil(7);
-    // Short window (Round 3 §2.1): only the current week row
-    // renders, so nothing below the calendar gets clipped.
-    let week_range = if one_week {
-        let w = compact_current_week(state, selected, display).min(weeks - 1);
-        w..w + 1
-    } else {
-        0..weeks
-    };
     let grid_ui = |ui: &mut egui::Ui, clicked: &mut Option<BsDate>| {
-    ui.spacing_mut().item_spacing.y = 2.0;
-    for week in week_range.clone() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
-            for col in 0..7 {
-                let idx = week * 7 + col;
-                if idx < first_weekday || idx >= total_cells {
-                    ui.allocate_exact_size(cell, egui::Sense::hover());
-                    continue;
-                }
-                let day = (idx - first_weekday + 1) as u32;
-                // Resolve this cell to a BS date in every mode.
-                let bs: Option<BsDate> = if ad_mode {
-                    ad_to_bs(AdDate { year: state.ad_year, month: state.ad_month, day }).ok()
-                } else {
-                    Some(BsDate { year: state.year, month: state.month, day })
-                };
-                let is_selected = bs == Some(selected);
-                let is_today = bs.is_some() && bs == today_bs;
-                let (rect, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
-                // Today / selected highlight: a perfect square with
-                // border radius, centred in the cell (cells are wider
-                // than tall in BS/AD mode, taller in Full mode).
-                let side = rect.width().min(rect.height());
-                let square = egui::Rect::from_center_size(
-                    rect.center(),
-                    egui::vec2(side, side),
-                );
-                // Today square in the measured disc colours
-                // (cream on clay was 2.94:1).
-                let (disc_fill, disc_text) = color::today_disc(pal.dark);
-                if is_today {
-                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, disc_fill);
-                } else if is_selected {
-                    ui.painter().rect_filled(square, tokens::RADIUS_CONTROL, pal.accent_bg);
-                    ui.painter().rect_stroke(
-                        square,
-                        tokens::RADIUS_CONTROL,
-                        egui::Stroke::new(1.0, pal.accent),
-                    );
-                } else {
-                    let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-                    if t > 0.0 {
-                        ui.painter().rect_filled(
-                            square,
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for week in 0..weeks {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
+                for col in 0..7 {
+                    let idx = week * 7 + col;
+                    if idx < first_weekday || idx >= total_cells {
+                        ui.allocate_exact_size(cell, egui::Sense::hover());
+                        continue;
+                    }
+                    let day = (idx - first_weekday + 1) as u32;
+                    // Resolve this cell to a BS date in every mode.
+                    let bs: Option<BsDate> = if ad_mode {
+                        ad_to_bs(AdDate {
+                            year: state.ad_year,
+                            month: state.ad_month,
+                            day,
+                        })
+                        .ok()
+                    } else {
+                        Some(BsDate { year: state.year, month: state.month, day })
+                    };
+                    let ad = bs.and_then(|b| bs_to_ad(b).ok());
+                    let is_selected = bs == Some(selected);
+                    let is_today = bs.is_some() && bs == today_bs;
+                    let (rect, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
+                    // Filled rounded block, inset so neighbouring
+                    // days keep their gap: clay for today (the
+                    // measured today colours), raised + clay
+                    // edge for the selected day, hover wash else.
+                    let block = rect.shrink2(egui::vec2(1.0, 1.0));
+                    let (disc_fill, disc_text) = color::today_disc(pal.dark);
+                    if is_today {
+                        ui.painter()
+                            .rect_filled(block, tokens::RADIUS_CONTROL, disc_fill);
+                    } else if is_selected {
+                        ui.painter()
+                            .rect_filled(block, tokens::RADIUS_CONTROL, pal.accent_bg);
+                        ui.painter().rect_stroke(
+                            block,
                             tokens::RADIUS_CONTROL,
-                            crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                            egui::Stroke::new(1.0_f32, pal.accent),
                         );
+                    } else {
+                        let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+                        if t > 0.0 {
+                            ui.painter().rect_filled(
+                                block,
+                                tokens::RADIUS_CONTROL,
+                                crate::motion::lerp(
+                                    egui::Color32::TRANSPARENT,
+                                    pal.hover,
+                                    t,
+                                ),
+                            );
+                        }
                     }
-                }
-                let color = if is_today { disc_text } else { pal.text };
-                if full_mode {
-                    // BS big, AD small beneath.
+                    let primary_color = if is_today { disc_text } else { pal.text };
+                    let secondary_color = if is_today { disc_text } else { meta };
+                    // Primary day (big) over secondary date
+                    // (small), following the Calendar dates
+                    // setting; Full spells the AD date out.
+                    let (primary, secondary) = if ad_mode {
+                        (
+                            day.to_string(),
+                            bs.map(|b| b.day.to_string()).unwrap_or_default(),
+                        )
+                    } else if full_mode {
+                        (
+                            day.to_string(),
+                            // Compact full AD date: "Dec 29"
+                            // is wider than a day cell and
+                            // ran into its neighbours.
+                            ad.map(|a| format!("{}/{}", a.day, a.month))
+                            .unwrap_or_default(),
+                        )
+                    } else {
+                        (
+                            day.to_string(),
+                            ad.map(|a| a.day.to_string()).unwrap_or_default(),
+                        )
+                    };
                     ui.painter().text(
-                        egui::pos2(rect.center().x, rect.top() + 11.0),
+                        egui::pos2(
+                            rect.center().x,
+                            rect.top() + tokens::TYPE_CAL_DAY.line_height / 2.0 + 1.0,
+                        ),
                         egui::Align2::CENTER_CENTER,
-                        day.to_string(),
-                        tokens::TYPE_UI.font_id(),
-                        color,
+                        primary,
+                        egui::FontId::new(
+                            tokens::TYPE_CAL_DAY.size,
+                            egui::FontFamily::Name("Inter-Bold".into()),
+                        ),
+                        primary_color,
                     );
-                    if let Some(ad) = bs.and_then(|b| bs_to_ad(b).ok()) {
-                        ui.painter().text(
-                            egui::pos2(rect.center().x, rect.bottom() - tokens::S2),
+                    if !secondary.is_empty() {
+                        let sec_rect = ui.painter().text(
+                            egui::pos2(
+                                rect.center().x,
+                                rect.bottom()
+                                    - tokens::TYPE_CAL_SECONDARY.line_height / 2.0
+                                    - 1.0,
+                            ),
                             egui::Align2::CENTER_CENTER,
-                            format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
-                            tokens::TYPE_CAPTION.font_id(),
-                            if is_today { disc_text } else { meta },
+                            secondary,
+                            tokens::TYPE_CAL_SECONDARY.font_id(),
+                            secondary_color,
                         );
+                        // Event dot beside the secondary date,
+                        // so it never needs a third line.
+                        if let Some(b) = bs {
+                            if marked.contains(&(b.year, b.month, b.day)) {
+                                // On today's filled block the
+                                // dot would sit on the secondary
+                                // text; park it top-right there.
+                                let dot_pos = if is_today {
+                                    egui::pos2(
+                                        rect.right() - tokens::S1 - 1.0,
+                                        rect.top() + tokens::S1 + 1.0,
+                                    )
+                                } else {
+                                    egui::pos2(
+                                        (sec_rect.left() - tokens::S1 - 1.0)
+                                            .max(rect.left() + tokens::S1),
+                                        sec_rect.center().y,
+                                    )
+                                };
+                                ui.painter().circle_filled(
+                                    dot_pos,
+                                    2.0,
+                                    if is_today { disc_text } else { pal.accent },
+                                );
+                            }
+                        }
                     }
-                } else {
-                    ui.painter().text(
-                        rect.center() + egui::vec2(0.0, -1.0),
-                        egui::Align2::CENTER_CENTER,
-                        day.to_string(),
-                        tokens::TYPE_UI.font_id(),
-                        color,
-                    );
+                    if let Some(b) = bs {
+                        if resp.clicked() {
+                            *clicked = Some(b);
+                        }
+                    }
                 }
-                if let Some(b) = bs {
-                    if marked.contains(&(b.year, b.month, b.day)) && !full_mode {
-                        ui.painter().circle_filled(
-                            egui::pos2(rect.center().x, rect.bottom() - 3.5),
-                            1.8,
-                            if is_today { disc_text } else { pal.accent },
-                        );
-                    }
-                    if resp.clicked() {
-                        *clicked = Some(b);
-                    }
-                }
-            }
-        });
-    }
+            });
+        }
     };
     match max_grid_h {
         Some(max_h) => {

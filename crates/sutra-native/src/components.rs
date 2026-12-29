@@ -347,6 +347,60 @@ pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     )
 }
 
+/// Ghost stretched to `width` (timer Reset beside the
+/// primary Start; same 32px control height).
+pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) -> Response {
+    painted_button(
+        ui,
+        label,
+        ButtonTone {
+            base: Color32::TRANSPARENT,
+            hover: pal.hover,
+            press: pal.accent_bg,
+            stroke: None,
+            text: pal.secondary,
+            hover_text: Some(pal.text),
+        },
+        Some(width),
+    )
+}
+
+/// Focus Timer progress ring (Round 6): clay arc for the
+/// elapsed fraction on a quiet track, play/pause glyph in
+/// the centre. Painted only — Start/Pause stays the button.
+pub fn timer_ring(ui: &mut Ui, pal: &Palette, frac: f32, running: bool) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(tokens::TIMER_RING, tokens::TIMER_RING),
+        Sense::hover(),
+    );
+    let center = rect.center();
+    let radius = tokens::TIMER_RING / 2.0 - 3.0;
+    let p = ui.painter();
+    p.circle_stroke(center, radius, Stroke::new(4.0_f32, pal.accent_bg));
+    let frac = frac.clamp(0.0, 1.0);
+    if frac > 0.001 {
+        let steps = 48;
+        let points: Vec<egui::Pos2> = (0..=steps)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + frac * std::f32::consts::TAU * (i as f32 / steps as f32);
+                center + egui::vec2(radius * a.cos(), radius * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(points, Stroke::new(4.0_f32, pal.accent)));
+    }
+    let icon_rect = Rect::from_center_size(
+        center,
+        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+    );
+    icons::paint(
+        p,
+        if running { Icon::Pause } else { Icon::Play },
+        icon_rect,
+        if running { pal.accent } else { pal.secondary },
+    );
+}
+
 /// Danger: secondary shape, error-text label (measured 4.5:1
 /// on the raised surface). Delete confirmations use this —
 /// never a raw egui button with its own metrics.
