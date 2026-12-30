@@ -4,6 +4,20 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Icon refresh (2026-12-30)
+
+- Lucide set expanded 70 → 151 glyphs (81 added, 31 refreshed to
+  exact upstream paths; ISC licence already committed, verified
+  byte-identical to upstream). One stroke weight, 14/16/18.
+- Icon picker: 38 → 119 icons with category chips (Essentials /
+  Work / Life / Media / Symbols), search across all categories,
+  Recent, Remove, selected ring. Emoji/Upload tabs unchanged.
+- Folder icons now show on All notes folder chips and are set
+  from the chip menu (Change folder icon); note icons keep
+  showing in sidebar Pinned/Recent, All notes, Ctrl+K, Home.
+- Manage ↑/↓/✕ and menu ✓ text glyphs replaced with Lucide
+  icons. Audit/proof: docs/ICONS.md.
+
 ## Unreleased — Part 6: everything can be added, edited and deleted (2026-12-30)
 
 - Settings → Manage: one Trash (notes, files, to-dos, events;
