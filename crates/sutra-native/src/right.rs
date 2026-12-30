@@ -839,7 +839,7 @@ impl SutraApp {
                     egui::FontFamily::Name("Inter-Bold".into()),
                 );
                 if let Some((primary, _)) = &cal_title {
-                    for size in [18.0, tokens::TYPE_H3.size] {
+                    for size in [18.0, tokens::TYPE_H3.size, 14.0, tokens::TYPE_UI.size] {
                         let font = egui::FontId::new(
                             size,
                             egui::FontFamily::Name("Inter-Bold".into()),

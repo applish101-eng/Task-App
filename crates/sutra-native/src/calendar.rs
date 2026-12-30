@@ -694,21 +694,16 @@ pub fn compact(
                             tokens::TYPE_CAL_SECONDARY.font_id(),
                             secondary_color,
                         );
-                        // Dot beside the secondary date in
-                        // Full rows (no room under it).
+                        // Dot in the top-right corner in
+                        // Full rows (no room under the
+                        // number, and beside the secondary
+                        // date it crowds the neighbours).
+                        let _ = sec_rect;
                         if marked_day {
-                            let dot_pos = if is_today {
-                                egui::pos2(
-                                    rect.right() - tokens::S1 - 1.0,
-                                    rect.top() + tokens::S1 + 1.0,
-                                )
-                            } else {
-                                egui::pos2(
-                                    (sec_rect.left() - tokens::S1 - 1.0)
-                                        .max(rect.left() + tokens::S1),
-                                    sec_rect.center().y,
-                                )
-                            };
+                            let dot_pos = egui::pos2(
+                                rect.right() - tokens::S1 - 1.0,
+                                rect.top() + tokens::S1 + 1.0,
+                            );
                             ui.painter().circle_filled(
                                 dot_pos,
                                 2.0,

@@ -4,6 +4,37 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Sidebar Parts 3+4+5: calendar, document, timer (2026-12-30)
+
+- Calendar panel: one large 13px day number per cell in
+  32px rows (BS by default, AD per Settings > Calendar
+  dates), one dot under the number for days with items,
+  today filled, selected day's BS + AD date in one line
+  under the grid. "Full" shows both dates only in 40px
+  rows with clear space; under height pressure it falls
+  back to the single BS number to protect to-do rows
+  (at 1365x768 with To Do + Timer open: 4 two-line /
+  6 single-line to-do rows in a five-week month, 3 / 5
+  in a six-week month). Header: month on one line, the
+  other calendar's range small below, arrows right with
+  8px gaps. Full month and fold-to-header kept.
+- Document: reading column max 680px centred in the
+  centre area. Tables are a real grid in the normal text
+  font — clear cell borders, 8x12px cell padding, header
+  row lightly filled, columns aligned exactly, long
+  cells wrap; editing a row shows its raw Markdown and
+  leaves untouched rows byte-identical. Bullets/numbers
+  indent 24px per level; checkboxes are the shared 16px
+  box, clickable, 8px gap. Whole-line images render at
+  max column width with 8px radius and the caption below
+  the image; small inline images sit in a 40px segment
+  so they do not stretch the line badly. 12px between
+  paragraphs/blocks, 32px above headings, 48px after
+  the last line.
+- Timer: the round play button is gone. Segmented
+  Focus/Short/Long, a calm thin progress bar, large
+  time, Start/Pause and Reset.
+
 ## Unreleased — Sidebar Part 2: All notes page (2026-12-30)
 
 - All notes is a full page: title, count, New note; search

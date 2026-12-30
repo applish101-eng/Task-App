@@ -8,17 +8,26 @@
 //! untouched lines are never reformatted (plain `.md` stays
 //! the record, `[[Title]]` wikilinks included).
 //!
-//! - Images that own their line render in a fixed-height
-//!   (168px) row; an image inside a paragraph renders inline
-//!   in a 96px row segment (texture painted over a placeholder
-//!   run), missing/external ones as a chip. The cursor line
-//!   shows the raw Markdown at the same reserved height, so
+//! - Images that own their line render at column width
+//!   (max 680px, aspect kept, height capped) with 8px
+//!   radius and the caption below the image; an image
+//!   inside a paragraph renders inline in a small 40px
+//!   segment so it does not stretch the line badly
+//!   (texture painted over a placeholder run), missing/
+//!   external ones as a chip. The cursor line shows the
+//!   raw Markdown at the same reserved height, so
 //!   entering/leaving never shifts following text.
-//! - Tables render as a monospace column grid (padded cells,
-//!   header style, alignment honoured); the cursor row shows
-//!   raw Markdown for cell editing, other rows stay grid.
-//!   Untouched tables are byte-identical on disk: only the
-//!   edited row's source changes.
+//! - Tables render as a real grid in the normal text font:
+//!   clear cell borders, 8x12px cell padding, lightly
+//!   filled header row, columns aligned exactly (painted
+//!   overlay over a placeholder row, like images); the
+//!   cursor row shows raw Markdown for cell editing, other
+//!   rows stay grid. Untouched tables are byte-identical
+//!   on disk: only the edited row's source changes.
+//! - Document rhythm (Part 4): 24px indent per list level
+//!   (marker slot 24px; checkbox 16px + 8px gap, clickable),
+//!   12px between paragraphs/blocks, 32px above headings,
+//!   48px after the last line (editor scroll padding).
 //! - A wrapping line reserves the taller of its shown/hidden
 //!   forms (measured at layout time), so revealing Markdown
 //!   symbols never gains a row / shifts following lines.
@@ -57,6 +66,10 @@ pub struct Sty {
     pub placeholder: bool,
     pub table: bool,
     pub table_head: bool,
+    pub table_grid: bool, // rendered table placeholder row (overlay paints cells)
+    pub table_sep: bool,  // separator row: 8px border band
+    pub gap: u8,          // blank-line row height px (12 / 32), 0 = normal
+    pub checkbox: bool,   // checkbox marker glyph (overlay paints the 16px box)
     pub divider: bool,
     pub done: bool,       // checked task text (struck + dim)
     pub image_line: bool, // whole-line image: fixed-height row
@@ -79,6 +92,19 @@ pub struct CheckboxInfo {
     /// Source char index of the space/x inside `[ ]`.
     pub src_char: usize,
     pub done: bool,
+    pub src_line: usize,
+    /// List level (24px indent per level).
+    pub level: usize,
+}
+
+/// One rendered list line, for exact 24px/level layout:
+/// the marker segment gets `level * 24` leading space and
+/// the content is pushed to `(level + 1) * 24`.
+#[derive(Clone, Debug)]
+pub struct ListInfo {
+    pub marker: Range<usize>,
+    pub content_start: usize,
+    pub level: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,12 +144,25 @@ pub struct Reserve {
     pub alt_styles: Vec<Sty>,
 }
 
-/// One table row in display chars, for grid overlay rules.
+/// One table cell's visible content as styled segments
+/// (Markdown symbols hidden, bold/italic/code/link kept).
+#[derive(Clone, Debug)]
+pub struct TableCellInfo {
+    pub segments: Vec<(String, Sty)>,
+    pub align: Align,
+}
+
+/// One table row in display chars, for the grid overlay:
+/// exact column geometry comes from `col_weights` scaled
+/// to the column width, shared by every row of the block.
 #[derive(Clone, Debug)]
 pub struct TableRowInfo {
     pub disp: Range<usize>,
     pub head: bool,
     pub sep: bool,
+    pub src_line: usize,
+    pub cells: Vec<TableCellInfo>,
+    pub col_weights: Vec<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +182,10 @@ pub struct Display {
     pub images: Vec<ImageInfo>,
     pub reserve: Vec<Reserve>,
     pub table_rows: Vec<TableRowInfo>,
+    pub lists: Vec<ListInfo>,
+    /// Extra height under a display line (block spacing
+    /// when blocks touch with no blank line between).
+    pub block_boosts: Vec<(Range<usize>, f32)>,
     /// Source lines hidden by folding (for cursor rescue).
     pub hidden_lines: HashSet<usize>,
 }
@@ -165,6 +208,8 @@ struct Builder {
     images: Vec<ImageInfo>,
     reserve: Vec<Reserve>,
     table_rows: Vec<TableRowInfo>,
+    lists: Vec<ListInfo>,
+    block_boosts: Vec<(Range<usize>, f32)>,
 }
 
 impl Builder {
@@ -180,6 +225,8 @@ impl Builder {
             images: Vec::new(),
             reserve: Vec::new(),
             table_rows: Vec::new(),
+            lists: Vec::new(),
+            block_boosts: Vec::new(),
         }
     }
     fn disp_len(&self) -> usize {
@@ -221,6 +268,8 @@ impl Builder {
             images: self.images,
             reserve: self.reserve,
             table_rows: self.table_rows,
+            lists: self.lists,
+            block_boosts: self.block_boosts,
             hidden_lines: hidden,
         }
     }
@@ -626,7 +675,7 @@ fn scan_inline(
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Align {
+pub enum Align {
     Left,
     Center,
     Right,
@@ -721,13 +770,16 @@ struct TableBlock {
     /// line idx -> (row idx within block)
     rows: std::collections::HashMap<usize, usize>,
     aligns: Vec<Align>,
-    widths: Vec<usize>,
+    /// Relative column weights from the widest cell in
+    /// each column; scaled to the exact column width at
+    /// layout/paint time so columns align exactly.
+    weights: Vec<f32>,
 }
 
 /// Find table blocks: consecutive `|…|` lines whose second
-/// line is a separator row. Column widths are the widest
-/// cell (min 3, max 28), shrunk widest-first so the grid
-/// fits the note column in monospace (~78 chars).
+/// line is a separator row. Column weights come from the
+/// widest visible cell per column (clamped, so one long
+/// cell cannot starve the rest; it wraps instead).
 fn table_blocks(lines_text: &[String]) -> std::collections::HashMap<usize, (usize, std::rc::Rc<TableBlock>)> {
     let is_row = |t: &str| {
         let tr = t.trim();
@@ -755,31 +807,22 @@ fn table_blocks(lines_text: &[String]) -> std::collections::HashMap<usize, (usiz
         if li - start >= 2 {
             if let Some(aligns) = table_separator_aligns(&lines_text[start + 1]) {
                 let ncols = aligns.len();
-                let mut widths = vec![3usize; ncols];
+                let mut weights = vec![4.0f32; ncols];
                 for row in start..li {
                     if row == start + 1 {
                         continue;
                     }
                     for (ci, (text, _)) in table_cells(&lines_text[row]).iter().enumerate() {
                         if ci < ncols {
-                            widths[ci] = widths[ci].max(cell_disp_len(text).clamp(3, 28));
+                            weights[ci] = weights[ci]
+                                .max((cell_disp_len(text) as f32).clamp(4.0, 36.0));
                         }
                     }
-                }
-                let total = |w: &[usize]| w.iter().sum::<usize>() + 3 * ncols.saturating_sub(1);
-                while total(&widths) > 78 {
-                    let Some((wi, _)) = widths.iter().enumerate().max_by_key(|(_, w)| **w) else {
-                        break;
-                    };
-                    if widths[wi] <= 6 {
-                        break;
-                    }
-                    widths[wi] -= 1;
                 }
                 let block = std::rc::Rc::new(TableBlock {
                     rows: (start..li).enumerate().map(|(r, l)| (l, r)).collect(),
                     aligns,
-                    widths,
+                    weights,
                 });
                 for l in start..li {
                     out.insert(l, (l - start, block.clone()));
@@ -791,13 +834,75 @@ fn table_blocks(lines_text: &[String]) -> std::collections::HashMap<usize, (usiz
 }
 
 
-/// Emit one table row in grid form: cells padded to the
-/// block's column widths, joined by ` │ `, header styled,
-/// separator row as `─┼─`. Padding maps to the cell's end
-/// source index, so cursor/selection mapping stays sane;
-/// over-wide cells truncate with `…` (full text on the
-/// cursor row, which shows raw Markdown).
-#[allow(clippy::too_many_arguments)]
+/// Exact column widths for a table block at `total`
+/// column width: weights scaled proportionally, a 64px
+/// floor per column when the total allows it, and the
+/// last column takes the remainder so the widths sum to
+/// `total` exactly (columns align across every row).
+pub fn table_col_widths(weights: &[f32], total: f32) -> Vec<f32> {
+    if weights.is_empty() || total <= 0.0 {
+        return Vec::new();
+    }
+    let n = weights.len();
+    let floor = if total >= 64.0 * n as f32 { 64.0 } else { 0.0 };
+    let rest = (total - floor * n as f32).max(0.0);
+    let sum: f32 = weights.iter().sum::<f32>().max(1.0);
+    let mut widths: Vec<f32> = weights
+        .iter()
+        .map(|w| floor + rest * w / sum)
+        .collect();
+    let used: f32 = widths[..n - 1].iter().sum();
+    widths[n - 1] = (total - used).max(0.0);
+    widths
+}
+
+/// Visible styled segments of one table cell (Markdown
+/// symbols hidden; bold/italic/code/link styling kept for
+/// the overlay paint).
+fn table_cell_segments(
+    line: &[(char, usize)],
+    range: Range<usize>,
+    head: bool,
+    existing: &HashSet<String>,
+    src_line: usize,
+) -> Vec<(String, Sty)> {
+    let mut scratch = Builder::new(line.last().map(|x| x.1 + 1).unwrap_or(0));
+    let base = Sty {
+        table_head: head,
+        bold: head,
+        ..Default::default()
+    };
+    scan_inline(
+        &mut scratch,
+        &line[range],
+        base,
+        false,
+        existing,
+        src_line,
+        false,
+    );
+    let chars: Vec<char> = scratch.text.chars().collect();
+    let mut segments: Vec<(String, Sty)> = Vec::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        let sty = scratch.styles.get(i).copied().unwrap_or_default();
+        match segments.last_mut() {
+            Some((text, s)) if *s == sty => text.push(ch),
+            _ => segments.push((ch.to_string(), sty)),
+        }
+    }
+    segments
+}
+
+/// Emit one table row as a placeholder (one non-breaking
+/// space per cell, transparent): the overlay paints the
+/// real grid — normal text font, clear borders, 8x12px
+/// cell padding, lightly filled header — at exact column
+/// positions. Placeholders map to each cell's first
+/// source char, so cursor/selection mapping stays sane
+/// and clicking a cell lands in that cell's raw Markdown.
+/// The separator row is an 8px border band. Returns the
+/// cells for the overlay. Untouched rows stay
+/// byte-identical: nothing here writes to the source.
 fn emit_table_grid_row(
     b: &mut Builder,
     line: &[(char, usize)],
@@ -806,106 +911,40 @@ fn emit_table_grid_row(
     row_idx: usize,
     existing: &HashSet<String>,
     src_line: usize,
-) {
+) -> Vec<TableCellInfo> {
     let head = row_idx == 0;
     let sep = row_idx == 1;
     let base = Sty {
-        table: true,
+        table_grid: true,
         table_head: head,
+        table_sep: sep,
         bold: head,
-        symbol: sep,
         ..Default::default()
     };
-    let indent = text.len() - text.trim_start().len();
-    for k in 0..indent.min(line.len()) {
-        b.emit(line[k].0, line[k].1, base);
+    if line.is_empty() {
+        return Vec::new();
     }
-    if sep {
-        b.hide(line[0].1, line[line.len() - 1].1 + 1);
-        let mut n = 0usize;
-        for (ci, w) in block.widths.iter().enumerate() {
-            if ci > 0 {
-                for ch in ['─', '┼', '─'] {
-                    let k = (indent + n).min(line.len() - 1);
-                    b.rev[line[k].1] = b.disp_len();
-                    b.emit(ch, line[k].1, base);
-                    n += 1;
-                }
-            }
-            for _ in 0..*w {
-                let k = (indent + n).min(line.len() - 1);
-                b.rev[line[k].1] = b.disp_len();
-                b.emit('─', line[k].1, base);
-                n += 1;
-            }
-        }
-        return;
-    }
+    // Whole source line hidden; placeholders re-point rev
+    // at their cell starts (inline-image pattern).
+    b.hide(line[0].1, line[line.len() - 1].1 + 1);
     let cells = table_cells(text);
-    for ci in 0..block.widths.len() {
-        if ci > 0 {
-            // " │ " mapped onto the boundary '|' source char.
-            let pipe_src = cells
-                .get(ci)
-                .map(|(_, r)| line[r.start.saturating_sub(1).min(line.len() - 1)].1)
-                .unwrap_or(line[line.len() - 1].1);
-            b.emit(' ', pipe_src, base);
-            b.emit('│', pipe_src, Sty { symbol: true, ..base });
-            b.emit(' ', pipe_src, base);
-        }
-        let width = block.widths[ci];
-        let Some((cell_text, range)) = cells.get(ci) else {
-            let pad_src = line[line.len() - 1].1;
-            for _ in 0..width {
-                b.emit(' ', pad_src, base);
-            }
-            continue;
+    let mut infos = Vec::new();
+    for ci in 0..block.weights.len() {
+        let (segments, src) = match cells.get(ci) {
+            Some((_, range)) => (
+                table_cell_segments(line, range.clone(), head, existing, src_line),
+                line[range.start.min(line.len() - 1)].1,
+            ),
+            None => (Vec::new(), line[line.len() - 1].1),
         };
-        let cell_src_end = if range.end > range.start {
-            line[range.end - 1].1 + 1
-        } else {
-            line[range.start.min(line.len() - 1)].1
-        };
-        let disp_len = cell_disp_len(cell_text);
-        let pad_total = width.saturating_sub(disp_len.min(width));
-        let pad_before = match block.aligns.get(ci).copied().unwrap_or(Align::Left) {
-            Align::Left => 0,
-            Align::Right => pad_total,
-            Align::Center => pad_total / 2,
-        };
-        let cell_src_start = line[range.start.min(line.len() - 1)].1;
-        for _ in 0..pad_before {
-            b.emit(' ', cell_src_start, base);
-        }
-        let before = b.disp_len();
-        if disp_len > width {
-            // Truncate plainly; raw row (cursor) has it all.
-            b.hide(line[range.start].1, line[range.end - 1].1 + 1);
-            for (n, ch) in cell_text.chars().take(width.saturating_sub(1)).enumerate() {
-                let k = (range.start + n).min(range.end - 1);
-                b.rev[line[k].1] = b.disp_len();
-                b.emit(ch, line[k].1, base);
-            }
-            let k = (range.start + width.saturating_sub(1)).min(range.end - 1);
-            b.rev[line[k].1] = b.disp_len();
-            b.emit('…', line[k].1, base);
-        } else {
-            scan_inline(b, &line[range.clone()], base, false, existing, src_line, false);
-        }
-        let emitted = b.disp_len() - before;
-        for _ in emitted..(width - pad_before) {
-            b.emit(' ', cell_src_end, base);
-        }
+        b.rev[src] = b.disp_len();
+        b.emit('\u{a0}', src, base);
+        infos.push(TableCellInfo {
+            segments,
+            align: block.aligns.get(ci).copied().unwrap_or(Align::Left),
+        });
     }
-    // Hide source chars the grid does not show (pipes,
-    // cell padding spaces, extra cells beyond the header).
-    let shown_end = cells
-        .get(block.widths.len() - 1)
-        .map(|(_, r)| r.end)
-        .unwrap_or(line.len());
-    if shown_end < line.len() {
-        b.hide(line[shown_end].1, line[line.len() - 1].1 + 1);
-    }
+    infos
 }
 
 /// Build the display buffer for `source` with symbols shown
@@ -936,6 +975,7 @@ fn build_display_inner(
 
     let mut in_fence = false;
     let mut prev_table = false;
+    let mut line_disp: Vec<Option<Range<usize>>> = vec![None; lines.len()];
     let mut emitted_any = false;
     let mut pending_newline: Option<usize> = None; // src idx of '\n'
     for (li, &(ls, le)) in lines.iter().enumerate() {
@@ -1068,18 +1108,21 @@ fn build_display_inner(
             let sty = Sty {
                 table: true,
                 table_head: head,
+                table_sep: sep,
                 bold: head,
                 symbol: sep,
                 ..Default::default()
             };
-            if show {
+            let cells = if show {
                 // Cursor row: raw Markdown for cell editing;
-                // reserve the grid form's height.
+                // reserve the grid form's height. Cells are
+                // still recorded so the row keeps its grid
+                // height while editing.
+                let mut scratch = Builder::new(src.len());
+                let cells = emit_table_grid_row(
+                    &mut scratch, &line, text, &block, row_idx, opts.existing, li,
+                );
                 if with_reserve {
-                    let mut scratch = Builder::new(src.len());
-                    emit_table_grid_row(
-                        &mut scratch, &line, text, &block, row_idx, opts.existing, li,
-                    );
                     b.reserve.push(Reserve {
                         disp: line_disp_start..line_disp_start + line.len(),
                         alt_text: scratch.text,
@@ -1087,8 +1130,10 @@ fn build_display_inner(
                     });
                 }
                 emit_range(&mut b, 0, line.len(), sty);
+                cells
             } else {
-                emit_table_grid_row(&mut b, &line, text, &block, row_idx, opts.existing, li);
+                let cells =
+                    emit_table_grid_row(&mut b, &line, text, &block, row_idx, opts.existing, li);
                 if with_reserve {
                     b.reserve.push(Reserve {
                         disp: line_disp_start..b.disp_len(),
@@ -1096,11 +1141,15 @@ fn build_display_inner(
                         alt_styles: vec![sty; text.chars().count()],
                     });
                 }
-            }
+                cells
+            };
             b.table_rows.push(TableRowInfo {
                 disp: line_disp_start..b.disp_len(),
                 head,
                 sep,
+                src_line: li,
+                cells,
+                col_weights: block.weights.clone(),
             });
             prev_table = true;
         } else if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 1 {
@@ -1154,20 +1203,19 @@ fn build_display_inner(
             if whole_image {
                 base.image_line = true;
             }
-            if indent > 0 {
-                emit_range(&mut b, 0, indent, base);
-            }
-            if marker > 0 {
-                if show {
-                    emit_range(&mut b, indent, indent + marker, Sty { symbol: true, ..base });
-                    if let Some(done) = checkbox {
-                        b.checkboxes.push(CheckboxInfo {
-                            disp_char: b.disp_len() - marker,
-                            src_char: line[indent + 3].1,
-                            done,
-                        });
-                    }
-                } else if let Some(rep) = replacement {
+            // List lines (bullet / number / checkbox, not
+            // quote): 24px indent per level, marker slot
+            // 24px (checkbox 16px + 8px gap). Rendered form
+            // hides the source indent and records the line
+            // for exact leading-space layout; the cursor
+            // line shows raw Markdown as before. Level is
+            // source indent / 2 (Tab indents by two).
+            let is_list = marker > 0 && !base.quote;
+            let level = indent / 2;
+            if is_list && !show {
+                hide_range(&mut b, 0, indent);
+                let marker_start = b.disp_len();
+                if let Some(rep) = replacement {
                     let first = line[indent].1;
                     let last = line[indent + marker - 1].1;
                     b.hide(first, last + 1);
@@ -1177,19 +1225,65 @@ fn build_display_inner(
                             disp_char: b.disp_len(),
                             src_char: line[indent + 3].1,
                             done,
+                            src_line: li,
+                            level,
                         });
                     }
-                    b.emit(rep[0], first, Sty { quote: base.quote, done: base.done, ..Default::default() });
+                    let marker_sty = Sty {
+                        done: base.done,
+                        checkbox: checkbox.is_some(),
+                        ..Default::default()
+                    };
+                    b.emit(rep[0], first, marker_sty);
                     if rep.len() > 1 {
                         b.rev[last] = b.disp_len();
-                        b.emit(rep[1], last, Sty::default());
+                        b.emit(rep[1], last, marker_sty);
                     }
                 } else {
+                    // Numbered marker "1. " stays visible.
                     emit_range(&mut b, indent, indent + marker, base);
+                }
+                b.lists.push(ListInfo {
+                    marker: marker_start..b.disp_len(),
+                    content_start: b.disp_len(),
+                    level,
+                });
+            } else {
+                if indent > 0 {
+                    emit_range(&mut b, 0, indent, base);
+                }
+                if marker > 0 {
+                    if show {
+                        emit_range(&mut b, indent, indent + marker, Sty { symbol: true, ..base });
+                        if let Some(done) = checkbox {
+                            b.checkboxes.push(CheckboxInfo {
+                                disp_char: b.disp_len() - marker,
+                                src_char: line[indent + 3].1,
+                                done,
+                                src_line: li,
+                                level,
+                            });
+                        }
+                    } else if let Some(rep) = replacement {
+                        // Quote marker.
+                        let first = line[indent].1;
+                        let last = line[indent + marker - 1].1;
+                        b.hide(first, last + 1);
+                        b.rev[first] = b.disp_len();
+                        b.emit(rep[0], first, Sty { quote: base.quote, done: base.done, ..Default::default() });
+                        if rep.len() > 1 {
+                            b.rev[last] = b.disp_len();
+                            b.emit(rep[1], last, Sty::default());
+                        }
+                    } else {
+                        emit_range(&mut b, indent, indent + marker, base);
+                    }
                 }
             }
             scan_inline(&mut b, &line[indent + marker..], base, show, opts.existing, li, whole_image);
         }
+
+        line_disp[li] = Some(line_disp_start..b.disp_len());
 
         // Height reserve: measure the other form of this
         // line at layout time and reserve the taller, so
@@ -1236,6 +1330,139 @@ fn build_display_inner(
             b.emit('\n', nl, Sty::default());
         } else {
             b.hide(nl, nl + 1);
+        }
+    }
+
+    // Document rhythm (Part 4): 12px between paragraphs
+    // and blocks, 32px above headings. A blank line
+    // between blocks becomes exactly that gap (its row
+    // height is set on the newline that terminates it);
+    // blocks that touch with no blank line get the space
+    // as extra height under the upper block. Consecutive
+    // list items / paragraph lines / table rows / code
+    // lines stay tight inside their block.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Blank,
+        Heading,
+        Para,
+        List,
+        Quote,
+        Code,
+        Fence,
+        Table,
+        Image,
+        Divider,
+        Toggle,
+    }
+    let mut kinds: Vec<Kind> = Vec::with_capacity(lines.len());
+    let mut fence = false;
+    for (li, text) in lines_text.iter().enumerate() {
+        let trimmed = text.trim_start();
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        let kind = if text.trim().is_empty() {
+            Kind::Blank
+        } else if is_fence {
+            Kind::Fence
+        } else if fence {
+            Kind::Code
+        } else if heading_level(trimmed).is_some() {
+            Kind::Heading
+        } else if toggle_summary(trimmed).is_some() || trimmed.starts_with("</details>") {
+            Kind::Toggle
+        } else if is_divider(trimmed) {
+            Kind::Divider
+        } else if tables.contains_key(&li)
+            || (trimmed.starts_with('|') && trimmed.trim_end().ends_with('|'))
+        {
+            Kind::Table
+        } else {
+            let t = trimmed.trim_end();
+            let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+            if t.starts_with("![") && t.ends_with(')') && t.contains("](") {
+                Kind::Image
+            } else if t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("+ ")
+                || t == "- [ ]"
+                || t == "- [x]"
+                || (digits > 0
+                    && matches!(t[digits..].chars().next(), Some('.' | ')'))
+                    && t[digits + 1..].starts_with(' '))
+            {
+                Kind::List
+            } else if t.starts_with('>') {
+                Kind::Quote
+            } else {
+                Kind::Para
+            }
+        };
+        if is_fence {
+            fence = !fence;
+        }
+        kinds.push(kind);
+    }
+    let visible: Vec<usize> = (0..lines.len())
+        .filter(|li| line_disp[*li].is_some())
+        .collect();
+    for (pos, &li) in visible.iter().enumerate() {
+        if kinds[li] == Kind::Blank {
+            // Gap row: 32px when it sits above a heading
+            // (and is the last blank before it), else 12px.
+            // Leading/trailing blanks stay 12px.
+            let prev_nonblank = visible[..pos]
+                .iter()
+                .rev()
+                .any(|&p| kinds[p] != Kind::Blank);
+            let next = visible.get(pos + 1).copied();
+            let gap = if prev_nonblank
+                && next.is_some_and(|n| kinds[n] == Kind::Heading)
+            {
+                tokens::DOC_HEADING_GAP as u8
+            } else {
+                tokens::DOC_BLOCK_GAP as u8
+            };
+            // The newline terminating this blank line: the
+            // char just before the next visible line, or
+            // the trailing newline at the end.
+            let nl_idx = match next.and_then(|n| line_disp[n].clone()) {
+                Some(range) if range.start > 0 => Some(range.start - 1),
+                _ if b.text.ends_with('\n') => Some(b.disp_len() - 1),
+                _ => None,
+            };
+            if let Some(idx) = nl_idx {
+                if b.text.chars().nth(idx) == Some('\n') {
+                    if let Some(sty) = b.styles.get_mut(idx) {
+                        sty.gap = gap;
+                    }
+                }
+            }
+            continue;
+        }
+        // Touching blocks: space under this line.
+        let Some(&next) = visible.get(pos + 1) else {
+            continue;
+        };
+        if kinds[next] == Kind::Blank || next != li + 1 {
+            continue;
+        }
+        let (a, c) = (kinds[li], kinds[next]);
+        let tight = a == c
+            && matches!(a, Kind::Para | Kind::List | Kind::Table | Kind::Code | Kind::Quote)
+            || a == Kind::Fence
+            || c == Kind::Fence;
+        if tight {
+            continue;
+        }
+        let extra = if c == Kind::Heading {
+            tokens::DOC_HEADING_GAP
+        } else {
+            tokens::DOC_BLOCK_GAP
+        };
+        if let Some(range) = line_disp[li].clone() {
+            if !range.is_empty() {
+                b.block_boosts.push((range, extra));
+            }
         }
     }
     b.finish(cursor_line, headings, hidden)
@@ -1625,12 +1852,22 @@ fn rewrite_wiki_segment(
 // ---------------------------------------------------------------------------
 
 const EDITOR_ID: &str = "lifeos_cont_editor";
+/// Base height of a whole-line image row before the
+/// aspect boost (known texture size) adjusts it to the
+/// image's display height + caption below.
 const IMAGE_ROW_H: f32 = 168.0;
-/// Inline image segment height / placeholder run length.
-/// 28 chars at body size is roughly 130px wide — sensible
-/// inline, never wider than the note column.
-const INLINE_IMAGE_H: f32 = 96.0;
-const INLINE_IMAGE_CHARS: usize = 28;
+/// Tallest a whole-line image renders; wider/taller
+/// images scale down to fit column width and this cap.
+const IMAGE_MAX_H: f32 = 480.0;
+/// Inline image segment height / placeholder run length
+/// (Part 4): small, so a paragraph line stretches to
+/// 40px at most instead of the old 96px.
+const INLINE_IMAGE_H: f32 = 40.0;
+const INLINE_IMAGE_CHARS: usize = 8;
+/// Table row height: body line (26) + 8px cell padding
+/// above and below. Separator row is an 8px border band.
+const TABLE_ROW_H: f32 = 42.0;
+const TABLE_SEP_H: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BasicKind {
@@ -2046,23 +2283,119 @@ fn compose_body(prefix: &str, source: &str) -> String {
     }
 }
 
+/// Whole-line image display geometry: max column width,
+/// natural size never upscaled, height capped, caption
+/// below the image (4px gap + one caption line).
+/// Returns (image width, image height, total row height).
+fn whole_image_geometry(size: [usize; 2], column_w: f32, has_caption: bool) -> (f32, f32, f32) {
+    let (nw, nh) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let mut w = nw.min(column_w.max(1.0));
+    let mut h = nh * w / nw;
+    if h > IMAGE_MAX_H {
+        h = IMAGE_MAX_H;
+        w = nw * h / nh;
+    }
+    let caption = if has_caption {
+        tokens::S1 + tokens::TYPE_CAPTION.line_height
+    } else {
+        0.0
+    };
+    (w, h, h + caption)
+}
+
 fn layout_job(
     text: &str,
     styles: &[Sty],
     pal: &Palette,
     wrap: f32,
 ) -> egui::text::LayoutJob {
-    layout_job_boosted(text, styles, pal, wrap, &[])
+    layout_job_boosted(text, styles, pal, wrap, &[], &[])
+}
+
+/// Font for one styled segment: normal text font
+/// (Paragraph) for body, lists and table cells; mono
+/// only for code and the raw table row being edited.
+fn style_font(sty: Sty) -> egui::FontId {
+    let (size, family) = if sty.code || sty.table {
+        (tokens::TYPE_SOURCE.size, egui::FontFamily::Monospace)
+    } else if sty.heading > 0 || sty.bold {
+        (
+            match sty.heading {
+                1 => tokens::TYPE_H1.size,
+                2 => tokens::TYPE_H2.size,
+                3 => tokens::TYPE_H3.size,
+                _ => tokens::TYPE_BODY.size,
+            },
+            egui::FontFamily::Name("Paragraph-Bold".into()),
+        )
+    } else if sty.italic {
+        (
+            tokens::TYPE_BODY.size,
+            egui::FontFamily::Name("Paragraph-Italic".into()),
+        )
+    } else {
+        (
+            tokens::TYPE_BODY.size,
+            egui::FontFamily::Name("Paragraph".into()),
+        )
+    };
+    egui::FontId::new(size, family)
+}
+
+fn style_line_height(sty: Sty) -> f32 {
+    if sty.gap > 0 {
+        sty.gap as f32
+    } else if sty.image_line {
+        IMAGE_ROW_H
+    } else if sty.inline_image {
+        INLINE_IMAGE_H
+    } else if sty.table_grid || sty.table {
+        if sty.table_sep {
+            TABLE_SEP_H
+        } else {
+            TABLE_ROW_H
+        }
+    } else {
+        match sty.heading {
+            1 => tokens::TYPE_H1.line_height,
+            2 => tokens::TYPE_H2.line_height,
+            3 => tokens::TYPE_H3.line_height,
+            _ if sty.code => tokens::TYPE_SOURCE.line_height,
+            _ => tokens::TYPE_BODY.line_height,
+        }
+    }
+}
+
+fn style_color(sty: Sty, pal: &Palette) -> egui::Color32 {
+    if sty.table_grid || sty.checkbox {
+        // Overlay paints the real table grid / 16px box.
+        egui::Color32::TRANSPARENT
+    } else if sty.symbol {
+        pal.meta
+    } else if sty.missing {
+        pal.error
+    } else if sty.link {
+        pal.accent
+    } else if sty.placeholder || sty.divider {
+        pal.meta
+    } else if sty.done || sty.quote {
+        pal.secondary
+    } else {
+        pal.text
+    }
 }
 
 /// `boosts`: (display char range, extra line height) —
-/// height reserve for lines whose other form is taller.
+/// height reserve and block spacing. `adjustments`:
+/// (display char index, leading space px) — exact list
+/// indent / marker-slot positioning.
 fn layout_job_boosted(
     text: &str,
     styles: &[Sty],
     pal: &Palette,
     wrap: f32,
     boosts: &[(Range<usize>, f32)],
+    adjustments: &[(usize, f32)],
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
@@ -2074,6 +2407,13 @@ fn layout_job_boosted(
             .map(|(_, e)| *e)
             .sum()
     };
+    let leading_at = |idx: usize| -> f32 {
+        adjustments
+            .iter()
+            .filter(|(i, _)| *i == idx)
+            .map(|(_, px)| *px)
+            .sum()
+    };
     let mut i = 0usize;
     while i < chars.len() {
         let sty = styles.get(i).copied().unwrap_or_default();
@@ -2082,55 +2422,18 @@ fn layout_job_boosted(
         while j < chars.len()
             && styles.get(j).copied().unwrap_or_default() == sty
             && boost_at(j) == boost
+            && leading_at(j) == 0.0
         {
             j += 1;
         }
         let seg: String = chars[i..j].iter().collect();
-        let (size, line_height) = if sty.image_line {
-            (tokens::TYPE_BODY.size, IMAGE_ROW_H)
-        } else if sty.inline_image {
-            (tokens::TYPE_BODY.size, INLINE_IMAGE_H)
-        } else {
-            match sty.heading {
-                1 => (tokens::TYPE_H1.size, tokens::TYPE_H1.line_height),
-                2 => (tokens::TYPE_H2.size, tokens::TYPE_H2.line_height),
-                3 => (tokens::TYPE_H3.size, tokens::TYPE_H3.line_height),
-                _ if sty.table || sty.code => {
-                    (tokens::TYPE_SOURCE.size, tokens::TYPE_SOURCE.line_height)
-                }
-                _ => (tokens::TYPE_BODY.size, tokens::TYPE_BODY.line_height),
-            }
-        };
-        let family = if sty.code || sty.table {
-            egui::FontFamily::Monospace
-        } else if sty.heading > 0 || sty.bold {
-            egui::FontFamily::Name("Paragraph-Bold".into())
-        } else if sty.italic {
-            egui::FontFamily::Name("Paragraph-Italic".into())
-        } else {
-            egui::FontFamily::Name("Paragraph".into())
-        };
-        let color = if sty.symbol {
-            pal.meta
-        } else if sty.missing {
-            pal.error
-        } else if sty.link {
-            pal.accent
-        } else if sty.placeholder || sty.divider {
-            pal.meta
-        } else if sty.done {
-            pal.secondary
-        } else if sty.quote {
-            pal.secondary
-        } else {
-            pal.text
-        };
+        let color = style_color(sty, pal);
         job.append(
             &seg,
-            0.0,
+            leading_at(i),
             egui::TextFormat {
-                font_id: egui::FontId::new(size, family),
-                line_height: Some(line_height + boost),
+                font_id: style_font(sty),
+                line_height: Some((style_line_height(sty) + boost).max(1.0)),
                 color,
                 underline: if sty.link {
                     egui::Stroke::new(1.0, color)
@@ -2142,12 +2445,8 @@ fn layout_job_boosted(
                 } else {
                     egui::Stroke::NONE
                 },
-                background: if sty.missing {
+                background: if sty.missing || sty.code || sty.fence {
                     pal.well
-                } else if sty.code || sty.fence {
-                    pal.well
-                } else if sty.table_head {
-                    pal.accent_bg
                 } else {
                     egui::Color32::TRANSPARENT
                 },
@@ -2174,12 +2473,74 @@ fn layout_job_boosted(
     job
 }
 
+/// Layout job for one table cell's segments at its exact
+/// column content width (column minus 12px padding each
+/// side), normal text font, header bold.
+fn table_cell_job(
+    cell: &TableCellInfo,
+    pal: &Palette,
+    content_w: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = content_w.max(8.0);
+    for (text, sty) in &cell.segments {
+        let color = if sty.link {
+            pal.accent
+        } else if sty.done {
+            pal.secondary
+        } else {
+            pal.text
+        };
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: style_font(*sty),
+                line_height: Some(tokens::TYPE_BODY.line_height),
+                color,
+                underline: if sty.link {
+                    egui::Stroke::new(1.0, color)
+                } else {
+                    egui::Stroke::NONE
+                },
+                strikethrough: if sty.strike {
+                    egui::Stroke::new(1.0, color)
+                } else {
+                    egui::Stroke::NONE
+                },
+                background: if sty.code {
+                    pal.well
+                } else {
+                    egui::Color32::TRANSPARENT
+                },
+                ..Default::default()
+            },
+        );
+    }
+    if job.sections.is_empty() {
+        job.append(
+            "",
+            0.0,
+            egui::TextFormat {
+                font_id: style_font(Sty::default()),
+                line_height: Some(tokens::TYPE_BODY.line_height),
+                color: pal.text,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
 
 /// Lay out the display text, reserving for each line the
 /// taller of its shown/hidden forms so following lines
 /// never move when the cursor enters/leaves a wrapping
 /// line. Measured with the real fonts at the real wrap
 /// width; alt galleys are cached by egui's font cache.
+/// Also applies exact list indent (24px/level), table
+/// row heights from wrapped cell content, block spacing
+/// and whole-image aspect boosts (`extra_boosts`, from
+/// known texture sizes in the editor).
 fn layout_galley(
     ui: &egui::Ui,
     text: &str,
@@ -2187,13 +2548,74 @@ fn layout_galley(
     pal: &Palette,
     wrap: f32,
     cached_job: Option<&egui::text::LayoutJob>,
+    extra_boosts: &[(Range<usize>, f32)],
 ) -> Arc<egui::Galley> {
+    let rich = !disp.lists.is_empty()
+        || !disp.table_rows.is_empty()
+        || !disp.images.is_empty()
+        || !disp.block_boosts.is_empty()
+        || !extra_boosts.is_empty();
+    if text != disp.text {
+        let job = layout_job(text, &disp.styles, pal, wrap);
+        return ui.fonts(|f| f.layout_job(job));
+    }
+    // Exact list positioning: marker at level*24, content
+    // at (level+1)*24 (marker slot 24 = checkbox 16 + 8).
+    let disp_chars: Vec<char> = disp.text.chars().collect();
+    let mut adjustments: Vec<(usize, f32)> = Vec::new();
+    for list in &disp.lists {
+        let marker_text: String = disp_chars
+            .get(list.marker.clone())
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
+        let marker_w = ui.fonts(|f| {
+            f.layout_no_wrap(
+                marker_text,
+                style_font(Sty::default()),
+                pal.text,
+            )
+            .size()
+            .x
+        });
+        adjustments.push((
+            list.marker.start,
+            list.level as f32 * tokens::DOC_LIST_INDENT,
+        ));
+        adjustments.push((
+            list.content_start,
+            (tokens::DOC_LIST_INDENT - marker_w).max(0.0),
+        ));
+    }
+    // Table row heights: tallest wrapped cell + 8px
+    // padding above/below, at exact column widths.
+    let mut boosts: Vec<(Range<usize>, f32)> = Vec::new();
+    boosts.extend(disp.block_boosts.iter().cloned());
+    boosts.extend(extra_boosts.iter().cloned());
+    for trow in &disp.table_rows {
+        if trow.sep {
+            continue;
+        }
+        let widths = table_col_widths(&trow.col_weights, wrap);
+        let mut cell_h = tokens::TYPE_BODY.line_height;
+        for (cell, col_w) in trow.cells.iter().zip(widths.iter()) {
+            let job = table_cell_job(
+                cell,
+                pal,
+                col_w - 2.0 * tokens::TABLE_CELL_PAD_X,
+            );
+            cell_h = cell_h.max(ui.fonts(|f| f.layout_job(job)).size().y);
+        }
+        let target = cell_h + 2.0 * tokens::TABLE_CELL_PAD_Y;
+        if (target - TABLE_ROW_H).abs() > 0.5 {
+            boosts.push((trow.disp.clone(), target - TABLE_ROW_H));
+        }
+    }
     let job = match cached_job {
-        Some(job) if text == disp.text => job.clone(),
-        _ => layout_job(text, &disp.styles, pal, wrap),
+        Some(job) if !rich => job.clone(),
+        _ => layout_job_boosted(text, &disp.styles, pal, wrap, &boosts, &adjustments),
     };
     let galley = ui.fonts(|f| f.layout_job(job));
-    if text != disp.text || disp.reserve.is_empty() {
+    if disp.reserve.is_empty() {
         return galley;
     }
     // Row char ranges + heights of the current form.
@@ -2204,7 +2626,7 @@ fn layout_galley(
         rows.push((idx..idx + n, row.rect.height()));
         idx += n + usize::from(row.ends_with_newline);
     }
-    let mut boosts: Vec<(Range<usize>, f32)> = Vec::new();
+    let mut reserve_boosts: Vec<(Range<usize>, f32)> = Vec::new();
     for reserve in &disp.reserve {
         let alt_job = layout_job(&reserve.alt_text, &reserve.alt_styles, pal, wrap);
         let alt_h = ui.fonts(|f| f.layout_job(alt_job)).size().y;
@@ -2221,15 +2643,16 @@ fn layout_galley(
         if alt_h > cur_h + 0.5 {
             if let Some(range) = last_row {
                 if !range.is_empty() {
-                    boosts.push((range, alt_h - cur_h));
+                    reserve_boosts.push((range, alt_h - cur_h));
                 }
             }
         }
     }
-    if boosts.is_empty() {
+    if reserve_boosts.is_empty() {
         return galley;
     }
-    let job = layout_job_boosted(text, &disp.styles, pal, wrap, &boosts);
+    boosts.extend(reserve_boosts);
+    let job = layout_job_boosted(text, &disp.styles, pal, wrap, &boosts, &adjustments);
     ui.fonts(|f| f.layout_job(job))
 }
 
@@ -3213,8 +3636,40 @@ impl SutraApp {
             Some((g, w, d, job)) if (*g, *w, *d) == cache_key => Some(job.clone()),
             _ => None,
         };
+        // Whole-line image rows size to the image aspect
+        // (max column width) + caption below, once the
+        // texture size is known; before that the base
+        // 168px row holds the place.
+        let mut image_boosts: Vec<(Range<usize>, f32)> = Vec::new();
+        for img in &disp.images {
+            if !img.whole {
+                continue;
+            }
+            let resolved = crate::note_meta::resolve_vault_link(
+                self.open_note.as_deref(),
+                &img.dest,
+            );
+            if let Some((_, size)) =
+                resolved.and_then(|rel| self.image_texture(&rel, (1360, 720)))
+            {
+                let (_, _, total) = whole_image_geometry(
+                    size,
+                    text_w,
+                    !img.alt.trim().is_empty(),
+                );
+                image_boosts.push((img.disp.clone(), total - IMAGE_ROW_H));
+            }
+        }
         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-            layout_galley(ui, text, &disp, &pal_copy, wrap, cached_job.as_deref())
+            layout_galley(
+                ui,
+                text,
+                &disp,
+                &pal_copy,
+                wrap,
+                cached_job.as_deref(),
+                &image_boosts,
+            )
         };
         let rows = ((avail_h / tokens::TYPE_BODY.line_height).ceil() as usize).max(4);
         let mut output = None;
@@ -4025,7 +4480,11 @@ impl SutraApp {
             return;
         }
 
-        // ---- clickable checkboxes ----
+        // ---- clickable checkboxes: the shared 16px box
+        // (Part 4), 8px gap to the text, 28px hit area.
+        // The marker glyph is transparent; the box is
+        // painted here. On the cursor line raw Markdown
+        // shows instead, but the box area stays clickable.
         let mut checkbox_toggle: Option<usize> = None;
         for cb in &self.cont.disp.checkboxes {
             let Some(rect) = char_rect(galley, galley_pos, cb.disp_char) else {
@@ -4034,9 +4493,41 @@ impl SutraApp {
             if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
                 continue;
             }
+            let box_rect = Rect::from_center_size(
+                egui::pos2(
+                    galley_pos.x
+                        + cb.level as f32 * tokens::DOC_LIST_INDENT
+                        + tokens::ICON_MD / 2.0,
+                    rect.top() + tokens::TYPE_BODY.line_height / 2.0,
+                ),
+                egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+            );
+            if cb.src_line != self.cont.disp.cursor_line {
+                let p = ui.painter();
+                if cb.done {
+                    p.rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
+                    let tick = vec![
+                        box_rect.min + egui::vec2(3.5, 8.5),
+                        box_rect.min + egui::vec2(6.5, 11.5),
+                        box_rect.min + egui::vec2(12.5, 4.5),
+                    ];
+                    let (_, tick_text) =
+                        crate::tokens::color::today_disc(pal.dark);
+                    p.add(egui::Shape::line(
+                        tick,
+                        Stroke::new(1.8_f32, tick_text),
+                    ));
+                } else {
+                    p.rect_stroke(
+                        box_rect,
+                        tokens::RADIUS_CHIP,
+                        Stroke::new(1.5_f32, pal.secondary),
+                    );
+                }
+            }
             let hit = Rect::from_center_size(
-                rect.center(),
-                egui::vec2(tokens::S6, tokens::HIT_MIN),
+                box_rect.center(),
+                egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
             );
             let resp = ui.interact(
                 hit,
@@ -4063,45 +4554,73 @@ impl SutraApp {
             }
         }
 
-        // ---- table grid rules ----
+        // ---- table grid (Part 4): normal text font,
+        // clear cell borders, 8x12px cell padding, header
+        // row lightly filled, columns aligned exactly at
+        // shared column widths. Painted over the
+        // placeholder row; the cursor row shows raw
+        // Markdown for cell editing instead.
         for trow in &self.cont.disp.table_rows.clone() {
+            if trow.src_line == self.cont.disp.cursor_line {
+                continue;
+            }
             let Some(row) = row_rect(galley, galley_pos, trow.disp.start, text_w) else {
                 continue;
             };
             if row.bottom() < clip.top() || row.top() > clip.bottom() {
                 continue;
             }
-            // Vertical rules at the │/┼ glyphs; a rule under
-            // the header row. Painted over the glyphs so the
-            // grid reads as lines, not characters.
-            let disp_chars: Vec<char> = self.cont.disp.text.chars().collect();
-            for dc in trow.disp.clone() {
-                if matches!(disp_chars.get(dc), Some('│' | '┼')) {
-                    if let Some(r) = char_rect(galley, galley_pos, dc) {
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(
-                                egui::pos2(r.center().x - 0.5, row.top()),
-                                egui::vec2(1.0, row.height()),
-                            ),
-                            0.0,
-                            pal.border,
-                        );
-                    }
+            let widths = table_col_widths(&trow.col_weights, text_w);
+            let p = ui.painter();
+            // Cover the placeholder glyphs.
+            p.rect_filled(row, 0.0, pal.workspace);
+            if trow.head {
+                p.rect_filled(row, 0.0, pal.accent_bg);
+            }
+            // Cell text, alignment honoured.
+            if !trow.sep {
+                let mut x = row.left();
+                for (cell, col_w) in trow.cells.iter().zip(widths.iter()) {
+                    let content_w =
+                        (col_w - 2.0 * tokens::TABLE_CELL_PAD_X).max(8.0);
+                    let job = table_cell_job(cell, pal, content_w);
+                    let galley_cell = ui.fonts(|f| f.layout_job(job));
+                    let cell_w = galley_cell.size().x.min(content_w);
+                    let text_x = match cell.align {
+                        Align::Left => x + tokens::TABLE_CELL_PAD_X,
+                        Align::Right => {
+                            x + col_w - tokens::TABLE_CELL_PAD_X - cell_w
+                        }
+                        Align::Center => x + (col_w - cell_w) / 2.0,
+                    };
+                    p.galley(
+                        egui::pos2(text_x, row.top() + tokens::TABLE_CELL_PAD_Y),
+                        galley_cell,
+                        pal.text,
+                    );
+                    x += col_w;
                 }
             }
-            if trow.head {
-                let right = char_rect(galley, galley_pos, trow.disp.end.saturating_sub(1))
-                    .map(|r| r.right())
-                    .unwrap_or(row.right());
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        egui::pos2(row.left(), row.bottom() - 1.0),
-                        egui::vec2(right - row.left(), 1.0),
-                    ),
-                    0.0,
-                    pal.border,
-                );
+            // Borders: verticals at exact column edges,
+            // horizontal under each row (the separator
+            // band's centre line is the header rule), top
+            // edge on the header row.
+            let border = Stroke::new(1.0_f32, pal.border);
+            let mut x = row.left();
+            p.vline(x, row.top()..=row.bottom(), border);
+            for col_w in &widths {
+                x += col_w;
+                p.vline(x, row.top()..=row.bottom(), border);
             }
+            if trow.head {
+                p.hline(row.left()..=row.right(), row.top(), border);
+            }
+            let rule_y = if trow.sep {
+                row.center().y
+            } else {
+                row.bottom()
+            };
+            p.hline(row.left()..=row.right(), rule_y, border);
         }
 
         // ---- images (whole-line row + inline segment) ----
@@ -4139,28 +4658,65 @@ impl SutraApp {
                 .and_then(|rel| self.image_texture(rel, (1360, 720)));
             match texture {
                 Some((tex, size)) => {
-                    let avail = row.shrink2(egui::vec2(0.0, tokens::S1));
-                    let scale = (avail.width() / size[0].max(1) as f32)
-                        .min(avail.height() / size[1].max(1) as f32)
-                        .min(1.0);
-                    let draw = Rect::from_min_size(
-                        avail.min,
-                        egui::vec2(size[0] as f32 * scale, size[1] as f32 * scale),
-                    );
-                    ui.painter().image(
-                        tex.id(),
-                        draw,
-                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                    if img.whole && !img.alt.trim().is_empty() {
-                        ui.painter().text(
-                            egui::pos2(row.left(), row.bottom() - tokens::S1),
-                            egui::Align2::LEFT_BOTTOM,
-                            &img.alt,
-                            tokens::TYPE_CAPTION.font_id(),
-                            pal.meta,
+                    // 8px radius via a textured rounded rect.
+                    let paint_rounded = |ui: &egui::Ui, draw: Rect| {
+                        let mut shape = egui::epaint::RectShape::filled(
+                            draw,
+                            tokens::IMAGE_RADIUS,
+                            egui::Color32::WHITE,
                         );
+                        shape.fill_texture_id = tex.id();
+                        shape.uv = Rect::from_min_max(
+                            egui::pos2(0.0, 0.0),
+                            egui::pos2(1.0, 1.0),
+                        );
+                        ui.painter().add(egui::Shape::Rect(shape));
+                    };
+                    if img.whole {
+                        // Own line, max column width, caption
+                        // BELOW the image (Part 4).
+                        let (w, h, _) = whole_image_geometry(
+                            size,
+                            text_w,
+                            !img.alt.trim().is_empty(),
+                        );
+                        let draw = Rect::from_min_size(
+                            row.min,
+                            egui::vec2(w, h),
+                        );
+                        paint_rounded(ui, draw);
+                        if !img.alt.trim().is_empty() {
+                            ui.painter().with_clip_rect(row).text(
+                                egui::pos2(
+                                    row.left(),
+                                    draw.bottom() + tokens::S1,
+                                ),
+                                egui::Align2::LEFT_TOP,
+                                &img.alt,
+                                tokens::TYPE_CAPTION.font_id(),
+                                pal.meta,
+                            );
+                        }
+                    } else {
+                        // Small inline image, centred on the
+                        // line so it stretches it as little
+                        // as possible.
+                        let avail = row.shrink2(egui::vec2(0.0, tokens::S1));
+                        let scale = (avail.width() / size[0].max(1) as f32)
+                            .min(avail.height() / size[1].max(1) as f32)
+                            .min(1.0);
+                        let draw_size = egui::vec2(
+                            size[0] as f32 * scale,
+                            size[1] as f32 * scale,
+                        );
+                        let draw = Rect::from_center_size(
+                            egui::pos2(
+                                row.left() + draw_size.x / 2.0,
+                                row.center().y,
+                            ),
+                            draw_size,
+                        );
+                        paint_rounded(ui, draw);
                     }
                 }
                 None => {
@@ -4567,7 +5123,7 @@ mod tests {
         assert_eq!(lines[4], "✓ done task");
         assert_eq!(lines[5], "| quote");
         assert_eq!(lines[6], "■ alt");
-        assert_eq!(lines[7], "A   │ B  "); // table grid, min column width 3
+        assert_eq!(lines[7], "\u{a0}\u{a0}"); // table placeholder row; overlay paints the grid
         assert_eq!(lines[9], "नेपाली तत्त्व");
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(*d.map.last().unwrap(), SRC.chars().count());
@@ -4761,24 +5317,35 @@ mod tests {
         let folded = HashSet::new();
         let existing = HashSet::new();
         let d = build_display(src, 0, &opts(&folded, &existing));
-        let lines: Vec<&str> = d.text.lines().collect();
-        // Columns align: │ at the same char index every row.
-        let pipes: Vec<Vec<usize>> = lines[1..5]
-            .iter()
-            .map(|l| l.chars().enumerate().filter(|(_, c)| *c == '│' || *c == '┼').map(|(i, _)| i).collect())
-            .collect();
-        assert!(pipes.windows(2).all(|w| w[0] == w[1]), "{lines:?}");
-        assert!(lines[2].contains('┼'));
-        // Right-aligned Age, centre-aligned City.
-        assert!(lines[3].contains("  9"), "{:?}", lines[3]);
+        // Rendered rows are placeholders; the overlay
+        // paints cells at exact shared column widths.
         assert_eq!(d.table_rows.len(), 4);
         assert!(d.table_rows[0].head && d.table_rows[1].sep);
+        let cell_text = |row: usize, col: usize| -> String {
+            d.table_rows[row].cells[col]
+                .segments
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect()
+        };
+        assert_eq!(cell_text(0, 0), "Name");
+        assert_eq!(cell_text(3, 0), "Bishant");
+        assert_eq!(d.table_rows[2].cells[1].align, Align::Right);
+        assert_eq!(d.table_rows[2].cells[2].align, Align::Center);
+        // Column widths sum exactly to the column width
+        // and are identical for every row of the block.
+        for trow in &d.table_rows {
+            let widths = table_col_widths(&trow.col_weights, 680.0);
+            assert_eq!(widths.len(), 3);
+            assert!((widths.iter().sum::<f32>() - 680.0).abs() < 0.01);
+            assert!(widths.iter().all(|w| *w >= 64.0));
+        }
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
         // Cursor row shows raw Markdown; others stay grid.
         let d2 = build_display(src, 3, &opts(&folded, &existing));
         let lines2: Vec<&str> = d2.text.lines().collect();
         assert_eq!(lines2[3], "| Al | 9 | KTM |");
-        assert!(lines2[4].contains('│'));
+        assert_eq!(lines2[4], "\u{a0}\u{a0}\u{a0}");
         // Cell edit on the raw row rewrites only that row:
         // type "ex" after "Al" in display, sync to source.
         let pos = d2.text.chars().collect::<Vec<_>>()
@@ -4800,17 +5367,87 @@ mod tests {
     }
 
     #[test]
-    fn table_wide_cell_truncates_in_grid_not_source() {
-        let long = "x".repeat(60);
-        let src = format!("| A | B |\n| --- | --- |\n| {long} | y |");
+    fn table_wide_cell_wraps_in_grid_not_source() {
+        let long = "word ".repeat(30);
+        let src = format!("| A | B |\n| --- | --- |\n| {} | y |", long.trim());
         let folded = HashSet::new();
         let existing = HashSet::new();
         let d = build_display(&src, 0, &opts(&folded, &existing));
-        let row = d.text.lines().nth(2).unwrap();
-        assert!(row.contains('…'), "{row:?}");
-        assert!(row.chars().count() <= 40, "{row:?}");
+        // Full cell text is kept for the overlay (it wraps
+        // at the column width); source is untouched.
+        let cell: String = d.table_rows[2].cells[0]
+            .segments
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert_eq!(cell, long.trim());
+        let (same, _) = apply_display_edit(&src, &d, &d.text.clone(), 0);
+        assert_eq!(same, src);
         let d2 = build_display(&src, 2, &opts(&folded, &existing));
-        assert!(d2.text.lines().nth(2).unwrap().contains(&long));
+        assert!(d2.text.lines().nth(2).unwrap().contains(long.trim()));
+    }
+
+    #[test]
+    fn document_rhythm_and_list_indent() {
+        // Headless layout with the app's named families
+        // bound to egui defaults (reserve test pattern).
+        let pal = crate::theme::palette(true);
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let prop = fonts.families[&egui::FontFamily::Proportional].clone();
+        for name in ["Paragraph", "Paragraph-Bold", "Paragraph-Italic"] {
+            fonts.families.insert(egui::FontFamily::Name(name.into()), prop.clone());
+        }
+        ctx.set_fonts(fonts);
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let layout = |src: &str, cursor: usize, wrap: f32| {
+            let d = build_display(src, cursor, &opts(&folded, &existing));
+            let mut rows: Vec<(f32, f32, String)> = Vec::new();
+            let mut total = 0.0;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let g = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None, &[]);
+                    total = g.size().y;
+                    for row in &g.rows {
+                        rows.push((
+                            row.rect.height(),
+                            row.glyphs.first().map(|g| g.pos.x).unwrap_or(-1.0),
+                            row.glyphs.iter().map(|g| g.chr).collect(),
+                        ));
+                    }
+                });
+            });
+            (d, rows, total)
+        };
+        // 12px between paragraphs (blank line), 32px
+        // above a heading, 12px below it.
+        let (_, rows, _) = layout("Para one\n\nPara two\n\n## Head\n\nBody", 99, 680.0);
+        let heights: Vec<f32> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(heights, vec![26.0, 12.0, 26.0, 32.0, 28.0, 12.0, 26.0], "{rows:?}");
+        // Touching blocks get the same space with no
+        // blank line; list items stay tight.
+        let (_, rows, _) = layout("Para\n## Head\nBody\n- one\n- two\nAfter", 99, 680.0);
+        let heights: Vec<f32> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(heights, vec![58.0, 40.0, 38.0, 26.0, 38.0, 26.0], "{rows:?}");
+        // 24px indent per list level; content starts at
+        // (level + 1) * 24 for bullet, number, checkbox.
+        let (d, rows, _) = layout("- top\n  - nested\n    1. deep\n- [ ] task", 99, 680.0);
+        assert_eq!(d.lists.len(), 4);
+        assert_eq!(d.lists.iter().map(|l| l.level).collect::<Vec<_>>(), vec![0, 1, 2, 0]);
+        assert_eq!(d.checkboxes.len(), 1);
+        assert_eq!(d.checkboxes[0].level, 0);
+        // Marker x positions: 0, 24, 48, 0.
+        let marker_x: Vec<f32> = rows.iter().map(|r| r.1).collect();
+        assert_eq!(marker_x, vec![0.0, 24.0, 48.0, 0.0], "{rows:?}");
+        // Whole-image geometry: max column width, caption
+        // below; small images never upscale; height cap.
+        assert_eq!(whole_image_geometry([1360, 720], 680.0, true), (680.0, 360.0, 380.0));
+        assert_eq!(whole_image_geometry([200, 100], 680.0, false), (200.0, 100.0, 100.0));
+        let (w, h, _) = whole_image_geometry([600, 1200], 680.0, false);
+        assert_eq!((w, h), (240.0, 480.0));
+        // Inline image stretches its line to 40px at most.
+        assert_eq!(INLINE_IMAGE_H, 40.0);
     }
 
     #[test]
@@ -4868,7 +5505,7 @@ mod tests {
             let mut h = 0.0;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None).size().y;
+                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None, &[]).size().y;
                 });
             });
             h
@@ -4885,7 +5522,7 @@ mod tests {
             let mut h = 0.0;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None).size().y;
+                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None, &[]).size().y;
                 });
             });
             h
@@ -4896,6 +5533,8 @@ mod tests {
             heights2[0], heights2[1]
         );
     }
+
+
 
 
     #[test]

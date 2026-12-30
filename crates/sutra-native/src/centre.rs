@@ -478,7 +478,7 @@ impl SutraApp {
     }
 
     /// One editor scroll pane: 16px between text and scrollbar,
-    /// 24px bottom padding (skill §3). `offset` is a one-shot
+    /// 48px after the last line (Part 4). `offset` is a one-shot
     /// scroll position (split sync); passing it every frame would
     /// fight the user's own scrolling, so callers pass it only
     /// when the other pane moved. Returns (offset, max offset).
@@ -504,7 +504,7 @@ impl SutraApp {
                 })
                 .show(ui, |ui| {
                     body(ui);
-                    ui.add_space(tokens::S6);
+                    ui.add_space(tokens::DOC_BOTTOM_PAD);
                 });
         });
         let max = (out.content_size.y - out.inner_rect.height()).max(0.0);

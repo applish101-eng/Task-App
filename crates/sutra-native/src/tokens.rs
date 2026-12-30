@@ -137,6 +137,19 @@ pub const VAULT_ROW_H: f32 = CONTROL_H + S2;
 /// Note page header (Part C Step 3): centred column, cover
 /// 200 high, 56px icon overlapping the cover's bottom edge.
 pub const NOTE_COLUMN_W: f32 = 680.0;
+/// Document rhythm (Part 4): reading column max 680px
+/// centred in the centre area; 24px indent per list level
+/// (marker slot 24px = 16px checkbox + 8px gap); 12px
+/// between paragraphs/blocks; 32px above headings; 48px
+/// after the last line; table cell padding 8x12px; image
+/// corner radius 8px, caption below the image.
+pub const DOC_LIST_INDENT: f32 = S6;
+pub const DOC_BLOCK_GAP: f32 = S3;
+pub const DOC_HEADING_GAP: f32 = S8;
+pub const DOC_BOTTOM_PAD: f32 = 48.0;
+pub const TABLE_CELL_PAD_X: f32 = S3;
+pub const TABLE_CELL_PAD_Y: f32 = S2;
+pub const IMAGE_RADIUS: f32 = RADIUS_CONTROL;
 /// Block-controls gutter (Part C Step 4): two 28px hit
 /// targets (+ and drag handle) with a 4px gap, reserved at
 /// the note column's left so hover controls never move text.
