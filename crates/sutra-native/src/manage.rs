@@ -22,6 +22,7 @@ use eframe::egui::{self, RichText};
 
 use crate::app::{SidePanelKind, SutraApp, TabView};
 use crate::components;
+use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::tokens;
 
@@ -504,10 +505,10 @@ impl SutraApp {
                         self.manage.edit_label = Some((label.id.clone(), kind.to_string(), label.name.clone()));
                     }
                 }
-                if components::ghost_button(ui, pal, "↑").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() {
                     if let Some(db) = &self.db { let _ = db.move_label(&label.id, -1); }
                 }
-                if components::ghost_button(ui, pal, "↓").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowDown, "Move down", false).clicked() {
                     if let Some(db) = &self.db { let _ = db.move_label(&label.id, 1); }
                 }
                 if components::ghost_button(ui, pal, "Delete…").clicked() {
@@ -593,11 +594,11 @@ impl SutraApp {
                         self.manage.edit_preset = Some((preset.id.clone(), preset.name.clone(), preset.minutes.to_string()));
                     }
                 }
-                if components::ghost_button(ui, pal, "↑").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() {
                     if let Some(db) = &self.db { let _ = db.move_timer_preset(&preset.id, -1); }
                     self.refresh_timer_presets();
                 }
-                if components::ghost_button(ui, pal, "↓").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowDown, "Move down", false).clicked() {
                     if let Some(db) = &self.db { let _ = db.move_timer_preset(&preset.id, 1); }
                     self.refresh_timer_presets();
                 }
@@ -650,14 +651,14 @@ impl SutraApp {
                     if hidden { self.manage.nav_hidden.remove(id); } else { self.manage.nav_hidden.insert(id.clone()); }
                     self.layout_dirty = true;
                 }
-                if components::ghost_button(ui, pal, "↑").clicked() && i > 0 {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() && i > 0 {
                     self.push_nav_undo("Reordered sidebar rows");
                     let mut order = self.manage.nav_order_or_default();
                     order.swap(i, i - 1);
                     self.manage.nav_order = order;
                     self.layout_dirty = true;
                 }
-                if components::ghost_button(ui, pal, "↓").clicked() && i + 1 < order.len() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowDown, "Move down", false).clicked() && i + 1 < order.len() {
                     self.push_nav_undo("Reordered sidebar rows");
                     let mut order = self.manage.nav_order_or_default();
                     order.swap(i, i + 1);
@@ -709,7 +710,7 @@ impl SutraApp {
                     self.layout_dirty = true;
                     self.push_undo(UndoAction::RestorePanels { stack: before, label: format!("{} panel {}", if shown { "Hid" } else { "Showed" }, kind.label()) });
                 }
-                if components::ghost_button(ui, pal, "↑").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() {
                     if let Some(pos) = self.panel_stack.iter().position(|k| *k == kind) {
                         if pos > 0 {
                             let before = self.panel_stack.clone();
@@ -719,7 +720,7 @@ impl SutraApp {
                         }
                     }
                 }
-                if components::ghost_button(ui, pal, "↓").clicked() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowDown, "Move down", false).clicked() {
                     if let Some(pos) = self.panel_stack.iter().position(|k| *k == kind) {
                         if pos + 1 < self.panel_stack.len() {
                             let before = self.panel_stack.clone();
@@ -751,13 +752,13 @@ impl SutraApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("Pinned: {rel}")).size(tokens::TYPE_UI.size).color(pal.text));
-                if components::ghost_button(ui, pal, "↑").clicked() && i > 0 {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() && i > 0 {
                     let before = self.widgets.pinned.clone();
                     self.widgets.pinned.swap(i, i - 1);
                     self.widgets_dirty = true;
                     self.push_undo(UndoAction::RestorePinned { pinned: before, label: "Reordered pinned".into() });
                 }
-                if components::ghost_button(ui, pal, "↓").clicked() && i + 1 < pinned.len() {
+                if components::icon_button_compact(ui, pal, Icon::ArrowDown, "Move down", false).clicked() && i + 1 < pinned.len() {
                     let before = self.widgets.pinned.clone();
                     self.widgets.pinned.swap(i, i + 1);
                     self.widgets_dirty = true;
@@ -900,7 +901,7 @@ impl SutraApp {
                         self.layout_dirty = true;
                     }
                 }
-                if components::ghost_button(ui, pal, "↑").clicked() && i > 0 {
+                if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() && i > 0 {
                     let before = self.manage.saved_backgrounds.clone();
                     self.manage.saved_backgrounds.swap(i, i - 1);
                     self.layout_dirty = true;
@@ -1048,7 +1049,7 @@ impl SutraApp {
                             ui.spacing_mut().item_spacing.x = tokens::S2;
                             ui.label(RichText::new(&label).size(tokens::TYPE_UI.size).color(pal.text));
                             if components::secondary_button(ui, &pal, "Undo").clicked() { undo = true; }
-                            if components::ghost_button(ui, &pal, "✕").clicked() { dismiss = true; }
+                            if components::icon_button_compact(ui, &pal, Icon::X, "Dismiss", false).clicked() { dismiss = true; }
                         });
                     });
             });

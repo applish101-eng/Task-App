@@ -651,47 +651,133 @@ pub struct LucideDef {
     pub name: &'static str,
     pub label: &'static str,
     pub keywords: &'static str,
+    pub category: &'static str,
 }
 
+/// Picker categories, in chip order (icon refresh).
+pub const LUCIDE_CATEGORIES: &[&str] =
+    &["Essentials", "Work", "Life", "Media", "Symbols"];
+
 pub const LUCIDE_PICKER: &[LucideDef] = &[
-    LucideDef { name: "star", label: "Star", keywords: "favourite favorite" },
-    LucideDef { name: "heart", label: "Heart", keywords: "love like" },
-    LucideDef { name: "rocket", label: "Rocket", keywords: "launch ship" },
-    LucideDef { name: "lightbulb", label: "Lightbulb", keywords: "idea" },
-    LucideDef { name: "target", label: "Target", keywords: "goal focus" },
-    LucideDef { name: "trophy", label: "Trophy", keywords: "win award" },
-    LucideDef { name: "flag", label: "Flag", keywords: "milestone mark" },
-    LucideDef { name: "bookmark", label: "Bookmark", keywords: "save" },
-    LucideDef { name: "pin", label: "Pin", keywords: "important" },
-    LucideDef { name: "zap", label: "Zap", keywords: "energy fast" },
-    LucideDef { name: "sparkles", label: "Sparkles", keywords: "magic new" },
-    LucideDef { name: "book", label: "Book", keywords: "read study" },
-    LucideDef { name: "page", label: "Note", keywords: "file document page" },
-    LucideDef { name: "folder", label: "Folder", keywords: "files" },
-    LucideDef { name: "briefcase", label: "Briefcase", keywords: "work job" },
-    LucideDef { name: "calendar", label: "Calendar", keywords: "date plan" },
-    LucideDef { name: "clock", label: "Clock", keywords: "time" },
-    LucideDef { name: "timer", label: "Timer", keywords: "focus pomodoro" },
-    LucideDef { name: "tasks", label: "To Do", keywords: "check list task" },
-    LucideDef { name: "board", label: "Kanban", keywords: "board columns" },
-    LucideDef { name: "home", label: "Home", keywords: "house" },
-    LucideDef { name: "leaf", label: "Leaf", keywords: "nature grow" },
-    LucideDef { name: "sun", label: "Sun", keywords: "day light" },
-    LucideDef { name: "moon", label: "Moon", keywords: "night" },
-    LucideDef { name: "coffee", label: "Coffee", keywords: "drink break" },
-    LucideDef { name: "globe", label: "Globe", keywords: "world travel" },
-    LucideDef { name: "map-pin", label: "Map pin", keywords: "place location" },
-    LucideDef { name: "palette", label: "Palette", keywords: "art design colour color" },
-    LucideDef { name: "camera", label: "Camera", keywords: "photo image" },
-    LucideDef { name: "image", label: "Image", keywords: "picture photo" },
-    LucideDef { name: "music", label: "Music", keywords: "song audio" },
-    LucideDef { name: "code", label: "Code", keywords: "develop program" },
-    LucideDef { name: "layers", label: "Layers", keywords: "stack system" },
-    LucideDef { name: "search", label: "Search", keywords: "find" },
-    LucideDef { name: "eye", label: "Eye", keywords: "view watch" },
-    LucideDef { name: "gear", label: "Gear", keywords: "settings system" },
-    LucideDef { name: "sync", label: "Sync", keywords: "refresh update" },
-    LucideDef { name: "trash", label: "Trash", keywords: "delete bin" },
+    LucideDef { name: "star", label: "Star", keywords: "favourite favorite" , category: "Essentials" },
+    LucideDef { name: "heart", label: "Heart", keywords: "love like" , category: "Essentials" },
+    LucideDef { name: "rocket", label: "Rocket", keywords: "launch ship" , category: "Work" },
+    LucideDef { name: "lightbulb", label: "Lightbulb", keywords: "idea" , category: "Work" },
+    LucideDef { name: "target", label: "Target", keywords: "goal focus" , category: "Essentials" },
+    LucideDef { name: "trophy", label: "Trophy", keywords: "win award" , category: "Essentials" },
+    LucideDef { name: "flag", label: "Flag", keywords: "milestone mark" , category: "Essentials" },
+    LucideDef { name: "bookmark", label: "Bookmark", keywords: "save" , category: "Essentials" },
+    LucideDef { name: "pin", label: "Pin", keywords: "important" , category: "Essentials" },
+    LucideDef { name: "zap", label: "Zap", keywords: "energy fast" , category: "Essentials" },
+    LucideDef { name: "sparkles", label: "Sparkles", keywords: "magic new" , category: "Essentials" },
+    LucideDef { name: "book", label: "Book", keywords: "read study" , category: "Work" },
+    LucideDef { name: "page", label: "Note", keywords: "file document page" , category: "Essentials" },
+    LucideDef { name: "folder", label: "Folder", keywords: "files" , category: "Essentials" },
+    LucideDef { name: "briefcase", label: "Briefcase", keywords: "work job" , category: "Work" },
+    LucideDef { name: "calendar", label: "Calendar", keywords: "date plan" , category: "Work" },
+    LucideDef { name: "clock", label: "Clock", keywords: "time" , category: "Work" },
+    LucideDef { name: "timer", label: "Timer", keywords: "focus pomodoro" , category: "Work" },
+    LucideDef { name: "tasks", label: "To Do", keywords: "check list task" , category: "Work" },
+    LucideDef { name: "board", label: "Kanban", keywords: "board columns" , category: "Work" },
+    LucideDef { name: "home", label: "Home", keywords: "house" , category: "Essentials" },
+    LucideDef { name: "leaf", label: "Leaf", keywords: "nature grow" , category: "Life" },
+    LucideDef { name: "sun", label: "Sun", keywords: "day light" , category: "Life" },
+    LucideDef { name: "moon", label: "Moon", keywords: "night" , category: "Life" },
+    LucideDef { name: "coffee", label: "Coffee", keywords: "drink break" , category: "Life" },
+    LucideDef { name: "globe", label: "Globe", keywords: "world travel" , category: "Life" },
+    LucideDef { name: "map-pin", label: "Map pin", keywords: "place location" , category: "Life" },
+    LucideDef { name: "palette", label: "Palette", keywords: "art design colour color" , category: "Media" },
+    LucideDef { name: "camera", label: "Camera", keywords: "photo image" , category: "Media" },
+    LucideDef { name: "image", label: "Image", keywords: "picture photo" , category: "Media" },
+    LucideDef { name: "music", label: "Music", keywords: "song audio" , category: "Media" },
+    LucideDef { name: "code", label: "Code", keywords: "develop program" , category: "Media" },
+    LucideDef { name: "layers", label: "Layers", keywords: "stack system" , category: "Work" },
+    LucideDef { name: "search", label: "Search", keywords: "find" , category: "Essentials" },
+    LucideDef { name: "eye", label: "Eye", keywords: "view watch" , category: "Essentials" },
+    LucideDef { name: "gear", label: "Gear", keywords: "settings system" , category: "Essentials" },
+    LucideDef { name: "sync", label: "Sync", keywords: "refresh update" , category: "Essentials" },
+    LucideDef { name: "trash", label: "Trash", keywords: "delete bin" , category: "Essentials" },
+    LucideDef { name: "check", label: "Check", keywords: "done tick yes", category: "Essentials" },
+    LucideDef { name: "arrow-up", label: "Arrow up", keywords: "up move", category: "Essentials" },
+    LucideDef { name: "arrow-down", label: "Arrow down", keywords: "down move", category: "Essentials" },
+    LucideDef { name: "arrow-left", label: "Arrow left", keywords: "back left", category: "Essentials" },
+    LucideDef { name: "arrow-right", label: "Arrow right", keywords: "next right", category: "Essentials" },
+    LucideDef { name: "pencil", label: "Pencil", keywords: "edit write draw", category: "Essentials" },
+    LucideDef { name: "archive", label: "Archive", keywords: "box store", category: "Essentials" },
+    LucideDef { name: "download", label: "Download", keywords: "save import", category: "Essentials" },
+    LucideDef { name: "upload", label: "Upload", keywords: "send export", category: "Essentials" },
+    LucideDef { name: "bell", label: "Bell", keywords: "reminder alert notify", category: "Essentials" },
+    LucideDef { name: "lock", label: "Lock", keywords: "private secure", category: "Essentials" },
+    LucideDef { name: "shield", label: "Shield", keywords: "safe security", category: "Essentials" },
+    LucideDef { name: "info", label: "Info", keywords: "about help", category: "Essentials" },
+    LucideDef { name: "user", label: "User", keywords: "person me", category: "Essentials" },
+    LucideDef { name: "users", label: "Users", keywords: "people team group", category: "Essentials" },
+    LucideDef { name: "mail", label: "Mail", keywords: "email message", category: "Essentials" },
+    LucideDef { name: "message", label: "Message", keywords: "chat comment talk", category: "Essentials" },
+    LucideDef { name: "share", label: "Share", keywords: "send share", category: "Essentials" },
+    LucideDef { name: "external", label: "External link", keywords: "open link out", category: "Essentials" },
+    LucideDef { name: "undo", label: "Undo", keywords: "back revert", category: "Essentials" },
+    LucideDef { name: "redo", label: "Redo", keywords: "forward again", category: "Essentials" },
+    LucideDef { name: "key", label: "Key", keywords: "access unlock", category: "Essentials" },
+    LucideDef { name: "compass", label: "Compass", keywords: "direction explore", category: "Essentials" },
+    LucideDef { name: "clipboard", label: "Clipboard", keywords: "copy paste list", category: "Work" },
+    LucideDef { name: "notebook", label: "Notebook", keywords: "journal notes", category: "Work" },
+    LucideDef { name: "file", label: "File", keywords: "document page", category: "Work" },
+    LucideDef { name: "folder-open", label: "Folder open", keywords: "files open", category: "Work" },
+    LucideDef { name: "chart", label: "Chart", keywords: "data graph analytics", category: "Work" },
+    LucideDef { name: "trending", label: "Trending up", keywords: "growth increase", category: "Work" },
+    LucideDef { name: "wallet", label: "Wallet", keywords: "money finance", category: "Work" },
+    LucideDef { name: "card", label: "Card", keywords: "pay money bank", category: "Work" },
+    LucideDef { name: "graduation", label: "Graduation", keywords: "study school degree", category: "Work" },
+    LucideDef { name: "award", label: "Award", keywords: "win prize medal", category: "Work" },
+    LucideDef { name: "building", label: "Building", keywords: "office company", category: "Work" },
+    LucideDef { name: "shopping", label: "Shopping", keywords: "buy bag store", category: "Work" },
+    LucideDef { name: "calendar-check", label: "Calendar check", keywords: "date done plan", category: "Work" },
+    LucideDef { name: "list-todo", label: "To-do list", keywords: "tasks check list", category: "Work" },
+    LucideDef { name: "flame", label: "Flame", keywords: "fire hot streak", category: "Life" },
+    LucideDef { name: "utensils", label: "Utensils", keywords: "food eat meal", category: "Life" },
+    LucideDef { name: "dumbbell", label: "Dumbbell", keywords: "gym fitness exercise", category: "Life" },
+    LucideDef { name: "car", label: "Car", keywords: "drive travel", category: "Life" },
+    LucideDef { name: "plane", label: "Plane", keywords: "flight travel fly", category: "Life" },
+    LucideDef { name: "mountain", label: "Mountain", keywords: "peak travel nature", category: "Life" },
+    LucideDef { name: "tree", label: "Tree", keywords: "nature forest", category: "Life" },
+    LucideDef { name: "flower", label: "Flower", keywords: "spring nature", category: "Life" },
+    LucideDef { name: "gift", label: "Gift", keywords: "present birthday", category: "Life" },
+    LucideDef { name: "cake", label: "Cake", keywords: "birthday celebrate", category: "Life" },
+    LucideDef { name: "cat", label: "Cat", keywords: "animal pet", category: "Life" },
+    LucideDef { name: "dog", label: "Dog", keywords: "animal pet", category: "Life" },
+    LucideDef { name: "heart-pulse", label: "Heart pulse", keywords: "health fitness", category: "Life" },
+    LucideDef { name: "bed", label: "Bed", keywords: "sleep rest", category: "Life" },
+    LucideDef { name: "shirt", label: "Shirt", keywords: "clothes wear", category: "Life" },
+    LucideDef { name: "backpack", label: "Backpack", keywords: "travel bag school", category: "Life" },
+    LucideDef { name: "tent", label: "Tent", keywords: "camp outdoors", category: "Life" },
+    LucideDef { name: "ship", label: "Ship", keywords: "boat travel sea", category: "Life" },
+    LucideDef { name: "train", label: "Train", keywords: "travel rail", category: "Life" },
+    LucideDef { name: "umbrella", label: "Umbrella", keywords: "rain weather", category: "Life" },
+    LucideDef { name: "wind", label: "Wind", keywords: "weather air", category: "Life" },
+    LucideDef { name: "cloud", label: "Cloud", keywords: "weather sky", category: "Life" },
+    LucideDef { name: "snowflake", label: "Snowflake", keywords: "winter cold", category: "Life" },
+    LucideDef { name: "thermometer", label: "Thermometer", keywords: "temperature weather", category: "Life" },
+    LucideDef { name: "video", label: "Video", keywords: "film record camera", category: "Media" },
+    LucideDef { name: "mic", label: "Microphone", keywords: "audio record voice", category: "Media" },
+    LucideDef { name: "headphones", label: "Headphones", keywords: "audio music listen", category: "Media" },
+    LucideDef { name: "phone", label: "Phone", keywords: "mobile device", category: "Media" },
+    LucideDef { name: "laptop", label: "Laptop", keywords: "computer device", category: "Media" },
+    LucideDef { name: "monitor", label: "Monitor", keywords: "screen computer", category: "Media" },
+    LucideDef { name: "wifi", label: "Wi-Fi", keywords: "internet wireless", category: "Media" },
+    LucideDef { name: "database", label: "Database", keywords: "data storage", category: "Media" },
+    LucideDef { name: "cpu", label: "Chip", keywords: "computer processor", category: "Media" },
+    LucideDef { name: "printer", label: "Printer", keywords: "print paper", category: "Media" },
+    LucideDef { name: "film", label: "Film", keywords: "movie video", category: "Media" },
+    LucideDef { name: "gamepad", label: "Gamepad", keywords: "game play", category: "Media" },
+    LucideDef { name: "pen-tool", label: "Pen tool", keywords: "design draw vector", category: "Media" },
+    LucideDef { name: "brush", label: "Brush", keywords: "paint art design", category: "Media" },
+    LucideDef { name: "scissors", label: "Scissors", keywords: "cut craft", category: "Media" },
+    LucideDef { name: "wand", label: "Wand", keywords: "magic ai sparkles", category: "Media" },
+    LucideDef { name: "hash", label: "Hash", keywords: "tag number", category: "Symbols" },
+    LucideDef { name: "at", label: "At sign", keywords: "mention email", category: "Symbols" },
+    LucideDef { name: "percent", label: "Percent", keywords: "discount ratio", category: "Symbols" },
+    LucideDef { name: "dollar", label: "Dollar", keywords: "money price", category: "Symbols" },
 ];
 
 pub fn lucide_matches(def: &LucideDef, query: &str) -> bool {
@@ -700,6 +786,7 @@ pub fn lucide_matches(def: &LucideDef, query: &str) -> bool {
         || def.name.contains(&q)
         || def.label.to_lowercase().contains(&q)
         || def.keywords.contains(&q)
+        || def.category.to_lowercase().contains(&q)
 }
 
 
@@ -934,6 +1021,30 @@ pub fn file_stamp(path: &Path) -> Option<(u64, u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lucide_picker_catalog_resolves_and_covers_categories() {
+        // Icon refresh: 38 before, 119 now, every entry
+        // resolves to a glyph and sits in a named category.
+        assert_eq!(LUCIDE_PICKER.len(), 119);
+        for def in LUCIDE_PICKER {
+            assert!(
+                crate::icons::Icon::from_name(def.name).is_some(),
+                "picker icon {} has no glyph",
+                def.name
+            );
+            assert!(LUCIDE_CATEGORIES.contains(&def.category), "{}", def.name);
+        }
+        for cat in LUCIDE_CATEGORIES {
+            assert!(
+                LUCIDE_PICKER.iter().filter(|d| d.category == *cat).count() >= 4,
+                "category {cat} too thin"
+            );
+        }
+        assert!(LUCIDE_PICKER
+            .iter()
+            .any(|d| d.name == "cat" && lucide_matches(d, "animal")));
+    }
 
     #[test]
     fn frontmatter_round_trip_preserves_other_keys_and_body() {

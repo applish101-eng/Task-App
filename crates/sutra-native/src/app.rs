@@ -436,6 +436,9 @@ pub struct IconPicker {
     pub target: IconTarget,
     pub tab: usize, // 0 Emoji, 1 Icons, 2 Upload
     pub query: String,
+    /// Icons-tab category chip; None = All. Typing a search
+    /// searches every category (icon refresh).
+    pub category: Option<&'static str>,
     pub lucide_color: egui::Color32,
     pub focus_search: bool,
     pub error: Option<String>,

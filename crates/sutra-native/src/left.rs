@@ -315,14 +315,10 @@ fn note_row(
                     }
                     for (dest, label) in dests {
                         let here = dest == current_folder;
-                        let text = if here {
-                            format!("✓ {label}")
-                        } else {
-                            label
-                        };
-                        if ui
-                            .add_enabled(!here, egui::Button::new(text))
-                            .clicked()
+                        if crate::components::check_menu_button(
+                            ui, pal, here, &label, !here,
+                        )
+                        .clicked()
                         {
                             it.move_entry =
                                 Some((rel_owned.clone(), dest));
@@ -879,17 +875,33 @@ impl SutraApp {
                                             );
                                         }
                                     }
+                                    if is_current {
+                                        icons::paint(
+                                            ui.painter(),
+                                            Icon::Check,
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    rect.left() + tokens::S2,
+                                                    rect.top() + tokens::S1 + 2.0,
+                                                ),
+                                                egui::vec2(
+                                                    icons::ICON_SM,
+                                                    icons::ICON_SM,
+                                                ),
+                                            ),
+                                            pal.accent,
+                                        );
+                                    }
                                     ui.painter().text(
                                         egui::pos2(
-                                            rect.left() + tokens::S2,
+                                            rect.left()
+                                                + tokens::S2
+                                                + icons::ICON_SM
+                                                + tokens::S1,
                                             rect.top() + tokens::S1,
                                         ),
                                         Align2::LEFT_TOP,
-                                        if is_current {
-                                            format!("✓ {name}")
-                                        } else {
-                                            name
-                                        },
+                                        name,
                                         tokens::TYPE_UI.font_id(),
                                         pal.text,
                                     );

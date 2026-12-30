@@ -1199,8 +1199,15 @@ impl SutraApp {
                                 }
                                 ui.menu_button("Colour", |ui| {
                                     for choice in crate::manage::COLOUR_CHOICES {
-                                        let mark = if col.color.as_deref() == Some(choice) { "✓ " } else { "" };
-                                        if ui.button(format!("{mark}{choice}")).clicked() {
+                                        if crate::components::check_menu_button(
+                                            ui,
+                                            pal,
+                                            col.color.as_deref() == Some(choice),
+                                            choice,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
                                             it.recolour_col = Some((col.id.clone(), Some(choice.to_string())));
                                             ui.close_menu();
                                         }

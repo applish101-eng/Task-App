@@ -477,6 +477,17 @@ pub fn chip_button_capped(
 /// Click-and-drag sense so callers can context-menu it and
 /// read its rect as a drop zone.
 pub fn filter_chip_width(ui: &Ui, label: &str, count: Option<usize>) -> f32 {
+    filter_chip_width_icon(ui, label, count, false)
+}
+
+/// Chip width with an optional leading 14px icon slot
+/// (folder icons on All notes chips, icon refresh).
+pub fn filter_chip_width_icon(
+    ui: &Ui,
+    label: &str,
+    count: Option<usize>,
+    icon_slot: bool,
+) -> f32 {
     let font = tokens::TYPE_CAPTION.font_id();
     let label_w = ui
         .fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE))
@@ -492,6 +503,7 @@ pub fn filter_chip_width(ui: &Ui, label: &str, count: Option<usize>) -> f32 {
         None => 0.0,
     };
     label_w + count_w + 2.0 * tokens::S2
+        + if icon_slot { crate::icons::ICON_SM + tokens::S1 } else { 0.0 }
 }
 
 pub fn filter_chip(
@@ -503,7 +515,23 @@ pub fn filter_chip(
     drop_target: bool,
     max_w: f32,
 ) -> Response {
-    let w = filter_chip_width(ui, label, count).min(max_w.max(48.0));
+    filter_chip_icon(ui, pal, label, count, selected, drop_target, max_w, false)
+}
+
+/// Filter chip reserving a leading icon slot; the caller
+/// paints the icon value into `chip_icon_rect(resp.rect)`.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_chip_icon(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    drop_target: bool,
+    max_w: f32,
+    icon_slot: bool,
+) -> Response {
+    let w = filter_chip_width_icon(ui, label, count, icon_slot).min(max_w.max(48.0));
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(w, tokens::CHIP_H), Sense::click_and_drag());
     let fill = if drop_target {
@@ -561,14 +589,15 @@ pub fn filter_chip(
             ..Default::default()
         },
     );
-    job.wrap.max_width = (rect.width() - 2.0 * tokens::S2 - count_w).max(12.0);
+    let icon_w = if icon_slot { crate::icons::ICON_SM + tokens::S1 } else { 0.0 };
+    job.wrap.max_width = (rect.width() - 2.0 * tokens::S2 - count_w - icon_w).max(12.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter().galley(
         egui::pos2(
-            rect.left() + tokens::S2,
+            rect.left() + tokens::S2 + icon_w,
             rect.center().y - tokens::TYPE_CAPTION.line_height / 2.0,
         ),
         galley,
@@ -587,6 +616,42 @@ pub fn filter_chip(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Context-menu row with a Lucide check mark slot (icon
+/// refresh: replaces the text "✓" prefix). The slot is
+/// always reserved so labels share one left edge.
+pub fn check_menu_button(
+    ui: &mut Ui,
+    pal: &Palette,
+    checked: bool,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens::S1;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+            Sense::hover(),
+        );
+        if checked {
+            icons::paint(ui.painter(), Icon::Check, rect, pal.accent);
+        }
+        clicked = Some(ui.add_enabled(enabled, egui::Button::new(label)));
+    });
+    clicked.expect("menu row drawn")
+}
+
+/// Leading icon slot inside a filter chip rect.
+pub fn chip_icon_rect(rect: Rect) -> Rect {
+    Rect::from_center_size(
+        egui::pos2(
+            rect.left() + tokens::S2 + crate::icons::ICON_SM / 2.0,
+            rect.center().y,
+        ),
+        egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+    )
 }
 
 /// The one shared single-line input (Final Phase 2): 32 high,

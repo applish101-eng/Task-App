@@ -887,6 +887,7 @@ impl SutraApp {
             target,
             tab: 0,
             query: String::new(),
+            category: None,
             lucide_color: tokens::color::WARM_CLAY,
             focus_search: true,
             error: None,
@@ -988,10 +989,24 @@ impl SutraApp {
                 self.open_icon_picker(IconTarget::Note(rel.to_string()));
                 if let Some(p) = &mut self.icon_picker {
                     p.tab = match v.as_str() {
-                        "icons" => 1,
                         "upload" => 2,
+                        _ if v == "icons"
+                            || v.starts_with("icons:")
+                            || v.starts_with("search:") =>
+                        {
+                            1
+                        }
                         _ => 0,
                     };
+                    if let Some(cat) = v.strip_prefix("icons:") {
+                        p.category = note_meta::LUCIDE_CATEGORIES
+                            .iter()
+                            .find(|c| **c == cat)
+                            .copied();
+                    }
+                    if let Some(q) = v.strip_prefix("search:") {
+                        p.query = q.to_string();
+                    }
                 }
             }
             if let Ok(v) = std::env::var("SUTRA_COVER_PICKER") {
@@ -1673,6 +1688,39 @@ impl SutraApp {
                     );
                 }
                 1 => {
+                    // Category chips (icon refresh): All +
+                    // categories; a typed search looks in
+                    // every category.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing =
+                            egui::vec2(tokens::S2, tokens::S2);
+                        let all = components::filter_chip(
+                            ui,
+                            &pal,
+                            "All",
+                            None,
+                            picker.category.is_none(),
+                            false,
+                            120.0,
+                        );
+                        if all.clicked() {
+                            picker.category = None;
+                        }
+                        for cat in note_meta::LUCIDE_CATEGORIES {
+                            let resp = components::filter_chip(
+                                ui,
+                                &pal,
+                                cat,
+                                None,
+                                picker.category == Some(cat),
+                                false,
+                                160.0,
+                            );
+                            if resp.clicked() {
+                                picker.category = Some(cat);
+                            }
+                        }
+                    });
                     // Warm colour row for the Lucide glyphs.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -1699,11 +1747,26 @@ impl SutraApp {
                             }
                         }
                     });
+                    let searching = !picker.query.trim().is_empty();
                     let items: Vec<&note_meta::LucideDef> =
                         note_meta::LUCIDE_PICKER
                             .iter()
-                            .filter(|d| note_meta::lucide_matches(d, &picker.query))
+                            .filter(|d| {
+                                note_meta::lucide_matches(d, &picker.query)
+                                    && (searching
+                                        || picker.category.is_none()
+                                        || picker.category == Some(d.category))
+                            })
                             .collect();
+                    ui.label(
+                        RichText::new(if searching {
+                            format!("{} icons in all categories", items.len())
+                        } else {
+                            format!("{} icons", items.len())
+                        })
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.muted),
+                    );
                     if items.is_empty() {
                         ui.label(
                             RichText::new("No icon matches.")
@@ -1715,7 +1778,7 @@ impl SutraApp {
                         let rows = items.len().div_ceil(cols);
                         egui::ScrollArea::vertical()
                             .id_salt("lucide_grid")
-                            .max_height(220.0)
+                            .max_height(168.0)
                             .auto_shrink([false, false])
                             .show_rows(
                                 ui,
@@ -1744,6 +1807,24 @@ impl SutraApp {
                                                         rect,
                                                         tokens::RADIUS_CONTROL,
                                                         pal.hover,
+                                                    );
+                                                }
+                                                if current
+                                                    .as_deref()
+                                                    .is_some_and(|c| {
+                                                        c.starts_with(&format!(
+                                                            "lucide:{}:",
+                                                            def.name
+                                                        ))
+                                                    })
+                                                {
+                                                    ui.painter().rect_stroke(
+                                                        rect.shrink(1.0),
+                                                        tokens::RADIUS_CONTROL,
+                                                        Stroke::new(
+                                                            1.5,
+                                                            pal.accent,
+                                                        ),
                                                     );
                                                 }
                                                 if let Some(icon) =

@@ -457,6 +457,7 @@ struct Intents {
     move_note: Option<(String, String)>,
     pin_toggle: Option<String>,
     restore_trash: Option<String>,
+    change_folder_icon: Option<String>,
     refresh: bool,
 }
 
@@ -1059,10 +1060,15 @@ impl SutraApp {
         }
         let avail = ui.available_width();
         let chip_max = (avail - tokens::S6).max(96.0);
+        let folder_icons = self.widgets.folder_icons.clone();
         let widths: Vec<f32> = chips
             .iter()
-            .map(|(_, label, count)| {
-                components::filter_chip_width(ui, label, Some(*count)).min(chip_max)
+            .map(|(value, label, count)| {
+                let has_icon = value
+                    .as_deref()
+                    .is_some_and(|f| !f.is_empty() && folder_icons.contains_key(f));
+                components::filter_chip_width_icon(ui, label, Some(*count), has_icon)
+                    .min(chip_max)
             })
             .collect();
         let more_label = "More";
@@ -1113,7 +1119,11 @@ impl SutraApp {
                             .iter()
                             .any(|(v, r)| v == value && r.contains(pos))
                     });
-                let resp = components::filter_chip(
+                let icon_value = value
+                    .as_deref()
+                    .filter(|f| !f.is_empty())
+                    .and_then(|f| folder_icons.get(f));
+                let resp = components::filter_chip_icon(
                     ui,
                     pal,
                     label,
@@ -1121,7 +1131,20 @@ impl SutraApp {
                     selected,
                     drop_target,
                     chip_max,
+                    icon_value.is_some(),
                 );
+                if let Some(icon_value) = icon_value {
+                    // Folder icon shows on its chip (icon
+                    // refresh); emoji/image/lucide alike.
+                    self.paint_icon_value(
+                        ui,
+                        components::chip_icon_rect(resp.rect),
+                        Some(icon_value),
+                        None,
+                        Icon::Folder,
+                        pal.secondary,
+                    );
+                }
                 st.chip_rects.push((value.clone(), resp.rect));
                 if resp.clicked() {
                     st.folder_filter = value.clone();
@@ -1161,6 +1184,10 @@ impl SutraApp {
                         }
                         if ui.button("Duplicate folder").clicked() {
                             it.duplicate = Some(folder.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Change folder icon").clicked() {
+                            it.change_folder_icon = Some(folder.clone());
                             ui.close_menu();
                         }
                         ui.separator();
@@ -1605,14 +1632,10 @@ impl SutraApp {
                                 }
                                 for (dest, label) in dests {
                                     let here = dest == current_folder;
-                                    let text = if here {
-                                        format!("✓ {label}")
-                                    } else {
-                                        label
-                                    };
-                                    if ui
-                                        .add_enabled(!here, egui::Button::new(text))
-                                        .clicked()
+                                    if components::check_menu_button(
+                                        ui, pal, here, &label, !here,
+                                    )
+                                    .clicked()
                                     {
                                         it.move_note = Some((rel.clone(), dest));
                                         ui.close_menu();
@@ -2169,6 +2192,9 @@ impl SutraApp {
     }
 
     fn all_notes_apply(&mut self, st: &mut AllNotesState, it: Intents) {
+        if let Some(folder) = it.change_folder_icon {
+            self.open_icon_picker(crate::app::IconTarget::Folder(folder));
+        }
         if it.refresh {
             self.rescan_vault();
             st.index_stale = true;
