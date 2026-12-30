@@ -83,6 +83,8 @@ pub enum UndoAction {
     RestoreBackgrounds { saved: Vec<SavedBackground>, label: String },
     /// Undo a duplicate: the copy goes to Trash.
     TrashDuplicate { rel: String, label: String },
+    TrashTodo { id: String, label: String },
+    TrashEvent { id: String, label: String },
 }
 
 impl UndoAction {
@@ -100,7 +102,9 @@ impl UndoAction {
             | UndoAction::RestorePanels { label, .. }
             | UndoAction::RestoreVaultList { label, .. }
             | UndoAction::RestoreBackgrounds { label, .. }
-            | UndoAction::TrashDuplicate { label, .. } => label,
+            | UndoAction::TrashDuplicate { label, .. }
+            | UndoAction::TrashTodo { label, .. }
+            | UndoAction::TrashEvent { label, .. } => label,
         }
     }
 }
@@ -245,6 +249,14 @@ impl SutraApp {
                 self.manage.saved_backgrounds = saved;
                 self.layout_dirty = true;
             }
+            UndoAction::TrashTodo { id, .. } => {
+                if let Some(db) = &self.db { let _ = db.delete_task(&id); }
+                self.reload_tasks(); self.reload_board();
+            }
+            UndoAction::TrashEvent { id, .. } => {
+                if let Some(db) = &self.db { let _ = db.delete_event(&id); }
+                self.reload_events();
+            }
             UndoAction::TrashDuplicate { rel, .. } => {
                 if let Some(vault) = &self.vault {
                     let _ = vault.delete_to_trash(&rel);
@@ -262,6 +274,19 @@ impl SutraApp {
             let json = serde_json::to_string(&self.recent_vaults)
                 .unwrap_or_else(|_| "[]".into());
             let _ = db.set_setting("vault.recents", &json);
+        }
+    }
+
+    pub fn duplicate_todo(&mut self, task_id: &str) {
+        if let Some(db) = &self.db {
+            match db.duplicate_task(task_id) {
+                Ok(copy) => {
+                    self.reload_tasks();
+                    self.reload_board();
+                    self.push_undo(UndoAction::TrashTodo { id: copy, label: "Duplicated to-do".into() });
+                }
+                Err(e) => self.status = e.to_string(),
+            }
         }
     }
 

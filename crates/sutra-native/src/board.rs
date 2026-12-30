@@ -163,12 +163,19 @@ pub fn priority_dot(p: &str) -> Color32 {
 
 /// Capitalised priority label ("Urgent"), for the dot-plus-label
 /// treatment on card faces.
-pub fn priority_label(p: &str) -> &'static str {
+pub fn priority_label(p: &str) -> String {
+    // Part 6: custom priorities show their own name.
     PRIORITIES
         .iter()
         .position(|x| *x == p)
-        .map(|i| PRIORITY_LABELS[i])
-        .unwrap_or("None")
+        .map(|i| PRIORITY_LABELS[i].to_string())
+        .unwrap_or_else(|| {
+            let mut chars = p.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "None".to_string(),
+            }
+        })
 }
 
 /// A column's identity is a small dot, nothing more: the column
@@ -368,7 +375,7 @@ pub fn task_card_face_lifted(
                 .x
             };
             if priority != "none" {
-                let w = tokens::S2 + tokens::S1 + measure(ui, priority_label(priority));
+                let w = tokens::S2 + tokens::S1 + measure(ui, &priority_label(priority));
                 chips.push((MetaChip::Priority, w));
             }
             if let Some(iso) = due {
@@ -457,7 +464,7 @@ pub fn task_card_face_lifted(
                                         cell.center().y,
                                     ),
                                     egui::Align2::LEFT_CENTER,
-                                    priority_label(priority),
+                                    &priority_label(priority),
                                     egui::FontId::proportional(caption),
                                     tokens::priority_label(pal.dark),
                                 );
@@ -826,6 +833,8 @@ struct ColIntents {
     /// Part A (A3): "Add column" from a column title menu —
     /// opens the add-column input and scrolls it into view.
     add_column_menu: bool,
+    duplicate_task: Option<String>,
+    recolour_col: Option<(String, Option<String>)>,
 }
 
 impl Default for ColIntents {
@@ -845,6 +854,8 @@ impl Default for ColIntents {
             add_column: false,
             cancel_add_column: false,
             add_column_menu: false,
+            duplicate_task: None,
+            recolour_col: None,
         }
     }
 }
@@ -970,6 +981,27 @@ impl SutraApp {
         if let Some((task_id, title)) = it.delete_task {
             self.pending_delete_todo = Some((task_id, title));
         }
+        if let Some(task_id) = it.duplicate_task {
+            if let Some(db) = &self.db {
+                match db.duplicate_task(&task_id) {
+                    Ok(copy) => {
+                        self.reload_board();
+                        self.reload_tasks();
+                        self.push_undo(crate::manage::UndoAction::TrashTodo {
+                            id: copy,
+                            label: "Duplicated to-do".into(),
+                        });
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+        }
+        if let Some((col_id, colour)) = it.recolour_col {
+            if let Some(db) = &self.db {
+                let _ = db.set_board_column_color(&col_id, colour.as_deref());
+            }
+            self.reload_board();
+        }
         if it.add_column_menu {
             self.adding_column = true;
             self.adding_column_focus = true;
@@ -1084,6 +1116,7 @@ impl SutraApp {
             .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
         let (dot, _bg) = column_tint(pal, &col.name, col_index);
+        let dot = col.color.as_deref().and_then(crate::manage::parse_hex_colour).unwrap_or(dot);
         let filtering = !self.board_search.trim().is_empty() || self.board_priority_filter.is_some();
 
         // Column > card, no middle box: the column is spacing and a
@@ -1164,6 +1197,19 @@ impl SutraApp {
                                     it.move_col = Some((col.id.clone(), 1));
                                     ui.close_menu();
                                 }
+                                ui.menu_button("Colour", |ui| {
+                                    for choice in crate::manage::COLOUR_CHOICES {
+                                        let mark = if col.color.as_deref() == Some(choice) { "✓ " } else { "" };
+                                        if ui.button(format!("{mark}{choice}")).clicked() {
+                                            it.recolour_col = Some((col.id.clone(), Some(choice.to_string())));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if ui.button("Default colour").clicked() {
+                                        it.recolour_col = Some((col.id.clone(), None));
+                                        ui.close_menu();
+                                    }
+                                });
                                 if ui.button("Collapse").clicked() {
                                     it.toggle_collapse = Some(col.id.clone());
                                     ui.close_menu();
@@ -1456,6 +1502,10 @@ impl SutraApp {
                                             }
                                         }
                                         ui.separator();
+                                        if ui.button("Duplicate").clicked() {
+                                            it.duplicate_task = Some(card.task_id.clone());
+                                            ui.close_menu();
+                                        }
                                         if ui.button("Delete to-do…").clicked() {
                                             it.delete_task = Some((
                                                 card.task_id.clone(),
@@ -3054,23 +3104,25 @@ impl SutraApp {
                                             ui,
                                             &pal,
                                             "drawer_priority",
-                                            priority_name,
+                                            &priority_name,
                                             dd_w,
                                             |ui| {
-                                                for (value, label) in PRIORITIES
-                                                    .iter()
-                                                    .zip(PRIORITY_LABELS.iter())
-                                                {
+                                                let options: Vec<(String, String)> = self
+                                                    .db
+                                                    .as_ref()
+                                                    .and_then(|db| db.list_labels("priority").ok())
+                                                    .map(|ls| ls.iter().map(|l| (l.name.clone(), priority_label(&l.name))).collect())
+                                                    .filter(|v: &Vec<(String, String)>| !v.is_empty())
+                                                    .unwrap_or_else(|| PRIORITIES.iter().zip(PRIORITY_LABELS.iter()).map(|(v, l)| (v.to_string(), l.to_string())).collect());
+                                                for (value, label) in &options {
                                                     if ui
                                                         .selectable_label(
-                                                            &self.card_priority
-                                                                == value,
-                                                            *label,
+                                                            &self.card_priority == value,
+                                                            label,
                                                         )
                                                         .clicked()
                                                     {
-                                                        self.card_priority =
-                                                            value.to_string();
+                                                        self.card_priority = value.clone();
                                                     }
                                                 }
                                             },
@@ -3374,6 +3426,10 @@ impl SutraApp {
             self.pending_delete_column = None;
             self.reload_board();
             self.reload_tasks();
+            self.push_undo(crate::manage::UndoAction::RestoreColumn {
+                id: column_id.clone(),
+                label: format!("Deleted column {}", column.name),
+            });
         } else if do_cancel || !open {
             self.pending_delete_column = None;
         }

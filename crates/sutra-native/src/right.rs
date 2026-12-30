@@ -64,6 +64,7 @@ struct PanelIntents {
     toggles: Vec<(String, bool)>,
     opens: Vec<String>,
     deletes: Vec<(String, String)>,
+    duplicates: Vec<String>,
     add_quick: bool,
     add_today: bool,
     toggle_quick_add: bool,
@@ -121,6 +122,9 @@ fn panel_todo_row(
     }
     if action.delete {
         it.deletes.push((id.clone(), title.clone()));
+    }
+    if action.duplicate {
+        it.duplicates.push(id.clone());
     }
 }
 
@@ -1400,8 +1404,12 @@ impl SutraApp {
                 let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
                 let current =
                     modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
+                let seg_labels: Vec<&str> = self.pomodoro.preset_names.iter().map(|n| {
+                    // Segmented control is narrow: first word.
+                    n.split_whitespace().next().unwrap_or(n.as_str())
+                }).collect();
                 if let Some(idx) =
-                    components::segmented(ui, pal, &["Focus", "Short", "Long"], current)
+                    components::segmented(ui, pal, &seg_labels, current)
                 {
                     self.pomodoro.set_mode(modes[idx]);
                 }
@@ -1613,6 +1621,9 @@ impl SutraApp {
         }
         for (id, title) in it.deletes {
             self.pending_delete_todo = Some((id, title));
+        }
+        for id in it.duplicates {
+            self.duplicate_todo(&id);
         }
         if it.add_quick {
             self.quick_add_open = false;

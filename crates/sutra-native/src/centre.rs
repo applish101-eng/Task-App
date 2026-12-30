@@ -1561,6 +1561,7 @@ impl SutraApp {
         let mut toggles: Vec<(String, bool)> = Vec::new();
         let mut opens: Vec<String> = Vec::new();
         let mut deletes: Vec<(String, String)> = Vec::new();
+        let mut duplicates: Vec<String> = Vec::new();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1698,6 +1699,9 @@ impl SutraApp {
                                     }
                                     if action.delete {
                                         deletes.push((id.clone(), title.clone()));
+                                    }
+                                    if action.duplicate {
+                                        duplicates.push(id.clone());
                                     }
                                 }
                                 if overdue_total > 5 {
@@ -1918,6 +1922,9 @@ impl SutraApp {
         }
         for (id, title) in deletes {
             self.pending_delete_todo = Some((id, title));
+        }
+        for id in duplicates {
+            self.duplicate_todo(&id);
         }
         match act {
             Act::None => {}
@@ -2141,6 +2148,7 @@ impl SutraApp {
         let mut toggles: Vec<(String, bool)> = Vec::new();
         let mut opens: Vec<String> = Vec::new();
         let mut deletes: Vec<(String, String)> = Vec::new();
+        let mut duplicates: Vec<String> = Vec::new();
         let mut add = false;
         let mut completed_toggled = false;
 
@@ -2408,6 +2416,9 @@ impl SutraApp {
                                     if action.delete {
                                         deletes.push((row.id.clone(), row.title.clone()));
                                     }
+                                    if action.duplicate {
+                                        duplicates.push(row.id.clone());
+                                    }
                                 }
                                     },
                                 );
@@ -2445,6 +2456,9 @@ impl SutraApp {
         }
         for (id, title) in deletes {
             self.pending_delete_todo = Some((id, title));
+        }
+        for id in duplicates {
+            self.duplicate_todo(&id);
         }
     }
 }

@@ -1364,6 +1364,7 @@ impl SutraApp {
         let mut open = self.ev_open;
         let mut do_save = false;
         let mut do_delete = false;
+        let mut do_duplicate = false;
         let editing = self.ev_id.is_some();
 
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("event_editor"));
@@ -1498,13 +1499,21 @@ impl SutraApp {
                     ui.label(RichText::new("Category").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(tokens::CONTROL_GAP, tokens::CONTROL_GAP);
-                        for (key, label) in CATEGORIES {
-                            let selected = self.ev_category == key;
-                            let tint = cat_tint(&pal, key, None);
+                        let cats: Vec<(String, String, Option<String>)> = self
+                            .db
+                            .as_ref()
+                            .and_then(|db| db.list_labels("category").ok())
+                            .map(|ls| ls.iter().map(|l| (l.name.clone(), l.name.clone(), l.color.clone())).collect())
+                            .filter(|v: &Vec<(String, String, Option<String>)>| !v.is_empty())
+                            .unwrap_or_else(|| CATEGORIES.iter().map(|(k, l)| (k.to_string(), l.to_string(), None)).collect());
+                        for (key, label, colour) in &cats {
+                            let selected = &self.ev_category == key;
+                            let tint = colour.as_deref().and_then(crate::manage::parse_hex_colour)
+                                .unwrap_or_else(|| cat_tint(&pal, key, None));
                             if components::chip_button(ui, &pal, label, selected, Some(tint))
                                 .clicked()
                             {
-                                self.ev_category = key.to_string();
+                                self.ev_category = key.clone();
                             }
                         }
                     });
@@ -1546,6 +1555,9 @@ impl SutraApp {
                                 }
                             }
                         }
+                        if editing && components::secondary_button(ui, &pal, "Duplicate").clicked() {
+                            do_duplicate = true;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if components::primary_button(ui, &pal, "Save").clicked() {
                                 do_save = true;
@@ -1559,12 +1571,29 @@ impl SutraApp {
             });
 
         self.ev_open = open;
+        if do_duplicate {
+            if let (Some(db), Some(id)) = (&self.db, &self.ev_id.clone()) {
+                if let Ok(copy) = db.duplicate_event(id) {
+                    self.reload_events();
+                    self.reload_cal_events(true);
+                    self.push_undo(crate::manage::UndoAction::TrashEvent {
+                        id: copy,
+                        label: "Duplicated event".into(),
+                    });
+                }
+            }
+        }
         if do_delete {
-            if let (Some(db), Some(id)) = (&self.db, &self.ev_id) {
+            if let (Some(db), Some(id)) = (&self.db, &self.ev_id.clone()) {
                 if db.delete_event(id).is_ok() {
                     self.ev_open = false;
                     self.reload_events();
                     self.reload_cal_events(true);
+                    self.push_undo(crate::manage::UndoAction::RestoreTrashDb {
+                        kind: "event".into(),
+                        id: id.clone(),
+                        label: format!("Deleted event {}", self.ev_title),
+                    });
                 }
             }
         }

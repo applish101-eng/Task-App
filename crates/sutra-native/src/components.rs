@@ -1032,6 +1032,7 @@ pub struct RowAction {
     pub toggle: Option<bool>,
     pub open: bool,
     pub delete: bool,
+    pub duplicate: bool,
 }
 
 /// Task row: ROW_H (32), hover fill fades in (120ms), 16px
@@ -1337,6 +1338,10 @@ fn task_row_impl(
     row_resp.context_menu(|ui| {
         if ui.button("Open").clicked() {
             action.open = true;
+            ui.close_menu();
+        }
+        if ui.button("Duplicate").clicked() {
+            action.duplicate = true;
             ui.close_menu();
         }
         if ui.button("Delete to-do…").clicked() {

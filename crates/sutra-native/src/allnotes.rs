@@ -277,6 +277,9 @@ enum Dialog {
     DeleteNote { rel: String },
     DeleteFolder { rel: String },
     DeleteForever { name: String },
+    EmptyTrash,
+    DeleteMany { rels: Vec<String> },
+    DeleteDbForever { kind: String, id: String, title: String },
 }
 
 type SearchMsg = (u64, String, Vec<(String, String)>, f64);
@@ -307,6 +310,8 @@ pub struct AllNotesState {
     pub sort_col: SortCol,
     pub sort_asc: bool,
     selected: Option<String>,
+    /// Part 6 multi-select (Ctrl+click): move/delete together.
+    checked: HashSet<String>,
     scroll_to_selected: bool,
     list_offset: f32,
     list_h: f32,
@@ -349,6 +354,7 @@ impl Default for AllNotesState {
             sort_col: SortCol::Name,
             sort_asc: true,
             selected: None,
+            checked: HashSet::new(),
             scroll_to_selected: false,
             list_offset: 0.0,
             list_h: 0.0,
@@ -444,6 +450,9 @@ impl AllNotesState {
 #[derive(Default)]
 struct Intents {
     open_note: Option<String>,
+    duplicate: Option<String>,
+    move_many: Option<(Vec<String>, String)>,
+    restore_db: Option<(String, String)>,
     new_note: bool,
     move_note: Option<(String, String)>,
     pin_toggle: Option<String>,
@@ -674,6 +683,35 @@ impl SutraApp {
         // ---- Folder chips ----
         ui.add_space(tokens::S3);
         self.all_notes_chips(ui, &pal, &mut st, &mut it);
+
+        // ---- Part 6 multi-select toolbar ----
+        if !st.checked.is_empty() {
+            ui.add_space(tokens::S2);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                ui.label(RichText::new(format!("{} selected", st.checked.len())).size(tokens::TYPE_UI.size).color(pal.text));
+                let checked: Vec<String> = st.checked.iter().cloned().collect();
+                ui.menu_button("Move selected to…", |ui| {
+                    let mut dests: Vec<(String, String)> = vec![(String::new(), "Vault root".to_string())];
+                    for f in &st.folders {
+                        dests.push((f.clone(), f.clone()));
+                    }
+                    for (dest, label) in dests {
+                        if ui.button(label).clicked() {
+                            it.move_many = Some((checked.clone(), dest));
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if components::danger_button(ui, &pal, "Delete selected…").clicked() {
+                    st.dialog = Some(Dialog::DeleteMany { rels: checked.clone() });
+                    st.dialog_error = None;
+                }
+                if components::ghost_button(ui, &pal, "Clear selection").clicked() {
+                    st.checked.clear();
+                }
+            });
+        }
 
         // ---- Column headers ----
         ui.add_space(tokens::S3);
@@ -1494,7 +1532,17 @@ impl SutraApp {
                 resp.clone().on_hover_text(format!("{}\n{tip}", row.rel));
 
                 if resp.clicked() {
-                    st.selected = Some(row.rel.clone());
+                    if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+                        if !st.checked.remove(&row.rel) {
+                            st.checked.insert(row.rel.clone());
+                        }
+                        st.selected = Some(row.rel.clone());
+                    } else {
+                        st.selected = Some(row.rel.clone());
+                        it.open_note = Some(row.rel.clone());
+                    }
+                }
+                if resp.double_clicked() {
                     it.open_note = Some(row.rel.clone());
                 }
                 if resp.drag_started() {
@@ -1568,6 +1616,14 @@ impl SutraApp {
                                 }
                             });
                     });
+                    if ui.button("Duplicate").clicked() {
+                        it.duplicate = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("Select for move/delete (Ctrl+click)").clicked() {
+                        st.checked.insert(rel.clone());
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui.button("Delete…").clicked() {
                         st.dialog = Some(Dialog::DeleteNote { rel: rel.clone() });
@@ -1609,7 +1665,42 @@ impl SutraApp {
         it: &mut Intents,
     ) {
         let entries = self.trash_entries.clone();
-        if entries.is_empty() {
+        let db_items = self.db.as_ref().and_then(|db| db.list_trash_db().ok()).unwrap_or_default();
+        // One Trash: to-dos/events below the files, Empty only
+        // on ask + confirmation (dialog).
+        if !entries.is_empty() || !db_items.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                ui.label(RichText::new("Notes, files, to-dos and events share this Trash.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+                if components::ghost_button(ui, pal, "Empty Trash…").clicked() {
+                    st.dialog = Some(Dialog::EmptyTrash);
+                    st.dialog_error = None;
+                }
+            });
+            ui.add_space(tokens::S2);
+            for item in &db_items {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    let kind_label = if item.kind == "todo" { "To-do" } else { "Event" };
+                    ui.label(RichText::new(format!("{kind_label}: {}", item.title)).size(tokens::TYPE_UI.size).color(pal.secondary));
+                    if components::ghost_button_wide(ui, pal, "Restore", 88.0).clicked() {
+                        it.restore_db = Some((item.kind.clone(), item.id.clone()));
+                    }
+                    if components::danger_button(ui, pal, "Delete forever…").clicked() {
+                        st.dialog = Some(Dialog::DeleteDbForever {
+                            kind: item.kind.clone(),
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                        });
+                        st.dialog_error = None;
+                    }
+                });
+            }
+            if !db_items.is_empty() {
+                ui.add_space(tokens::S3);
+            }
+        }
+        if entries.is_empty() && db_items.is_empty() {
             ui.add_space(tokens::S6);
             ui.label(
                 RichText::new("Trash is empty")
@@ -1800,6 +1891,18 @@ impl SutraApp {
                     ),
                 )
             }
+            Dialog::EmptyTrash => (
+                "Empty Trash?".to_string(),
+                "Every note, file, to-do and event in Trash is deleted forever. This cannot be undone.".to_string(),
+            ),
+            Dialog::DeleteMany { rels } => (
+                format!("Delete {} notes?", rels.len()),
+                "They move to Trash. Nothing is deleted for good.".to_string(),
+            ),
+            Dialog::DeleteDbForever { title, .. } => (
+                "Delete forever?".to_string(),
+                format!("“{title}” is removed from Trash for good. This cannot be undone."),
+            ),
             Dialog::DeleteForever { name } => (
                 "Delete forever?".to_string(),
                 format!(
@@ -1811,14 +1914,18 @@ impl SutraApp {
         let submit_label = match &dialog {
             Dialog::NewFolder { .. } => "Create folder",
             Dialog::Rename { .. } => "Rename",
-            Dialog::DeleteNote { .. } | Dialog::DeleteFolder { .. } => "Move to Trash",
-            Dialog::DeleteForever { .. } => "Delete forever",
+            Dialog::DeleteNote { .. } | Dialog::DeleteFolder { .. } | Dialog::DeleteMany { .. } => "Move to Trash",
+            Dialog::DeleteForever { .. } | Dialog::DeleteDbForever { .. } => "Delete forever",
+            Dialog::EmptyTrash => "Empty Trash",
         };
         let danger = matches!(
             dialog,
             Dialog::DeleteNote { .. }
                 | Dialog::DeleteFolder { .. }
                 | Dialog::DeleteForever { .. }
+                | Dialog::EmptyTrash
+                | Dialog::DeleteMany { .. }
+                | Dialog::DeleteDbForever { .. }
         );
         let has_input = matches!(dialog, Dialog::NewFolder { .. } | Dialog::Rename { .. });
         let (fade, rise) =
@@ -2016,6 +2123,38 @@ impl SutraApp {
                 st.view_dirty = true;
                 Ok(Some(msg))
             }
+            Dialog::EmptyTrash => {
+                let mut n = 0;
+                if let Some(vault) = &self.vault {
+                    n += vault.empty_trash().unwrap_or(0);
+                }
+                if let Some(db) = &self.db {
+                    n += db.empty_trash_db().unwrap_or(0);
+                }
+                self.rescan_vault();
+                self.reload_tasks();
+                self.reload_board();
+                self.reload_events();
+                st.index_stale = true;
+                Ok(Some(format!("Trash emptied ({n} item(s) deleted forever).")))
+            }
+            Dialog::DeleteMany { rels } => {
+                let mut n = 0;
+                for rel in rels {
+                    self.vault_delete(rel);
+                    n += 1;
+                }
+                st.checked.clear();
+                st.index_stale = true;
+                st.view_dirty = true;
+                Ok(Some(format!("{n} note(s) moved to Trash.")))
+            }
+            Dialog::DeleteDbForever { kind, id, title } => {
+                if let Some(db) = &self.db {
+                    db.delete_trash_db_forever(kind, id).map_err(|e| e.to_string())?;
+                }
+                Ok(Some(format!("“{title}” deleted forever.")))
+            }
             Dialog::DeleteForever { name } => {
                 let vault = self.vault.clone().ok_or("No vault open.")?;
                 vault.delete_trash_forever(name)?;
@@ -2052,6 +2191,54 @@ impl SutraApp {
                 st.message = Some(msg.clone());
                 self.status = msg;
             }
+        }
+        if let Some(rel) = it.duplicate {
+            if let Some(vault) = &self.vault {
+                match vault.duplicate_entry(&rel) {
+                    Ok(copy) => {
+                        self.rescan_vault();
+                        st.index_stale = true;
+                        st.view_dirty = true;
+                        st.message = Some(format!("Duplicated to {copy}"));
+                        self.push_undo(crate::manage::UndoAction::TrashDuplicate {
+                            rel: copy,
+                            label: format!("Duplicated {rel}"),
+                        });
+                    }
+                    Err(e) => st.message = Some(e),
+                }
+            }
+        }
+        if let Some((rels, dest)) = it.move_many {
+            let mut moved = 0;
+            let mut last_msg = String::new();
+            for rel in &rels {
+                if folder_of(rel) == dest {
+                    continue;
+                }
+                let (msg, new_rel) = self.vault_move(rel, &dest);
+                last_msg = msg;
+                if new_rel.is_some() {
+                    moved += 1;
+                }
+            }
+            st.checked.clear();
+            st.index_stale = true;
+            st.view_dirty = true;
+            st.message = Some(if moved > 0 {
+                format!("Moved {moved} note(s).")
+            } else {
+                last_msg
+            });
+        }
+        if let Some((kind, id)) = it.restore_db {
+            if let Some(db) = &self.db {
+                let _ = db.restore_trash_db(&kind, &id);
+            }
+            self.reload_tasks();
+            self.reload_board();
+            self.reload_events();
+            st.message = Some("Restored from Trash.".to_string());
         }
         if let Some(rel) = it.pin_toggle {
             self.toggle_pin_note(&rel);
