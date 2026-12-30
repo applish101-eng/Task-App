@@ -18,6 +18,8 @@ pub struct BoardColumn {
     pub id: String,
     pub name: String,
     pub sort_key: String,
+    /// Part 6: user-chosen column colour (#rrggbb), None = theme tint.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -386,11 +388,11 @@ impl Db {
     pub fn list_board_columns(&self, board_id: &str) -> Result<Vec<BoardColumn>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, name, sort_key FROM board_columns
+            "SELECT id, name, sort_key, color FROM board_columns
              WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY sort_key, created_at",
         )?;
         let rows = stmt.query_map(params![board_id], |r| {
-            Ok(BoardColumn { id: r.get(0)?, name: r.get(1)?, sort_key: r.get(2)? })
+            Ok(BoardColumn { id: r.get(0)?, name: r.get(1)?, sort_key: r.get(2)?, color: r.get(3)? })
         })?;
         let mut out = Vec::new();
         for row in rows {

@@ -14,8 +14,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub mod boards;
+pub mod manage;
 pub mod sync;
 pub use boards::{BoardCard, BoardColumn, ColumnDisposition};
+pub use manage::{Label, TimerPreset, TrashDbItem};
 pub use sync::{ApplyReport, ConflictOut, OpRecord, PeerOut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,9 +25,10 @@ pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 pub const MIGRATION_0002: &str = include_str!("../migrations/0002_board_last_op.sql");
 pub const MIGRATION_0003: &str = include_str!("../migrations/0003_peer_address.sql");
 pub const MIGRATION_0004: &str = include_str!("../migrations/0004_card_prev_column.sql");
+pub const MIGRATION_0005: &str = include_str!("../migrations/0005_manage.sql");
 
 /// Highest schema version this build knows how to migrate to.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug)]
 pub enum DbError {
@@ -306,6 +309,15 @@ impl Db {
             tx.execute_batch(MIGRATION_0004)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+                params![now_ms()],
+            )?;
+            tx.commit()?;
+        }
+        if applied < 5 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_0005)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
                 params![now_ms()],
             )?;
             tx.commit()?;
