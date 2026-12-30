@@ -477,6 +477,37 @@ mod tests {
     }
 
     #[test]
+    fn indent_outdent_roundtrip_and_edges() {
+        // Nested list: Tab then Shift+Tab returns byte-identical.
+        let src = "- a\n  - b\n    - c";
+        let (t, lo, hi) = indent_lines(src, 6, 6, false).unwrap();
+        assert_eq!(t, "- a\n    - b\n    - c");
+        let (t2, _, _) = indent_lines(&t, lo, hi, true).unwrap();
+        assert_eq!(t2, src);
+        // Selection ending exactly at a line start leaves
+        // that last line untouched, both directions.
+        let (t, _, _) = indent_lines("- a\n- b\n- c", 0, 4, false).unwrap();
+        assert_eq!(t, "  - a\n- b\n- c");
+        let (t, _, _) = indent_lines("  - a\n  - b", 0, 6, true).unwrap();
+        assert_eq!(t, "- a\n  - b");
+        // Mixed indents outdent by up to two spaces each;
+        // a leading tab counts as one level.
+        let (t, _, _) = indent_lines("    - a\n - b\n\t- c\n- d", 0, 20, true).unwrap();
+        assert_eq!(t, "  - a\n- b\n- c\n- d");
+        // Prose selection indents (bare prose cursor does not).
+        let (t, lo, hi) = indent_lines("one\ntwo", 0, 7, false).unwrap();
+        assert_eq!(t, "  one\n  two");
+        assert_eq!((lo, hi), (0, 11)); // start at line start stays, covering new indent
+        // Cursor inside the indent stays on its line, clamped.
+        let (t, lo, _) = indent_lines("  - a", 1, 1, true).unwrap();
+        assert_eq!(t, "- a");
+        assert_eq!(lo, 0);
+        // Blank lines inside a selection are not padded.
+        let (t, _, _) = indent_lines("- a\n\n- b", 0, 8, false).unwrap();
+        assert_eq!(t, "  - a\n\n  - b");
+    }
+
+    #[test]
     fn bold_wraps_unwraps_and_inserts() {
         let (t, lo, hi) = bold_toggle("make this bold", 5, 9);
         assert_eq!(t, "make **this** bold");

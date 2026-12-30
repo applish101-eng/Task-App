@@ -1407,6 +1407,7 @@ impl SutraApp {
             .max(1.0) as usize;
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.body_buf)
+                .lock_focus(true) // Tab indents; never focus-traverses away
                 .font(tokens::TYPE_SOURCE.mono_id())
                 .layouter(&mut layouter)
                 .margin(egui::Margin::ZERO)

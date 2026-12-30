@@ -2631,6 +2631,12 @@ impl SutraApp {
             .show(ui, |ui| {
                 let out = egui::TextEdit::multiline(&mut self.cont.disp_text)
                     .id(editor_id)
+                    // Tab/Shift+Tab indent here; without the
+                    // focus lock egui's begin_pass marks the
+                    // key as focus traversal and end_pass
+                    // steals focus after our handler runs
+                    // (the v0.1.4 Shift+Tab failure).
+                    .lock_focus(true)
                     .layouter(&mut layouter)
                     .frame(false)
                     .margin(egui::Margin::ZERO)
@@ -2819,7 +2825,15 @@ impl SutraApp {
                                 action = Some("up");
                                 false
                             }
-                            egui::Key::Enter | egui::Key::Tab => {
+                            egui::Key::Enter => {
+                                action = Some("enter");
+                                false
+                            }
+                            egui::Key::Tab if modifiers.shift => {
+                                action = Some("up");
+                                false
+                            }
+                            egui::Key::Tab => {
                                 action = Some("enter");
                                 false
                             }
@@ -3060,15 +3074,20 @@ impl SutraApp {
         let tab = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } => {
-                    Some(modifiers.shift)
+                    // Some layouts/IMEs report Shift only in
+                    // the frame's modifier state, not on the
+                    // Tab event itself; trust either.
+                    Some(modifiers.shift || i.modifiers.shift)
                 }
                 _ => None,
             })
         });
         if let Some(shift) = tab {
             ctx.input_mut(|i| {
-                i.events
-                    .retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. })
+                        && !matches!(e, egui::Event::Text(t) if t == "\t")
+                });
             });
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
             cont_log(&format!("tab shift={shift} sel={src_lo}..{src_hi}"));
