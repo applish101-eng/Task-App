@@ -2070,6 +2070,17 @@ impl SutraApp {
         let Some(vault) = self.vault.clone() else {
             return Err("Open a vault first.".to_string());
         };
+        // QA hook: SUTRA_QA_PICK_IMAGE=<path>|cancel feeds
+        // the same copy path without a native dialog.
+        if let Ok(v) = std::env::var("SUTRA_QA_PICK_IMAGE") {
+            if v == "cancel" {
+                return Err("No image chosen.".to_string());
+            }
+            let asset = vault.copy_asset(std::path::Path::new(&v))?;
+            self.image_tex_cache
+                .retain(|key, _| key.split_once('|').is_none_or(|(r, _)| r != asset));
+            return Ok(asset);
+        }
         let start = vault.root.clone();
         let picked = rfd::FileDialog::new()
             .set_title("Choose an image")

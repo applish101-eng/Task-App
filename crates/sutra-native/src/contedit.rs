@@ -1877,6 +1877,12 @@ pub struct ContState {
     redo: Vec<(String, usize)>,
     last_typing_push: Option<Instant>,
     composing: bool,
+    /// An IME Preedit/Commit arrived this frame: menus and
+    /// shortcuts stay suppressed for the whole frame, even
+    /// though Commit clears `composing` (the Enter that
+    /// committed must not also choose a menu item/newline).
+    ime_suppress_frame: bool,
+    drop_qa_done: bool,
     folded_by_key: std::collections::HashMap<String, HashSet<String>>,
     menu: Option<MenuState>,
     dismissed: Option<(MenuKind, usize)>,
@@ -1912,6 +1918,8 @@ impl Default for ContState {
             redo: Vec::new(),
             last_typing_push: None,
             composing: false,
+            ime_suppress_frame: false,
+            drop_qa_done: false,
             folded_by_key: std::collections::HashMap::new(),
             menu: None,
             dismissed: None,
@@ -1925,6 +1933,77 @@ impl Default for ContState {
             existing_cache: (0, Arc::new(HashSet::new())),
         }
     }
+}
+
+
+/// IME frame guard (pure, unit-tested). Given the composing
+/// state and this frame's events, returns
+/// (composing_after, suppress_menus_and_shortcuts, events
+/// with IME-consumed keys removed).
+///
+/// - Preedit: composing (empty preedit = composition
+///   cleared); suppress.
+/// - Commit: composition ends, but the keystroke that
+///   committed (often Enter/Tab/Escape, delivered as a Key
+///   event in the same frame) belongs to the IME: suppress
+///   this frame and strip those keys so the TextEdit does
+///   not also insert a newline / outdent / lose focus.
+/// - A Text event duplicating the commit string in the
+///   same frame is dropped (some IMEs send both).
+/// - Enabled/Disabled alone change nothing (Windows sends
+///   them around every commit; macOS on toggle).
+pub fn ime_guard(
+    composing: bool,
+    events: &[egui::Event],
+) -> (bool, bool, Vec<egui::Event>) {
+    let mut composing = composing;
+    let mut suppress = false;
+    let mut commit_text: Option<String> = None;
+    for event in events {
+        if let egui::Event::Ime(ime) = event {
+            match ime {
+                egui::ImeEvent::Preedit(text) => {
+                    composing = !text.is_empty();
+                    suppress = true;
+                }
+                egui::ImeEvent::Commit(text) => {
+                    composing = false;
+                    suppress = true;
+                    if !text.is_empty() {
+                        commit_text = Some(text.clone());
+                    }
+                }
+                egui::ImeEvent::Disabled => {
+                    composing = false;
+                }
+                egui::ImeEvent::Enabled => {}
+            }
+        }
+    }
+    if !suppress {
+        return (composing, false, events.to_vec());
+    }
+    let mut dropped_dup = false;
+    let cleaned: Vec<egui::Event> = events
+        .iter()
+        .filter(|e| match e {
+            egui::Event::Key { key, pressed: true, .. } => !matches!(
+                key,
+                egui::Key::Enter | egui::Key::Tab | egui::Key::Escape
+            ),
+            egui::Event::Text(t) => {
+                if !dropped_dup && commit_text.as_deref() == Some(t.as_str()) {
+                    dropped_dup = true;
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    (composing, true, cleaned)
 }
 
 fn cont_log(msg: &str) {
@@ -2819,7 +2898,10 @@ impl SutraApp {
                     self.status = "Image added to assets/".to_string();
                 }
                 None => {
-                    self.cont_replace_range(ctx, range, "", 0, 0);
+                    // Picker cancelled: keep the typed
+                    // `/image` text, dismiss the menu so it
+                    // does not instantly reopen.
+                    self.cont.dismissed = Some((MenuKind::Slash, range.start));
                 }
             },
             SlashItem::LinkNote => {
@@ -2827,7 +2909,9 @@ impl SutraApp {
             }
         }
         self.cont.menu = None;
-        self.cont.dismissed = None;
+        if !matches!(item, SlashItem::Image) || self.cont.dismissed.is_none() {
+            self.cont.dismissed = None;
+        }
     }
 
     fn cont_apply_wiki_link(&mut self, ctx: &egui::Context, title: &str, trigger: &Trigger) {
@@ -2907,20 +2991,18 @@ impl SutraApp {
             cont_log("resync-external");
         }
 
-        // ---- IME composing state (suppress sync) ----
-        for event in ctx.input(|i| i.events.clone()) {
-            if let egui::Event::Ime(ime) = event {
-                match ime {
-                    egui::ImeEvent::Preedit(text) => {
-                        self.cont.composing = !text.is_empty();
-                    }
-                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
-                        self.cont.composing = false;
-                    }
-                    egui::ImeEvent::Enabled => {}
-                }
+        // ---- IME composing state (suppress sync/menus) ----
+        {
+            let events = ctx.input(|i| i.events.clone());
+            let (composing, suppress, cleaned) =
+                ime_guard(self.cont.composing, &events);
+            self.cont.composing = composing;
+            self.cont.ime_suppress_frame = suppress;
+            if suppress {
+                ctx.input_mut(|i| i.events = cleaned);
             }
         }
+        let ime_busy = self.cont.composing || self.cont.ime_suppress_frame;
 
         let focused = ctx.memory(|m| m.focused()) == Some(editor_id);
         if focused {
@@ -2974,12 +3056,12 @@ impl SutraApp {
         }
 
         // ---- menu detection ----
-        let slash_trig = if src_lo == src_hi {
+        let slash_trig = if src_lo == src_hi && !ime_busy {
             slash_trigger(&self.cont.source, src_primary)
         } else {
             None
         };
-        let wiki_trig = if src_lo == src_hi && slash_trig.is_none() {
+        let wiki_trig = if src_lo == src_hi && slash_trig.is_none() && !ime_busy {
             wiki_trigger(&self.cont.source, src_primary)
         } else {
             None
@@ -3100,7 +3182,7 @@ impl SutraApp {
 
         // ---- keyboard intercepts (before the TextEdit) ----
         let mut edited = false;
-        if focused && !self.cont.composing && self.cont.link_prompt.is_none() {
+        if focused && !ime_busy && self.cont.link_prompt.is_none() {
             edited = self.cont_handle_keys(
                 &ctx,
                 src_primary,
@@ -3114,7 +3196,7 @@ impl SutraApp {
         // Cursor moved to another line: rebuild so symbols
         // show only there. Same frame, before rendering, so
         // no flicker frame is ever drawn.
-        if !edited && !self.cont.composing {
+        if !edited && !ime_busy {
             let cursor_line = line_of(&self.cont.source, src_primary);
             if cursor_line != self.cont.disp.cursor_line {
                 self.cont_rebuild(&ctx, src_primary, src_secondary);
@@ -3204,13 +3286,22 @@ impl SutraApp {
         }
 
         // ---- dropped image files ----
-        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+        let mut dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        // QA hook: SUTRA_QA_DROP_IMAGE=<path>[,<path>…]
+        // feeds the same drop path once (synthetic OS drops
+        // are not available under Xvfb).
+        if !self.cont.drop_qa_done {
+            self.cont.drop_qa_done = true;
+            if let Ok(v) = std::env::var("SUTRA_QA_DROP_IMAGE") {
+                dropped.extend(v.split(',').filter(|p| !p.is_empty()).map(std::path::PathBuf::from));
+            }
+        }
         if !dropped.is_empty() && self.vault.is_some() {
             let mut inserts = Vec::new();
             for path in &dropped {
@@ -4781,6 +4872,45 @@ mod tests {
             "image raw {} vs rendered {}",
             heights2[0], heights2[1]
         );
+    }
+
+
+    #[test]
+    fn ime_guard_commit_frame_suppresses_and_strips() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let key = |k: Key| Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        // Preedit: composing + suppress, keys stripped.
+        let (comp, supp, ev) = ime_guard(false, &[
+            Event::Ime(ImeEvent::Preedit("त".into())),
+            key(Key::Enter),
+        ]);
+        assert!(comp && supp);
+        assert_eq!(ev.len(), 1);
+        // Commit + Enter same frame: not composing, still
+        // suppressed, Enter gone, duplicate Text dropped.
+        let (comp, supp, ev) = ime_guard(true, &[
+            Event::Ime(ImeEvent::Commit("तत्त्व".into())),
+            Event::Text("तत्त्व".into()),
+            key(Key::Enter),
+            key(Key::Tab),
+        ]);
+        assert!(!comp && supp);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        // Empty preedit clears composition but suppresses.
+        let (comp, supp, _) = ime_guard(true, &[Event::Ime(ImeEvent::Preedit(String::new()))]);
+        assert!(!comp && supp);
+        // Plain typing untouched.
+        let (comp, supp, ev) = ime_guard(false, &[Event::Text("a".into()), key(Key::Enter)]);
+        assert!(!comp && !supp && ev.len() == 2);
+        // Enabled/Disabled alone do not suppress.
+        let (_, supp, _) = ime_guard(false, &[Event::Ime(ImeEvent::Enabled), key(Key::Tab)]);
+        assert!(!supp);
     }
 
     #[test]
