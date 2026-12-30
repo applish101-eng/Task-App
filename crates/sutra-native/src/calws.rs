@@ -110,6 +110,7 @@ fn cat_tint(pal: &Palette, category: &str, color: Option<&str>) -> egui::Color32
     }
 }
 
+#[derive(Clone)]
 enum CalAction {
     OpenEvent(EventRow),
     OpenTask(String),
@@ -118,15 +119,104 @@ enum CalAction {
     RescheduleTask { id: String, day_delta: i64 },
     CreateAt(AdDate, i64),
     CommitDrag { id: String, day_delta: i64, min_delta: i64 },
+    /// Lower-edge resize committed (Part A item 7).
+    ResizeCommit { id: String, new_end: i64 },
+}
+
+/// One row of the day-items popup: full title (never
+/// truncated), a small state/time line, and what opening
+/// it does.
+#[derive(Clone)]
+pub struct CalPopupItem {
+    pub label: String,
+    pub sub: Option<String>,
+    pub action: CalAction,
+}
+
+/// Day-items popup state (Part A items 3 and 5): opened by
+/// a week all-day count chip, a week "+N more", or a month
+/// "+N more"; lists everything for that day with full
+/// titles. Anchored to the chip/row that opened it.
+#[derive(Clone)]
+pub struct CalDayPopup {
+    pub title: String,
+    pub anchor: egui::Rect,
+    pub items: Vec<CalPopupItem>,
+}
+
+/// Week columns narrower than this cannot show all-day
+/// titles usefully (at 1365px with both panels a column is
+/// ~101px and chips read "Finish ..."), so the all-day row
+/// shows one count chip per day instead (item 3).
+pub const ALLDAY_NARROW_COL_W: f32 = 128.0;
+
+pub fn allday_narrow(col_w: f32, day_count: usize) -> bool {
+    day_count > 1 && col_w < ALLDAY_NARROW_COL_W
+}
+
+/// Count-chip label: "4 to-dos", "1 event", "4 items" mixed.
+pub fn allday_count_label(tasks: usize, events: usize) -> String {
+    match (tasks, events) {
+        (1, 0) => "1 to-do".to_string(),
+        (n, 0) => format!("{n} to-dos"),
+        (0, 1) => "1 event".to_string(),
+        (0, n) => format!("{n} events"),
+        (t, e) => format!("{} items", t + e),
+    }
+}
+
+/// New end minute for a lower-edge resize drag: snapped to
+/// 15 minutes, at least 15 minutes long, inside the day.
+pub fn resize_end(start: i64, end: i64, dy_px: f32) -> i64 {
+    let raw = end as f32 + dy_px / HOUR_H * 60.0;
+    let snapped = (raw / 15.0).round() as i64 * 15;
+    snapped.clamp(start + 15, 1440)
+}
+
+#[cfg(test)]
+mod part_a_tests {
+    use super::{allday_count_label, allday_narrow, resize_end};
+
+    #[test]
+    fn narrow_week_columns_use_count_chips() {
+        // 1365px window, both panels open: ~101px columns.
+        assert!(allday_narrow(101.0, 7));
+        assert!(allday_narrow(62.0, 7)); // 800px window
+        assert!(!allday_narrow(140.0, 7));
+        // Day view is always wide enough for titles.
+        assert!(!allday_narrow(101.0, 1));
+        assert_eq!(allday_count_label(4, 0), "4 to-dos");
+        assert_eq!(allday_count_label(1, 0), "1 to-do");
+        assert_eq!(allday_count_label(0, 2), "2 events");
+        assert_eq!(allday_count_label(3, 1), "4 items");
+    }
+
+    #[test]
+    fn resize_snaps_and_clamps() {
+        // +40px = +60 minutes at HOUR_H 40.
+        assert_eq!(resize_end(540, 600, 40.0), 660);
+        // Small drags snap to 15 minutes.
+        assert_eq!(resize_end(540, 600, 6.0), 615);
+        assert_eq!(resize_end(540, 600, 3.0), 600);
+        // Never shorter than 15, never past midnight.
+        assert_eq!(resize_end(540, 600, -400.0), 555);
+        assert_eq!(resize_end(540, 600, 4000.0), 1440);
+    }
 }
 
 /// Scroll offset that puts the now-line about one third from
 /// the top of the time-grid viewport (B6), clamped to the
 /// scrollable range so the label is never cut at either end.
 /// `now_min` is minutes after midnight; the grid is 24*HOUR_H.
+/// Blank space under midnight in the time grid, so the
+/// now-line can sit one third down even in the evening
+/// (without it the scroll clamps at the bottom and 5 PM
+/// lands mid-viewport).
+pub const TIMELINE_BOTTOM_PAD: f32 = 240.0;
+
 pub fn now_scroll_offset(now_min: f32, viewport_h: f32) -> f32 {
     let now_y = now_min / 60.0 * HOUR_H;
-    let max = (24.0 * HOUR_H - viewport_h).max(0.0);
+    let max = (24.0 * HOUR_H + TIMELINE_BOTTOM_PAD - viewport_h).max(0.0);
     (now_y - viewport_h / 3.0).clamp(0.0, max)
 }
 
@@ -376,6 +466,187 @@ impl SutraApp {
         if self.ev_open {
             self.event_editor_window(ui.ctx());
         }
+        // Event-editor date picker (item 6): the shared
+        // picker, rendered here because the to-do drawer
+        // (its other home) may be closed.
+        if matches!(
+            self.card_picker.map(|p| p.field),
+            Some(crate::app::DateField::EventStart | crate::app::DateField::EventEnd)
+        ) {
+            let ctx = ui.ctx().clone();
+            self.date_picker_popup(&ctx, &pal);
+        }
+        self.cal_day_popup_ui(ui.ctx());
+    }
+
+    /// Day-items popup (items 3 and 5): everything for one
+    /// day, full titles wrapping, click opens the item.
+    /// Esc or an outside click closes it.
+    fn cal_day_popup_ui(&mut self, ctx: &egui::Context) {
+        let Some(popup) = self.cal_popup.clone() else {
+            return;
+        };
+        let pal = self.pal();
+        let screen = ctx.screen_rect();
+        let width = 320.0_f32.min(screen.width() - 2.0 * tokens::S2);
+        let est_h = (tokens::S3 * 2.0
+            + tokens::TYPE_CAPTION.line_height
+            + tokens::S2
+            + popup.items.len() as f32 * 40.0)
+            .min(360.0);
+        let x = popup
+            .anchor
+            .left()
+            .clamp(screen.left() + tokens::S2, (screen.right() - width - tokens::S2).max(screen.left() + tokens::S2));
+        let mut y = popup.anchor.bottom() + tokens::S1;
+        if y + est_h > screen.bottom() - tokens::S2 {
+            y = (popup.anchor.top() - est_h - tokens::S1).max(screen.top() + tokens::S2);
+        }
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, est_h));
+        let mut chosen: Option<CalAction> = None;
+        let mut close = false;
+        egui::Area::new(egui::Id::new("cal_day_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S3))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width - tokens::S3 * 2.0);
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(
+                                    (width - tokens::S3 * 2.0 - tokens::ICON_BTN - tokens::S2)
+                                        .max(60.0),
+                                    tokens::TYPE_CAPTION.line_height,
+                                ),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    components::truncated_label(
+                                        ui,
+                                        &popup.title,
+                                        tokens::TYPE_CAPTION.font_id(),
+                                        pal.secondary,
+                                    );
+                                },
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if components::icon_button(
+                                        ui,
+                                        &pal,
+                                        crate::icons::Icon::X,
+                                        "Close",
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(tokens::S2);
+                        egui::ScrollArea::vertical()
+                            .id_salt("cal_day_popup_list")
+                            .max_height(300.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for item in &popup.items {
+                                    let resp = ui
+                                        .horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = tokens::S2;
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 0.0;
+                                                ui.label(
+                                                    RichText::new(&item.label)
+                                                        .size(tokens::TYPE_UI.size)
+                                                        .color(pal.text),
+                                                );
+                                                if let Some(sub) = &item.sub {
+                                                    ui.label(
+                                                        RichText::new(sub)
+                                                            .size(tokens::TYPE_CAPTION.size)
+                                                            .color(pal.secondary),
+                                                    );
+                                                }
+                                            });
+                                        })
+                                        .response;
+                                    let click = ui.interact(
+                                        resp.rect,
+                                        egui::Id::new(("cal_popup_item", &item.label, resp.rect.top() as i32)),
+                                        egui::Sense::click(),
+                                    );
+                                    if click.hovered() {
+                                        ui.painter().rect_stroke(
+                                            resp.rect.expand2(egui::vec2(tokens::S1, 2.0)),
+                                            tokens::RADIUS_CONTROL,
+                                            egui::Stroke::new(1.0, pal.border),
+                                        );
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if click.clicked() {
+                                        chosen = Some(item.action.clone());
+                                    }
+                                    ui.add_space(tokens::S1);
+                                }
+                                if popup.items.is_empty() {
+                                    ui.label(
+                                        RichText::new("Nothing on this day.")
+                                            .size(tokens::TYPE_UI.size)
+                                            .color(pal.secondary),
+                                    );
+                                }
+                            });
+                    });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pos) && !popup.anchor.contains(pos) {
+                    close = true;
+                }
+            }
+        }
+        if let Some(action) = chosen {
+            self.cal_popup = None;
+            match action {
+                CalAction::OpenEvent(ev) => self.open_event_edit(&ev),
+                CalAction::OpenTask(id) => self.open_card_detail(&id),
+                _ => {}
+            }
+        } else if close {
+            self.cal_popup = None;
+        }
+    }
+
+    /// Popup title for a day: weekday, BS date, AD date.
+    fn cal_day_title(&self, day: AdDate) -> String {
+        match bs_of(day) {
+            Some(bs) => format!(
+                "{} · {} {} {} BS · {} {} {} AD",
+                weekday_name(day),
+                bs.day,
+                BS_MONTHS[(bs.month - 1) as usize],
+                bs.year,
+                day.day,
+                crate::calendar::AD_MONTHS[(day.month - 1) as usize],
+                day.year
+            ),
+            None => format!("{} {} {}", day.day, crate::calendar::AD_MONTHS[(day.month - 1) as usize], day.year),
+        }
     }
 
     fn month_view(&mut self, ui: &mut egui::Ui) {
@@ -411,7 +682,49 @@ impl SutraApp {
                 }
             }
         }
-        let clicked = calendar::show(ui, &mut self.full_cal, self.selected_bs, &annotations, false);
+        let (clicked, more) =
+            calendar::show(ui, &mut self.full_cal, self.selected_bs, &annotations, false);
+        if let Some((bs, anchor)) = more {
+            // "+N more" popup: everything that day (item 5).
+            if let Ok(ad) = bs_to_ad(bs) {
+                let iso = iso_of(ad);
+                let mut popup_items: Vec<CalPopupItem> = Vec::new();
+                for ev in &self.cal_events {
+                    if ev.start_date.as_str() <= iso.as_str()
+                        && iso.as_str() <= ev.end_date.as_str()
+                    {
+                        let sub = match (ev.start_minutes, ev.end_minutes) {
+                            (Some(sm), Some(em)) => {
+                                Some(format!("{} – {}", fmt_minutes(sm), fmt_minutes(em)))
+                            }
+                            _ => Some("All-day event".to_string()),
+                        };
+                        popup_items.push(CalPopupItem {
+                            label: ev.title.clone(),
+                            sub,
+                            action: CalAction::OpenEvent(ev.clone()),
+                        });
+                    }
+                }
+                for t in &self.tasks {
+                    if t.due_date.as_deref() == Some(iso.as_str()) {
+                        popup_items.push(CalPopupItem {
+                            label: t.title.clone(),
+                            sub: Some(
+                                if t.status == "done" { "To-do · done" } else { "To-do" }
+                                    .to_string(),
+                            ),
+                            action: CalAction::OpenTask(t.id.clone()),
+                        });
+                    }
+                }
+                self.cal_popup = Some(CalDayPopup {
+                    title: self.cal_day_title(ad),
+                    anchor,
+                    items: popup_items,
+                });
+            }
+        }
         if let Some(d) = clicked {
             self.selected_bs = d;
             self.right_cal.year = d.year;
@@ -552,6 +865,27 @@ struct StripItem {
     done: bool,
     overdue: bool,
     action: CalAction,
+}
+
+fn strip_popup_item(it: &StripItem) -> CalPopupItem {
+    CalPopupItem {
+        label: it.label.clone(),
+        sub: Some(
+            if it.task {
+                if it.done {
+                    "To-do · done"
+                } else if it.overdue {
+                    "To-do · overdue"
+                } else {
+                    "To-do"
+                }
+            } else {
+                "All-day event"
+            }
+            .to_string(),
+        ),
+        action: it.action.clone(),
+    }
 }
 
 impl SutraApp {
@@ -766,12 +1100,117 @@ impl SutraApp {
             })
             .collect();
         let has_hidden = hidden.iter().any(|&n| n > 0);
-        let rows = (vis_lanes + if has_hidden { 1 } else { 0 }).max(1);
+        // Narrow week columns: one count chip per day
+        // instead of truncated title chips (item 3).
+        let narrow = allday_narrow(col_w, days.len());
+        let rows = if narrow {
+            1
+        } else {
+            (vis_lanes + if has_hidden { 1 } else { 0 }).max(1)
+        };
         // Bar 24 (chip height) + s1 row gap, s1 above and below.
         let bar_h = tokens::CHIP_H;
         let row_step = bar_h + tokens::S1;
         let strip_h = rows as f32 * row_step + tokens::S1;
-        {
+        if narrow {
+            let (strip, _) =
+                ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
+            let p = ui.painter();
+            p.text(
+                strip.min + egui::vec2(GUTTER_W - tokens::S2, tokens::S1),
+                egui::Align2::RIGHT_TOP,
+                "All-day",
+                tokens::TYPE_CAPTION.font_id(),
+                meta,
+            );
+            // QA hook: SUTRA_QA_CAL_POPUP=week opens the
+            // busiest day's count popup once (screenshots).
+            let qa_day = (0..days.len())
+                .find(|di| {
+                    items.iter().filter(|it| it.start <= *di && *di <= it.end).count() >= 2
+                })
+                .or_else(|| {
+                    (0..days.len()).find(|di| {
+                        items.iter().any(|it| it.start <= *di && *di <= it.end)
+                    })
+                });
+            for di in 0..days.len() {
+                let day_items: Vec<&StripItem> = items
+                    .iter()
+                    .filter(|it| it.start <= di && di <= it.end)
+                    .collect();
+                if day_items.is_empty() {
+                    continue;
+                }
+                let tasks = day_items.iter().filter(|it| it.task).count();
+                let events = day_items.len() - tasks;
+                let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
+                let chip = egui::Rect::from_min_size(
+                    egui::pos2(x0 + 3.0, strip.top() + tokens::S1),
+                    egui::vec2(col_w - 6.0, bar_h),
+                );
+                let resp = ui.interact(
+                    chip,
+                    egui::Id::new(("cal_allday_count", di)),
+                    egui::Sense::click(),
+                );
+                let any_overdue = day_items.iter().any(|it| it.overdue);
+                let (fill, text) = if any_overdue {
+                    let badge = tokens::due_badge(tokens::DueState::Overdue1, pal.dark);
+                    (badge.bg, badge.fg)
+                } else if resp.hovered() {
+                    (pal.hover, pal.text)
+                } else {
+                    (pal.faint, pal.text)
+                };
+                p.rect_filled(chip, tokens::RADIUS_CHIP, fill);
+                // Very narrow columns (800px window) cannot
+                // hold "4 to-dos"; the count alone fits and
+                // the tooltip/popup carry the words.
+                let chip_label = if chip.width() < 64.0 {
+                    format!("{}", tasks + events)
+                } else {
+                    allday_count_label(tasks, events)
+                };
+                p.text(
+                    chip.center(),
+                    egui::Align2::CENTER_CENTER,
+                    chip_label,
+                    tokens::TYPE_CAPTION.font_id(),
+                    text,
+                );
+                resp.clone().on_hover_text(
+                    day_items
+                        .iter()
+                        .map(|it| it.label.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+                let qa_open = qa_day == Some(di)
+                    && std::env::var("SUTRA_QA_CAL_POPUP").as_deref() == Ok("week")
+                    && !ui.ctx().data(|d| {
+                        d.get_temp::<bool>(egui::Id::new("qa_cal_popup_opened"))
+                            .unwrap_or(false)
+                    });
+                if qa_open {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("qa_cal_popup_opened"), true)
+                    });
+                }
+                if resp.clicked() || qa_open {
+                    self.cal_popup = Some(CalDayPopup {
+                        title: self.cal_day_title(days[di]),
+                        anchor: chip,
+                        items: day_items.iter().map(|it| strip_popup_item(it)).collect(),
+                    });
+                }
+            }
+            p.hline(
+                strip.left()..=strip.right(),
+                strip.bottom() - 0.5,
+                egui::Stroke::new(1.0, pal.border),
+            );
+        } else {
             let (strip, _) = ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
             let p = ui.painter();
             p.text(
@@ -890,6 +1329,8 @@ impl SutraApp {
                 );
                 job.wrap.max_width = r.right() - text_x - tokens::S1;
                 job.wrap.max_rows = 1;
+                job.wrap.overflow_character = Some('…');
+                job.wrap.break_anywhere = false;
                 let galley = ui.fonts(|f| f.layout_job(job));
                 p.galley(
                     egui::pos2(text_x, r.center().y - galley.size().y / 2.0),
@@ -911,6 +1352,9 @@ impl SutraApp {
                         _ => unreachable!(),
                     });
                 }
+                // Full title tooltip (item 3), even when the
+                // chip itself truncates.
+                resp.clone().on_hover_text(it.label.clone());
                 if let Some(id) = &task_id {
                     let label = it.label.clone();
                     resp.context_menu(|ui| {
@@ -930,13 +1374,47 @@ impl SutraApp {
                 for (di, n) in hidden.iter().enumerate() {
                     if *n > 0 {
                         let x0 = strip.left() + GUTTER_W + di as f32 * col_w;
+                        let more_rect = egui::Rect::from_min_size(
+                            egui::pos2(x0 + 3.0, strip.top() + tokens::S1 + 3.0 * row_step),
+                            egui::vec2(col_w - 6.0, bar_h),
+                        );
+                        let more_resp = ui.interact(
+                            more_rect,
+                            egui::Id::new(("cal_allday_more", di)),
+                            egui::Sense::click(),
+                        );
+                        if more_resp.hovered() {
+                            p.rect_filled(more_rect, tokens::RADIUS_CHIP, pal.hover);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         p.text(
-                            egui::pos2(x0 + tokens::S2, strip.top() + tokens::S1 + 3.0 * row_step),
-                            egui::Align2::LEFT_TOP,
+                            egui::pos2(more_rect.left() + tokens::S2, more_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
                             format!("+{n} more"),
                             tokens::TYPE_CAPTION.font_id(),
                             meta,
                         );
+                        let hidden_items: Vec<CalPopupItem> = placed
+                            .iter()
+                            .filter(|(idx, lane)| {
+                                *lane >= 3 && items[*idx].start <= di && di <= items[*idx].end
+                            })
+                            .map(|(idx, _)| strip_popup_item(&items[*idx]))
+                            .collect();
+                        more_resp.clone().on_hover_text(
+                            hidden_items
+                                .iter()
+                                .map(|i| i.label.clone())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        );
+                        if more_resp.clicked() {
+                            self.cal_popup = Some(CalDayPopup {
+                                title: self.cal_day_title(days[di]),
+                                anchor: more_rect,
+                                items: hidden_items,
+                            });
+                        }
                     }
                 }
             }
@@ -946,14 +1424,17 @@ impl SutraApp {
         // ---- time grid ----
         let mut drag = self.cal_drag.clone();
         let drag_id = drag.as_ref().map(|d| d.id.clone());
+        let mut resize = self.cal_resize.clone();
+        let resize_id = resize.as_ref().map(|d| d.id.clone());
         let out = egui::ScrollArea::vertical()
             .id_salt("cal_timeline")
             .show(ui, |ui| {
                 let (rect, bg) = ui.allocate_exact_size(
-                    egui::vec2(avail_w, 24.0 * HOUR_H),
+                    egui::vec2(avail_w, 24.0 * HOUR_H + TIMELINE_BOTTOM_PAD),
                     egui::Sense::click(),
                 );
                 let p = ui.painter();
+                let grid_bottom = rect.top() + 24.0 * HOUR_H;
                 // Saturday shading (Nepal's weekly holiday) and the
                 // today column. Today's tint is faint — the header
                 // disc carries today — so it no longer competes
@@ -976,14 +1457,14 @@ impl SutraApp {
                     };
                     if let Some(tint) = tint {
                         p.rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, rect.height())),
+                            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(col_w, 24.0 * HOUR_H)),
                             0.0,
                             tint,
                         );
                     }
-                    p.vline(x, rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
+                    p.vline(x, rect.top()..=grid_bottom, egui::Stroke::new(1.0, pal.border));
                 }
-                p.vline(rect.right(), rect.top()..=rect.bottom(), egui::Stroke::new(1.0, pal.border));
+                p.vline(rect.right(), rect.top()..=grid_bottom, egui::Stroke::new(1.0, pal.border));
                 // Now minutes (Asia/Kathmandu, the app's fixed
                 // calendar timezone), needed before the hour
                 // labels so the now pill can hide the label it
@@ -1016,7 +1497,7 @@ impl SutraApp {
                 }
                 // Click on empty grid → create at that slot.
                 if bg.clicked() {
-                    if let Some(pos) = bg.interact_pointer_pos() {
+                    if let Some(pos) = bg.interact_pointer_pos().filter(|pos| pos.y <= grid_bottom) {
                         let di = (((pos.x - rect.left() - GUTTER_W) / col_w).floor() as usize).min(days.len() - 1);
                         let mins = (((pos.y - rect.top()) / HOUR_H) * 60.0).floor() as i64;
                         actions.push(CalAction::CreateAt(days[di], (mins / 30) * 30));
@@ -1099,6 +1580,74 @@ impl SutraApp {
                                 d.acc += resp.drag_delta();
                             }
                         }
+                        // Lower-edge resize handle (item 7): the
+                        // bottom 8px drags the end time, snapped
+                        // to 15 minutes; the preview stretches
+                        // the card and its time line live.
+                        let handle_h = 8.0_f32.min(r.height() / 3.0);
+                        let handle = egui::Rect::from_min_size(
+                            egui::pos2(r.left(), r.bottom() - handle_h),
+                            egui::vec2(r.width(), handle_h),
+                        );
+                        let handle_resp = ui.interact(
+                            handle,
+                            egui::Id::new(("cal_ev_resize", &ev.id)),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if handle_resp.hovered() || handle_resp.dragged() {
+                            ui.ctx()
+                                .set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                        }
+                        if handle_resp.drag_started() {
+                            resize = Some(CalDrag {
+                                id: ev.id.clone(),
+                                acc: egui::Vec2::ZERO,
+                            });
+                            // A resize is not a move.
+                            if drag_id.as_deref() == Some(ev.id.as_str()) {
+                                drag = None;
+                            }
+                        }
+                        let is_resizing = resize_id.as_deref() == Some(ev.id.as_str())
+                            || (handle_resp.dragged()
+                                && resize.as_ref().map(|d| d.id.as_str())
+                                    == Some(ev.id.as_str()));
+                        if handle_resp.dragged() && is_resizing {
+                            if let Some(d) = &mut resize {
+                                d.acc += handle_resp.drag_delta();
+                            }
+                        }
+                        let mut shown_end = e;
+                        if is_resizing {
+                            if let Some(d) = &resize {
+                                shown_end = resize_end(s, e, d.acc.y);
+                                r.set_bottom(
+                                    rect.top() + shown_end as f32 / 60.0 * HOUR_H - 1.0,
+                                );
+                            }
+                        }
+                        // QA hook: SUTRA_QA_RESIZE_MIN=<minutes>
+                        // commits that resize on the first timed
+                        // event today, once (before/after proof
+                        // on copied QA data).
+                        if iso == iso_of(today) {
+                            if let Ok(v) = std::env::var("SUTRA_QA_RESIZE_MIN") {
+                                let done_id = egui::Id::new("qa_resize_done");
+                                if !ui.ctx().data(|d| {
+                                    d.get_temp::<bool>(done_id).unwrap_or(false)
+                                }) {
+                                    if let Ok(mins) = v.parse::<i64>() {
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(done_id, true)
+                                        });
+                                        actions.push(CalAction::ResizeCommit {
+                                            id: ev.id.clone(),
+                                            new_end: e + mins,
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         // Past events are dimmed toward the surface
                         // so the eye lands on what's ahead.
                         let past = iso.as_str() < iso_of(today).as_str()
@@ -1111,7 +1660,7 @@ impl SutraApp {
                         // tints measures under 4.5:1).
                         let title_color = if past { pal.secondary } else { pal.text };
                         p.rect_filled(r, tokens::RADIUS_CONTROL, tint);
-                        if is_dragged {
+                        if is_dragged || is_resizing {
                             p.rect_stroke(r, tokens::RADIUS_CONTROL, egui::Stroke::new(1.6, pal.accent));
                         }
                         // Edge in a deeper shade of the event's own
@@ -1121,17 +1670,16 @@ impl SutraApp {
                             2.0,
                             blend(tint, pal.text, 0.22),
                         );
-                        // Truncate the title to the card's real width
-                        // instead of letting the galley break mid-word.
-                        let max_chars = (((r.width() - 12.0) / 5.6) as usize).max(3);
-                        let title: String = if ev.title.chars().count() > max_chars {
-                            format!("{}…", ev.title.chars().take(max_chars - 1).collect::<String>())
-                        } else {
-                            ev.title.clone()
-                        };
+                        // Title truncates with a real ellipsis at
+                        // the card's width (the old char-count
+                        // cut wrapped the ellipsis onto its own
+                        // line); the time line is painted under
+                        // it when the card is tall enough.
+                        let show_time =
+                            r.height() >= 36.0 && lanes == 1 && r.width() >= 64.0;
                         let mut job = egui::text::LayoutJob::default();
                         job.append(
-                            &title,
+                            &ev.title,
                             0.0,
                             egui::TextFormat {
                                 font_id: tokens::TYPE_CAPTION.font_id(),
@@ -1140,30 +1688,86 @@ impl SutraApp {
                                 ..Default::default()
                             },
                         );
-                        if r.height() >= 36.0 && lanes == 1 && r.width() >= 64.0 {
-                            job.append(
-                                &format!("\n{} – {}", fmt_minutes(s), fmt_minutes(e)),
-                                0.0,
-                                egui::TextFormat {
-                                    font_id: tokens::TYPE_CAPTION.font_id(),
-                                    line_height: Some(tokens::TYPE_CAPTION.line_height),
-                                    color: pal.secondary,
-                                    ..Default::default()
+                        // A card too narrow for one word lays
+                        // out unwrapped and clips, rather than
+                        // breaking the word across rows.
+                        job.wrap.max_width = if r.width() < 72.0 {
+                            240.0
+                        } else {
+                            r.width() - tokens::S3
+                        };
+                        job.wrap.max_rows = if show_time || r.height() < 36.0 {
+                            1
+                        } else {
+                            2
+                        };
+                        job.wrap.overflow_character = Some('…');
+                        job.wrap.break_anywhere = false;
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        // Clip inside the card: a word wider
+                        // than a very narrow card must not wrap
+                        // mid-word onto a second line.
+                        p.with_clip_rect(r.shrink(2.0)).galley(
+                            r.min + egui::vec2(tokens::S2, tokens::S1),
+                            galley,
+                            pal.text,
+                        );
+                        if show_time {
+                            p.text(
+                                r.min + egui::vec2(
+                                    tokens::S2,
+                                    tokens::S1 + tokens::TYPE_CAPTION.line_height,
+                                ),
+                                egui::Align2::LEFT_TOP,
+                                {
+                                    let (a, b) =
+                                        (fmt_minutes(s), fmt_minutes(shown_end));
+                                    if r.width() < 128.0 {
+                                        // "3:00–4:00 PM": drop the
+                                        // repeated suffix so the
+                                        // line stays inside the card.
+                                        let a_short = a
+                                            .trim_end_matches(" AM")
+                                            .trim_end_matches(" PM");
+                                        format!("{a_short}–{b}")
+                                    } else {
+                                        format!("{a} – {b}")
+                                    }
                                 },
+                                tokens::TYPE_CAPTION.font_id(),
+                                pal.secondary,
                             );
                         }
-                        job.wrap.max_width = r.width() - tokens::S3;
-                        job.wrap.max_rows = if r.height() >= 36.0 { 2 } else { 1 };
-                        let galley = ui.fonts(|f| f.layout_job(job));
-                        p.galley(r.min + egui::vec2(tokens::S2, tokens::S1), galley, pal.text);
-                        if resp.drag_stopped() && is_dragged {
+                        // Resize grip: a short centred line on
+                        // the lower edge, visible on hover/drag.
+                        if handle_resp.hovered() || is_resizing {
+                            let gy = r.bottom() - 3.0;
+                            p.hline(
+                                (r.center().x - 12.0)..=(r.center().x + 12.0),
+                                gy,
+                                egui::Stroke::new(2.0, pal.secondary),
+                            );
+                        }
+                        resp.clone().on_hover_text(format!(
+                            "{}\n{} – {}",
+                            ev.title,
+                            fmt_minutes(s),
+                            fmt_minutes(shown_end)
+                        ));
+                        if handle_resp.drag_stopped() && is_resizing {
+                            actions.push(CalAction::ResizeCommit {
+                                id: ev.id.clone(),
+                                new_end: shown_end,
+                            });
+                            resize = None;
+                        } else if resp.drag_stopped() && is_dragged && !is_resizing {
                             actions.push(CalAction::CommitDrag {
                                 id: ev.id.clone(),
                                 day_delta,
                                 min_delta,
                             });
                             drag = None;
-                        } else if resp.clicked() {
+                        } else if resp.clicked() && !handle_resp.hovered() {
                             actions.push(CalAction::OpenEvent(ev.clone()));
                         }
                     }
@@ -1179,12 +1783,19 @@ impl SutraApp {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
-            let mut state = out.state;
-            state.offset.y = now_scroll_offset(now_min, out.inner_rect.height());
-            state.store(ui.ctx(), out.id);
-            self.cal_scroll_pending = false;
+            if out.inner_rect.height() > 100.0 {
+                let mut state = out.state;
+                state.offset.y = now_scroll_offset(now_min, out.inner_rect.height());
+                state.store(ui.ctx(), out.id);
+                self.cal_scroll_pending = false;
+                // The stored offset applies next frame; ask
+                // for that frame, or an idle app keeps showing
+                // the unscrolled (12 AM) grid until input.
+                ui.ctx().request_repaint();
+            }
         }
         self.cal_drag = drag;
+        self.cal_resize = resize;
 
         // ---- apply actions ----
         if let Some(day) = goto_day {
@@ -1218,6 +1829,9 @@ impl SutraApp {
                 CalAction::CreateAt(day, mins) => self.open_event_new(day, Some(mins.clamp(0, 1380))),
                 CalAction::CommitDrag { id, day_delta, min_delta } => {
                     self.commit_event_drag(&id, day_delta, min_delta);
+                }
+                CalAction::ResizeCommit { id, new_end } => {
+                    self.commit_event_resize(&id, new_end);
                 }
             }
         }
@@ -1263,6 +1877,45 @@ impl SutraApp {
 }
 
 impl SutraApp {
+    /// Persist a lower-edge resize (item 7) and offer Undo
+    /// through the shared Part 6 undo stack.
+    fn commit_event_resize(&mut self, id: &str, new_end: i64) {
+        let Some(ev) = self.cal_events.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        let (Some(start), Some(old_end)) = (ev.start_minutes, ev.end_minutes) else {
+            return;
+        };
+        let new_end = new_end.clamp(start + 15, 1440);
+        if new_end == old_end {
+            return;
+        }
+        if let Some(db) = &self.db {
+            if db
+                .update_event(
+                    &ev.id,
+                    &ev.title,
+                    &ev.description,
+                    &ev.start_date,
+                    &ev.end_date,
+                    ev.start_minutes,
+                    Some(new_end),
+                    &ev.category,
+                    ev.color.as_deref(),
+                    ev.location.as_deref(),
+                )
+                .is_ok()
+            {
+                self.push_undo(crate::manage::UndoAction::RestoreEventTimes {
+                    ev: ev.clone(),
+                    label: format!("Resized event {}", ev.title),
+                });
+                self.reload_events();
+                self.reload_cal_events(true);
+            }
+        }
+    }
+
     pub fn open_event_new(&mut self, day: AdDate, start_min: Option<i64>) {
         self.ev_open = true;
         self.ev_id = None;
@@ -1280,6 +1933,13 @@ impl SutraApp {
         self.ev_location = String::new();
         self.ev_err = None;
         self.ev_delete_armed = false;
+        self.ev_time_picker = None;
+        if matches!(
+            self.card_picker.map(|p| p.field),
+            Some(crate::app::DateField::EventStart | crate::app::DateField::EventEnd)
+        ) {
+            self.card_picker = None;
+        }
     }
 
     pub fn open_event_edit(&mut self, ev: &EventRow) {
@@ -1298,6 +1958,322 @@ impl SutraApp {
         self.ev_location = ev.location.clone().unwrap_or_default();
         self.ev_err = None;
         self.ev_delete_armed = false;
+        self.ev_time_picker = None;
+        if matches!(
+            self.card_picker.map(|p| p.field),
+            Some(crate::app::DateField::EventStart | crate::app::DateField::EventEnd)
+        ) {
+            self.card_picker = None;
+        }
+    }
+
+    /// One event-editor date column (item 6): typed AD field
+    /// plus a calendar button opening the shared date
+    /// picker, typed BS field under it. Both stay in sync;
+    /// typing remains possible in either.
+    fn event_date_column(&mut self, ui: &mut egui::Ui, pal: &Palette, is_start: bool) {
+        let (ad_label, bs_label, field) = if is_start {
+            ("Start · AD", "Start · BS", crate::app::DateField::EventStart)
+        } else {
+            ("End · AD", "End · BS", crate::app::DateField::EventEnd)
+        };
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(ad_label)
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(pal.secondary),
+            );
+            let mut anchor = None;
+            let mut toggle = false;
+            let mut ad_changed = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                let buf = if is_start {
+                    &mut self.ev_ad_start
+                } else {
+                    &mut self.ev_ad_end
+                };
+                let r = components::text_input(ui, pal, buf, "YYYY-MM-DD", 150.0);
+                ad_changed = r.changed();
+                anchor = Some(r.rect);
+                let btn = components::icon_button(
+                    ui,
+                    pal,
+                    crate::icons::Icon::Calendar,
+                    "Pick a date (BS and AD)",
+                );
+                if btn.clicked() {
+                    toggle = true;
+                }
+                if let Some(a) = anchor {
+                    anchor = Some(a.union(btn.rect));
+                }
+                // QA hook: SUTRA_QA_EVENT_PICKER=date opens the
+                // start-date picker once (screenshots).
+                if is_start
+                    && std::env::var("SUTRA_QA_EVENT_PICKER").as_deref() == Ok("date")
+                    && self.card_picker.is_none()
+                {
+                    let done_id = egui::Id::new("qa_event_date_picker");
+                    if !ui.ctx().data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                        ui.ctx().data_mut(|d| d.insert_temp(done_id, true));
+                        toggle = true;
+                    }
+                }
+            });
+            if ad_changed {
+                let ad_text = if is_start {
+                    self.ev_ad_start.clone()
+                } else {
+                    self.ev_ad_end.clone()
+                };
+                if let Some(bs) = parse_ad(&ad_text).and_then(bs_of) {
+                    if is_start {
+                        self.ev_bs_start = bs_iso(bs);
+                    } else {
+                        self.ev_bs_end = bs_iso(bs);
+                    }
+                }
+            }
+            if toggle {
+                if matches!(&self.card_picker, Some(p) if p.field == field) {
+                    self.card_picker = None;
+                } else if let Some(anchor) = anchor {
+                    let buf = if is_start { &self.ev_ad_start } else { &self.ev_ad_end };
+                    let shown = parse_ad(buf).unwrap_or_else(today_ad);
+                    let shown_bs = bs_of(shown).unwrap_or(BsDate {
+                        year: 2083,
+                        month: 1,
+                        day: 1,
+                    });
+                    self.card_picker = Some(crate::app::DatePicker {
+                        field,
+                        year: shown.year,
+                        month: shown.month,
+                        bs_year: shown_bs.year,
+                        bs_month: shown_bs.month,
+                        anchor,
+                    });
+                    self.ev_time_picker = None;
+                }
+            } else if let Some(p) = &mut self.card_picker {
+                if p.field == field {
+                    if let Some(anchor) = anchor {
+                        p.anchor = anchor;
+                    }
+                }
+            }
+            ui.label(
+                RichText::new(bs_label)
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(pal.secondary),
+            );
+            let buf = if is_start {
+                &mut self.ev_bs_start
+            } else {
+                &mut self.ev_bs_end
+            };
+            let r = components::text_input(ui, pal, buf, "YYYY-MM-DD", 150.0);
+            if r.changed() {
+                let bs_text = if is_start {
+                    self.ev_bs_start.clone()
+                } else {
+                    self.ev_bs_end.clone()
+                };
+                if let Some(bs) = parse_ad(&bs_text) {
+                    if let Ok(ad) = bs_to_ad(BsDate {
+                        year: bs.year,
+                        month: bs.month,
+                        day: bs.day,
+                    }) {
+                        if is_start {
+                            self.ev_ad_start = iso_of(ad);
+                        } else {
+                            self.ev_ad_end = iso_of(ad);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// One event-editor time field (item 6): typed time plus
+    /// a clock button opening a half-hour list. Typing
+    /// remains possible; picking writes the same text field.
+    fn event_time_column(&mut self, ui: &mut egui::Ui, pal: &Palette, is_start: bool) {
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(if is_start { "Start time" } else { "End time" })
+                    .size(tokens::TYPE_CAPTION.size)
+                    .color(pal.secondary),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                let buf = if is_start {
+                    &mut self.ev_start_time
+                } else {
+                    &mut self.ev_end_time
+                };
+                components::text_input(ui, pal, buf, "HH:MM", 110.0);
+                let btn = components::icon_button(
+                    ui,
+                    pal,
+                    crate::icons::Icon::Clock,
+                    "Pick a time",
+                );
+                let mut toggle = btn.clicked();
+                if is_start
+                    && std::env::var("SUTRA_QA_EVENT_PICKER").as_deref() == Ok("time")
+                    && self.ev_time_picker.is_none()
+                {
+                    let done_id = egui::Id::new("qa_event_time_picker");
+                    if !ui.ctx().data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                        ui.ctx().data_mut(|d| d.insert_temp(done_id, true));
+                        toggle = true;
+                    }
+                }
+                if toggle {
+                    if matches!(self.ev_time_picker, Some((s, _)) if s == is_start) {
+                        self.ev_time_picker = None;
+                    } else {
+                        self.ev_time_picker = Some((is_start, btn.rect));
+                        if matches!(
+                            self.card_picker.map(|p| p.field),
+                            Some(
+                                crate::app::DateField::EventStart
+                                    | crate::app::DateField::EventEnd
+                            )
+                        ) {
+                            self.card_picker = None;
+                        }
+                    }
+                } else if let Some((s, anchor)) = &mut self.ev_time_picker {
+                    if *s == is_start {
+                        *anchor = btn.rect;
+                    }
+                }
+            });
+        });
+    }
+
+    /// Time-picker list for the event editor: every half
+    /// hour, current value marked, scrolls inside itself.
+    fn event_time_picker_ui(&mut self, ctx: &egui::Context) {
+        let Some((is_start, anchor)) = self.ev_time_picker else {
+            return;
+        };
+        let pal = self.pal();
+        let screen = ctx.screen_rect();
+        let width = 160.0;
+        let height = 288.0;
+        let x = anchor
+            .left()
+            .clamp(screen.left() + tokens::S2, (screen.right() - width - tokens::S2).max(screen.left() + tokens::S2));
+        let mut y = anchor.bottom() + tokens::S1;
+        if y + height > screen.bottom() - tokens::S2 {
+            y = (anchor.top() - height - tokens::S1).max(screen.top() + tokens::S2);
+        }
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height));
+        let current = parse_time(if is_start {
+            &self.ev_start_time
+        } else {
+            &self.ev_end_time
+        });
+        let mut pick: Option<i64> = None;
+        egui::Area::new(egui::Id::new("event_time_picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.elevated)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .rounding(tokens::RADIUS_CARD)
+                    .inner_margin(egui::Margin::same(tokens::S2))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width - tokens::S2 * 2.0);
+                        ui.set_height(height - tokens::S2 * 2.0);
+                        let list_out = egui::ScrollArea::vertical()
+                            .id_salt("event_time_list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for step in 0..48i64 {
+                                    let mins = step * 30;
+                                    let selected = current == Some(mins);
+                                    let label = fmt_minutes(mins);
+                                    let (row, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), tokens::CONTROL_H),
+                                        egui::Sense::click(),
+                                    );
+                                    if selected {
+                                        ui.painter().rect_filled(
+                                            row,
+                                            tokens::RADIUS_CONTROL,
+                                            pal.accent_bg,
+                                        );
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            row,
+                                            tokens::RADIUS_CONTROL,
+                                            pal.hover,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        egui::pos2(row.left() + tokens::S3, row.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        tokens::TYPE_UI.font_id(),
+                                        pal.text,
+                                    );
+                                    if resp.clicked() {
+                                        pick = Some(mins);
+                                    }
+                                }
+                            });
+                        // Open scrolled to the current value,
+                        // once per opening (not every frame, or
+                        // the user could not scroll away).
+                        let scroll_key = egui::Id::new("event_time_scrolled");
+                        let want = (is_start, current.unwrap_or(-1));
+                        if ui.ctx().data(|d| d.get_temp::<(bool, i64)>(scroll_key))
+                            != Some(want)
+                        {
+                            ui.ctx().data_mut(|d| d.insert_temp(scroll_key, want));
+                            if let Some(cur) = current {
+                                let mut state = list_out.state;
+                                state.offset.y =
+                                    ((cur / 30) as f32 * tokens::CONTROL_H - 64.0).max(0.0);
+                                state.store(ui.ctx(), list_out.id);
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
+            });
+        if let Some(mins) = pick {
+            if is_start {
+                self.ev_start_time = fmt_minutes(mins);
+            } else {
+                self.ev_end_time = fmt_minutes(mins);
+            }
+            self.ev_time_picker = None;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.ev_time_picker = None;
+            return;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pos) && !anchor.contains(pos) {
+                    self.ev_time_picker = None;
+                }
+            }
+        }
     }
 
     fn ev_save(&mut self) -> Result<(), String> {
@@ -1411,87 +2387,21 @@ impl SutraApp {
                     }
                     ui.add_space(tokens::S2);
 
-                    // Dates: AD and BS fields kept in sync both ways.
+                    // Dates: typed AD + BS fields kept in sync
+                    // both ways, calendar button opens the
+                    // shared date picker (item 6).
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Start · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = components::text_input(
-                                ui,
-                                &pal,
-                                &mut self.ev_ad_start,
-                                "YYYY-MM-DD",
-                                150.0,
-                            );
-                            if r.changed() {
-                                if let Some(ad) = parse_ad(&self.ev_ad_start) {
-                                    if let Some(bs) = bs_of(ad) {
-                                        self.ev_bs_start = bs_iso(bs);
-                                    }
-                                }
-                            }
-                            ui.label(RichText::new("Start · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = components::text_input(
-                                ui,
-                                &pal,
-                                &mut self.ev_bs_start,
-                                "YYYY-MM-DD",
-                                150.0,
-                            );
-                            if r.changed() {
-                                if let Some(bs) = parse_ad(&self.ev_bs_start) {
-                                    if let Ok(ad) = bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }) {
-                                        self.ev_ad_start = iso_of(ad);
-                                    }
-                                }
-                            }
-                        });
-                        ui.add_space(tokens::S4);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("End · AD").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = components::text_input(
-                                ui,
-                                &pal,
-                                &mut self.ev_ad_end,
-                                "YYYY-MM-DD",
-                                150.0,
-                            );
-                            if r.changed() {
-                                if let Some(ad) = parse_ad(&self.ev_ad_end) {
-                                    if let Some(bs) = bs_of(ad) {
-                                        self.ev_bs_end = bs_iso(bs);
-                                    }
-                                }
-                            }
-                            ui.label(RichText::new("End · BS").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                            let r = components::text_input(
-                                ui,
-                                &pal,
-                                &mut self.ev_bs_end,
-                                "YYYY-MM-DD",
-                                150.0,
-                            );
-                            if r.changed() {
-                                if let Some(bs) = parse_ad(&self.ev_bs_end) {
-                                    if let Ok(ad) = bs_to_ad(BsDate { year: bs.year, month: bs.month, day: bs.day }) {
-                                        self.ev_ad_end = iso_of(ad);
-                                    }
-                                }
-                            }
-                        });
+                        ui.spacing_mut().item_spacing.x = tokens::S4;
+                        self.event_date_column(ui, &pal, true);
+                        self.event_date_column(ui, &pal, false);
                     });
                     ui.add_space(tokens::S2);
 
                     if !self.ev_all_day {
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Start time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                                components::text_input(ui, &pal, &mut self.ev_start_time, "HH:MM", 110.0);
-                            });
-                            ui.add_space(tokens::S3);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("End time").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
-                                components::text_input(ui, &pal, &mut self.ev_end_time, "HH:MM", 110.0);
-                            });
+                            ui.spacing_mut().item_spacing.x = tokens::S3;
+                            self.event_time_column(ui, &pal, true);
+                            self.event_time_column(ui, &pal, false);
                         });
                         ui.add_space(tokens::S2);
                     }
@@ -1571,6 +2481,17 @@ impl SutraApp {
             });
 
         self.ev_open = open;
+        if self.ev_open {
+            self.event_time_picker_ui(ctx);
+        } else {
+            self.ev_time_picker = None;
+            if matches!(
+                self.card_picker.map(|p| p.field),
+                Some(crate::app::DateField::EventStart | crate::app::DateField::EventEnd)
+            ) {
+                self.card_picker = None;
+            }
+        }
         if do_duplicate {
             if let (Some(db), Some(id)) = (&self.db, &self.ev_id.clone()) {
                 if let Ok(copy) = db.duplicate_event(id) {

@@ -1657,7 +1657,7 @@ const UNDO_CAP: usize = 50;
 /// Date-picker popover height (header, subtitle, weekday row,
 /// six week rows, footer, padding) — fixed so its rect is known
 /// before it renders (outside-click and flip-above maths).
-const PICKER_H: f32 = 352.0;
+const PICKER_H: f32 = 348.0;
 const AD_MONTHS_FULL: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December",
@@ -2388,7 +2388,7 @@ impl SutraApp {
         components::section_label(ui, pal, label);
         let buf = match field {
             crate::app::DateField::Start => &mut self.card_start_buf,
-            crate::app::DateField::Due => &mut self.card_due_buf,
+            _ => &mut self.card_due_buf,
         };
         let mut anchor = None;
         let mut toggle_picker = false;
@@ -2437,7 +2437,7 @@ impl SutraApp {
             } else {
                 let buf_now = match field {
                     crate::app::DateField::Start => &self.card_start_buf,
-                    crate::app::DateField::Due => &self.card_due_buf,
+                    _ => &self.card_due_buf,
                 };
                 let shown = parse_ad(buf_now).unwrap_or_else(crate::calendar::today_ad);
                 let shown_bs = ad_to_bs(shown).unwrap_or(
@@ -2464,15 +2464,17 @@ impl SutraApp {
         }
     }
 
-    /// The date picker (Part A A3): follows the Calendar
-    /// dates setting like the rest of the app. BS and Full
-    /// show the BS month with the BS day large and the AD day
-    /// small under it; AD shows the AD month with the AD day
-    /// large and the BS day small. Today / Tomorrow / Clear
-    /// below; typing the date in the field stays possible.
-    /// Opens beside the field (picker_rect), never over the
-    /// drawer title.
-    fn date_picker_popup(&mut self, ctx: &egui::Context, pal: &Palette) {
+    /// The date picker (Part A A3, v0.1.7 item 2): follows
+    /// the Calendar dates setting like the rest of the app.
+    /// One large number per day, as in the right panel — BS
+    /// in BS/Full display, AD in AD display; the second
+    /// calendar never stacks inside the cell. The selected
+    /// date in BS and AD sits in one line under the grid.
+    /// Today / Tomorrow / Clear below; typing the date in
+    /// the field stays possible. Opens beside the field
+    /// (picker_rect), never over the drawer title. Also
+    /// serves the event editor's start/end dates.
+    pub fn date_picker_popup(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(picker) = self.card_picker else {
             return;
         };
@@ -2482,6 +2484,8 @@ impl SutraApp {
         let selected = parse_ad(match picker.field {
             crate::app::DateField::Start => &self.card_start_buf,
             crate::app::DateField::Due => &self.card_due_buf,
+            crate::app::DateField::EventStart => &self.ev_ad_start,
+            crate::app::DateField::EventEnd => &self.ev_ad_end,
         });
         // 0 = BS, 1 = AD, 2 = Full (BS large + AD small).
         let ad_primary = self.cal_display == 1;
@@ -2643,18 +2647,14 @@ impl SutraApp {
                         });
                         ui.add_space(tokens::S2);
                         // Weekday header + grid. Cells resolve to
-                        // (AD date, primary day, secondary day)
-                        // in every mode; picking always writes
-                        // the AD ISO date the field holds.
-                        let cells: Vec<Option<(AdDate, u32, Option<u32>)>> =
+                        // (AD date, the one day number shown) in
+                        // every mode; picking always writes the
+                        // AD ISO date the field holds.
+                        let cells: Vec<Option<(AdDate, u32)>> =
                             if ad_primary {
                                 picker_grid(picker.year, picker.month)
                                     .into_iter()
-                                    .map(|c| {
-                                        c.map(|ad| {
-                                            (ad, ad.day, picker_bs_day(ad))
-                                        })
-                                    })
+                                    .map(|c| c.map(|ad| (ad, ad.day)))
                                     .collect()
                             } else {
                                 picker_grid_bs(picker.bs_year, picker.bs_month)
@@ -2663,9 +2663,7 @@ impl SutraApp {
                                         c.and_then(|bs| {
                                             sutra_core::calendar::bs_to_ad(bs)
                                                 .ok()
-                                                .map(|ad| {
-                                                    (ad, bs.day, Some(ad.day))
-                                                })
+                                                .map(|ad| (ad, bs.day))
                                         })
                                     })
                                     .collect()
@@ -2704,7 +2702,7 @@ impl SutraApp {
                                             egui::Sense::hover()
                                         },
                                     );
-                                    if let Some((ad, primary, secondary)) = cell {
+                                    if let Some((ad, primary)) = cell {
                                         let is_selected = selected == Some(*ad);
                                         let is_today = *ad == today;
                                         if is_selected {
@@ -2727,30 +2725,22 @@ impl SutraApp {
                                                 egui::Stroke::new(1.0, pal.accent),
                                             );
                                         }
-                                        // Primary day large, other
-                                        // calendar's day small under.
+                                        // One large number, centred
+                                        // like the right panel's day
+                                        // cells; nothing stacks under
+                                        // it (v0.1.7 item 2).
                                         ui.painter().text(
-                                            egui::pos2(
-                                                cell_rect.center().x,
-                                                cell_rect.top() + tokens::S2,
-                                            ),
-                                            egui::Align2::CENTER_TOP,
+                                            cell_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
                                             primary.to_string(),
-                                            tokens::TYPE_UI.font_id(),
+                                            egui::FontId::new(
+                                                tokens::TYPE_CAL_DAY.size,
+                                                egui::FontFamily::Name(
+                                                    "Inter-Bold".into(),
+                                                ),
+                                            ),
                                             pal.text,
                                         );
-                                        if let Some(day) = secondary {
-                                            ui.painter().text(
-                                                egui::pos2(
-                                                    cell_rect.center().x,
-                                                    cell_rect.bottom() - tokens::S1,
-                                                ),
-                                                egui::Align2::CENTER_BOTTOM,
-                                                day.to_string(),
-                                                egui::FontId::proportional(11.0),
-                                                pal.secondary,
-                                            );
-                                        }
                                         if resp.hovered() {
                                             ui.ctx().set_cursor_icon(
                                                 egui::CursorIcon::PointingHand,
@@ -2765,7 +2755,41 @@ impl SutraApp {
                                     }
                                 }
                             });
-                        ui.add_space(tokens::S3);
+                        ui.add_space(tokens::S2);
+                        // Selected date in both calendars, one
+                        // line under the grid (item 2).
+                        let selected_line = match selected {
+                            Some(ad) => {
+                                let bs = ad_to_bs(ad).ok();
+                                match bs {
+                                    Some(bs) => format!(
+                                        "{} {} {} BS · {} {} {} AD",
+                                        bs.day,
+                                        crate::calendar::BS_MONTHS
+                                            [(bs.month - 1) as usize],
+                                        bs.year,
+                                        ad.day,
+                                        crate::calendar::AD_MONTHS
+                                            [(ad.month - 1) as usize],
+                                        ad.year
+                                    ),
+                                    None => format!(
+                                        "{} {} {} AD",
+                                        ad.day,
+                                        crate::calendar::AD_MONTHS
+                                            [(ad.month - 1) as usize],
+                                        ad.year
+                                    ),
+                                }
+                            }
+                            None => "No date selected".to_string(),
+                        };
+                        ui.label(
+                            RichText::new(selected_line)
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
+                        );
+                        ui.add_space(tokens::S2);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = tokens::S2;
                             if components::secondary_button(ui, pal, "Today").clicked() {
@@ -2826,6 +2850,24 @@ impl SutraApp {
             match picker.field {
                 crate::app::DateField::Start => self.card_start_buf = value,
                 crate::app::DateField::Due => self.card_due_buf = value,
+                crate::app::DateField::EventStart => {
+                    self.ev_ad_start = value;
+                    if let Some(bs) = choice.and_then(|ad| ad_to_bs(ad).ok()) {
+                        self.ev_bs_start = format!(
+                            "{:04}-{:02}-{:02}",
+                            bs.year, bs.month, bs.day
+                        );
+                    }
+                }
+                crate::app::DateField::EventEnd => {
+                    self.ev_ad_end = value;
+                    if let Some(bs) = choice.and_then(|ad| ad_to_bs(ad).ok()) {
+                        self.ev_bs_end = format!(
+                            "{:04}-{:02}-{:02}",
+                            bs.year, bs.month, bs.day
+                        );
+                    }
+                }
             }
             self.card_picker = None;
         }

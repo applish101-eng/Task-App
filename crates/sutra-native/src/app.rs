@@ -401,6 +401,11 @@ pub struct TodoUndo {
 pub enum DateField {
     Start,
     Due,
+    /// Event editor start / end date (Part A item 6): the
+    /// same picker, writing the editor's AD field and
+    /// re-syncing its BS twin.
+    EventStart,
+    EventEnd,
 }
 
 /// Date-picker popover state (Part A A3): the field it edits
@@ -766,6 +771,12 @@ pub struct SutraApp {
     pub cal_drag: Option<crate::calws::CalDrag>,
     /// In-flight drag of a to-do bar in the calendar all-day strip.
     pub cal_task_drag: Option<crate::calws::CalDrag>,
+    /// In-flight resize of a timed event by its lower edge
+    /// (Part A item 7); `acc.y` is the pointer travel.
+    pub cal_resize: Option<crate::calws::CalDrag>,
+    /// Open day-items popup (week all-day count chip or
+    /// month "+N more", Part A items 3 and 5).
+    pub cal_popup: Option<crate::calws::CalDayPopup>,
     // Event editor window state.
     pub ev_open: bool,
     pub ev_id: Option<String>,
@@ -782,6 +793,9 @@ pub struct SutraApp {
     pub ev_location: String,
     pub ev_err: Option<String>,
     pub ev_delete_armed: bool,
+    /// Open time-picker list in the event editor:
+    /// (is_start, anchor rect of the clock button).
+    pub ev_time_picker: Option<(bool, Rect)>,
     pub adding_column: bool,
     /// Part A (A3): scroll the Kanban columns to the add-column
     /// input once, when it was opened from a column title menu
@@ -1068,6 +1082,8 @@ impl SutraApp {
             cal_scroll_pending: true,
             cal_drag: None,
             cal_task_drag: None,
+            cal_resize: None,
+            cal_popup: None,
             ev_open: false,
             ev_id: None,
             ev_title: String::new(),
@@ -1083,6 +1099,7 @@ impl SutraApp {
             ev_location: String::new(),
             ev_err: None,
             ev_delete_armed: false,
+            ev_time_picker: None,
             selected_bs,
             right_cal: CalState::current(),
             cal_display: match std::env::var("SUTRA_CAL_DISPLAY").as_deref() {
@@ -2391,9 +2408,16 @@ impl SutraApp {
             }
             _ => view,
         };
+        let entering_calendar = view == TabView::Calendar;
         self.tabs = vec![view];
         self.layout_dirty = true;
         self.activate_tab(0);
+        if entering_calendar && self.cal_mode != 1 {
+            // Week/Day open with the current time about one
+            // third down (Part A item 4) — also when returning
+            // to Calendar, not only on first open / mode switch.
+            self.cal_scroll_pending = true;
+        }
     }
 
     pub fn activate_tab(&mut self, pos: usize) {

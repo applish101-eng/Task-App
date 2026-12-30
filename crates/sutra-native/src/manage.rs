@@ -86,6 +86,8 @@ pub enum UndoAction {
     TrashDuplicate { rel: String, label: String },
     TrashTodo { id: String, label: String },
     TrashEvent { id: String, label: String },
+    /// Undo a calendar resize/move: the event row as it was.
+    RestoreEventTimes { ev: sutra_db::EventRow, label: String },
 }
 
 impl UndoAction {
@@ -105,7 +107,8 @@ impl UndoAction {
             | UndoAction::RestoreBackgrounds { label, .. }
             | UndoAction::TrashDuplicate { label, .. }
             | UndoAction::TrashTodo { label, .. }
-            | UndoAction::TrashEvent { label, .. } => label,
+            | UndoAction::TrashEvent { label, .. }
+            | UndoAction::RestoreEventTimes { label, .. } => label,
         }
     }
 }
@@ -258,6 +261,24 @@ impl SutraApp {
             UndoAction::TrashEvent { id, .. } => {
                 if let Some(db) = &self.db { let _ = db.delete_event(&id); }
                 self.reload_events();
+            }
+            UndoAction::RestoreEventTimes { ev, .. } => {
+                if let Some(db) = &self.db {
+                    let _ = db.update_event(
+                        &ev.id,
+                        &ev.title,
+                        &ev.description,
+                        &ev.start_date,
+                        &ev.end_date,
+                        ev.start_minutes,
+                        ev.end_minutes,
+                        &ev.category,
+                        ev.color.as_deref(),
+                        ev.location.as_deref(),
+                    );
+                }
+                self.reload_events();
+                self.reload_cal_events(true);
             }
             UndoAction::TrashDuplicate { rel, .. } => {
                 if let Some(vault) = &self.vault {

@@ -4,6 +4,40 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — v0.1.7 Part A: calendar fixes (2026-12-30)
+
+- Right Calendar header: month left, arrows + "..." right
+  with at least 8px clear at every width from the 220px
+  panel minimum; when one row cannot hold fold + month +
+  arrows, the header takes two rows (month + "...", then
+  the other calendar's range + arrows) instead of the
+  month running into the left arrow.
+- Date picker: one large number per day like the right
+  panel (no stacked BS/AD numbers colliding); the
+  selected date in BS and AD sits in one line under the
+  grid.
+- Week all-day row: narrow columns show one count chip
+  per day ("4 to-dos") opening a popup with full titles;
+  full title in tooltips; "+N more" is clickable too.
+- Week and Day open with the current time about one
+  third down, including when returning to Calendar.
+- Month: pills use the full cell width, as many rows as
+  fit, AD date beside the BS number, "+N more" popup
+  with everything that day.
+- Event editor: calendar buttons open the date picker
+  for start/end, clock buttons open a half-hour time
+  list; typing dates/times stays possible.
+- Timed events resize by dragging the lower edge
+  (15-minute snap, live preview, persisted, Undo toast).
+- Update check verifies GitHub's certificate with the
+  platform store (Windows certificate store on Windows)
+  instead of only bundled Mozilla roots, so TLS
+  interception the OS trusts no longer fails the check;
+  minisign + SHA-256 still gate the download.
+- Saturday tint unchanged. Proof: partA-*.png
+  screenshots (1365x768, 800x768, 220px right panel,
+  popups, pickers, resize before/after).
+
 ## Unreleased — Icon refresh (2026-12-30)
 
 - Lucide set expanded 70 → 151 glyphs (81 added, 31 refreshed to

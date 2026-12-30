@@ -124,20 +124,46 @@ pub fn days_in_ad_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// How many annotation pills a month cell shows, and how
+/// many hide behind "+N more" (v0.1.7 item 5). Pills use
+/// the full cell width under a one-line BS + AD header;
+/// every pill that fits the cell height shows, and the
+/// "+N more" row is reserved only when items overflow.
+pub fn month_pill_rows(cell_h: f32, count: usize) -> (usize, usize) {
+    // Header (S1 + H3 line) + S1, then 20px pills stepping
+    // 24px, S1 clear of the cell bottom.
+    let top = tokens::S1 + tokens::TYPE_H3.line_height + tokens::S1;
+    let avail = cell_h - top - tokens::S1;
+    let capacity = if avail < tokens::S5 {
+        0
+    } else {
+        ((avail + tokens::S1) / (tokens::S5 + tokens::S1)) as usize
+    };
+    if count <= capacity {
+        (count, 0)
+    } else if capacity == 0 {
+        (0, count)
+    } else {
+        (capacity - 1, count - (capacity - 1))
+    }
+}
+
 /// Full-width month calendar for the central workspace: seven equal columns
 /// spanning the whole available width, hairline grid, BS day large with the
 /// AD date small beneath it, event/task annotations as quiet pills, and
-/// click-to-select (returns the clicked BS date).
+/// click-to-select. Returns (clicked day, "+N more" click
+/// with its rect for the day-items popup).
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut CalState,
     selected: BsDate,
     annotations: &std::collections::HashMap<(i32, u32, u32), Vec<String>>,
     toolbar: bool,
-) -> Option<BsDate> {
+) -> (Option<BsDate>, Option<(BsDate, egui::Rect)>) {
     let pal = crate::theme::palette_of(ui.ctx());
     let today_bs = ad_to_bs(today_ad()).ok();
     let mut clicked = None;
+    let mut more_clicked: Option<(BsDate, egui::Rect)> = None;
     let mut go_today = false;
 
     // ---- toolbar (the calendar workspace draws its own header and
@@ -208,7 +234,7 @@ pub fn show(
         Ok(d) => d,
         Err(_) => {
             ui.label("Calendar data unavailable for this year.");
-            return clicked;
+            return (clicked, more_clicked);
         }
     };
     let first_weekday =
@@ -276,7 +302,7 @@ pub fn show(
                 // 2.94:1). Selected is carried by the cell fill;
                 // accent-coloured number text on it measured
                 // under 4.5:1, so the number stays text colour.
-                let num_pos = rect.min + egui::vec2(tokens::S2, tokens::S2);
+                let num_pos = rect.min + egui::vec2(tokens::S2, tokens::S1);
                 if is_today {
                     let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     let disc = egui::Rect::from_min_size(
@@ -300,44 +326,35 @@ pub fn show(
                         pal.text,
                     );
                 }
-                // AD date (caption, meta) under the BS number.
+                // AD date (caption, meta) on the same line as
+                // the BS number, right-aligned (item 5): the
+                // old second header line starved the pills.
                 if let Some(ad) = bs_to_ad(bs).ok() {
                     p.text(
-                        rect.min
-                            + egui::vec2(
-                                tokens::S2,
-                                tokens::S2 + tokens::TYPE_H3.line_height,
-                            ),
-                        egui::Align2::LEFT_TOP,
+                        egui::pos2(
+                            rect.right() - tokens::S2,
+                            rect.top() + tokens::S1 + tokens::S1,
+                        ),
+                        egui::Align2::RIGHT_TOP,
                         format!("{} {}", AD_MONTHS[(ad.month - 1) as usize], ad.day),
                         tokens::TYPE_CAPTION.font_id(),
                         meta,
                     );
                 }
-                // Annotations: up to two quiet pills, then "+n more".
+                // Annotations: quiet pills at the full cell
+                // width, as many as fit, then a clickable
+                // "+N more" opening everything (item 5).
+                // Full title in each pill's tooltip.
                 if let Some(notes) = annotations.get(&(state.year, state.month, day)) {
+                    let (shown, more) = month_pill_rows(cell_h, notes.len());
                     let mut y = rect.top()
-                        + tokens::S2
+                        + tokens::S1
                         + tokens::TYPE_H3.line_height
-                        + tokens::TYPE_CAPTION.line_height
                         + tokens::S1;
-                    for (i, note) in notes.iter().enumerate() {
-                        if i == 2 {
-                            p.text(
-                                egui::pos2(rect.left() + tokens::S2, y),
-                                egui::Align2::LEFT_TOP,
-                                format!("+{} more", notes.len() - 2),
-                                tokens::TYPE_CAPTION.font_id(),
-                                meta,
-                            );
-                            break;
-                        }
-                        if y + tokens::S5 > rect.bottom() - tokens::S1 {
-                            break;
-                        }
+                    for note in notes.iter().take(shown) {
                         let pill = egui::Rect::from_min_size(
-                            egui::pos2(rect.left() + tokens::S1, y),
-                            egui::vec2(rect.width() - 2.0 * tokens::S1, tokens::S5),
+                            egui::pos2(rect.left() + 2.0, y),
+                            egui::vec2(rect.width() - 4.0, tokens::S5),
                         );
                         p.rect_filled(pill, tokens::RADIUS_CHIP, pal.faint);
                         let mut job = egui::text::LayoutJob::default();
@@ -351,18 +368,64 @@ pub fn show(
                                 ..Default::default()
                             },
                         );
-                        job.wrap.max_width = pill.width() - 2.0 * tokens::S2;
+                        job.wrap.max_width = pill.width() - 2.0 * tokens::S1;
                         job.wrap.max_rows = 1;
+                        job.wrap.overflow_character = Some('…');
+                        job.wrap.break_anywhere = false;
                         let galley = ui.fonts(|f| f.layout_job(job));
                         p.galley(
                             egui::pos2(
-                                pill.left() + tokens::S2,
+                                pill.left() + tokens::S1,
                                 pill.center().y - galley.size().y / 2.0,
                             ),
                             galley,
                             pal.secondary,
                         );
+                        let pill_resp = ui.interact(
+                            pill,
+                            egui::Id::new(("month_pill", state.year, state.month, day, y as i32)),
+                            egui::Sense::hover(),
+                        );
+                        pill_resp.on_hover_text(note.clone());
                         y += tokens::S5 + tokens::S1;
+                    }
+                    if more > 0 {
+                        let more_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 2.0, y),
+                            egui::vec2(rect.width() - 4.0, tokens::S5),
+                        );
+                        let more_resp = ui.interact(
+                            more_rect,
+                            egui::Id::new(("month_more", state.year, state.month, day)),
+                            egui::Sense::click(),
+                        );
+                        if more_resp.hovered() {
+                            p.rect_filled(more_rect, tokens::RADIUS_CHIP, pal.hover);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        p.text(
+                            egui::pos2(more_rect.left() + tokens::S1, more_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            format!("+{more} more"),
+                            tokens::TYPE_CAPTION.font_id(),
+                            meta,
+                        );
+                        more_resp.clone().on_hover_text(notes.join("\n"));
+                        if more_resp.clicked() {
+                            more_clicked = Some((bs, more_rect));
+                        }
+                        // QA hook: SUTRA_QA_CAL_POPUP=month opens
+                        // the first "+N more" popup once, for
+                        // screenshot verification.
+                        if more_clicked.is_none()
+                            && std::env::var("SUTRA_QA_CAL_POPUP").as_deref() == Ok("month")
+                        {
+                            let done_id = egui::Id::new("qa_cal_popup_opened");
+                            if !ui.ctx().data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                                ui.ctx().data_mut(|d| d.insert_temp(done_id, true));
+                                more_clicked = Some((bs, more_rect));
+                            }
+                        }
                     }
                 }
                 if resp.clicked() {
@@ -386,7 +449,12 @@ pub fn show(
         let x = grid_rect.left() + col_w * c as f32;
         p.vline(x, grid_rect.top()..=grid_rect.bottom(), stroke);
     }
-    clicked
+    // A "+N more" click opens the popup; it must not also
+    // jump to Day view through the cell underneath.
+    if more_clicked.is_some() {
+        clicked = None;
+    }
+    (clicked, more_clicked)
 }
 
 /// Right-panel month calendar (Part 3): month title in the
@@ -744,6 +812,25 @@ pub fn compact(
         None => grid_ui(ui, &mut clicked),
     }
     clicked
+}
+
+#[cfg(test)]
+mod month_rows_tests {
+    use super::month_pill_rows;
+
+    #[test]
+    fn pills_fill_the_cell_before_more_appears() {
+        // Tall cell (~114px at 1365x768): 3 pills fit.
+        assert_eq!(month_pill_rows(114.0, 0), (0, 0));
+        assert_eq!(month_pill_rows(114.0, 2), (2, 0));
+        assert_eq!(month_pill_rows(114.0, 3), (3, 0));
+        // Overflow reserves the last row for "+N more".
+        assert_eq!(month_pill_rows(114.0, 6), (2, 4));
+        // Short cell: everything behind "+N more".
+        assert_eq!(month_pill_rows(52.0, 4), (0, 4));
+        // Very tall cell shows more, no artificial cap of 2.
+        assert_eq!(month_pill_rows(160.0, 5), (5, 0));
+    }
 }
 
 #[cfg(test)]

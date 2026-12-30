@@ -189,6 +189,23 @@ pub fn calendar_fixed_height() -> f32 {
         + tokens::TYPE_CAPTION.line_height // selected BS + AD line
 }
 
+/// Whether the Calendar panel header needs its two-row
+/// form (v0.1.7 Part A item 1): fold chevron, month title,
+/// then at least 8px, then prev/next/"..." (112px) must all
+/// fit the content width. At the 220px minimum panel the
+/// content is ~188px and "Poush 2083" cannot share the row
+/// — the old code painted the title untruncated past its
+/// rect, straight into the left arrow.
+pub fn cal_header_two_row(content_w: f32, title_w: f32, folded: bool) -> bool {
+    let right_w = if folded {
+        tokens::ICON_BTN
+    } else {
+        3.0 * tokens::ICON_BTN + 2.0 * tokens::S2
+    };
+    let needed = tokens::ICON_BTN + tokens::S1 + title_w + tokens::S2 + right_w;
+    content_w < needed
+}
+
 /// Estimated height of the Calendar panel at a given cell
 /// height. The rendered height is measured for the zone
 /// layout itself; this estimate drives the height budget.
@@ -906,6 +923,9 @@ impl SutraApp {
                     + label_w
                     + tokens::S1
                     + right_w;
+            if kind == SidePanelKind::Calendar {
+                self.calendar_panel_header(ui, pal, detached, folded, it);
+            } else {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S1;
                 // Fold to the header (Round 3 §2.1); the choice
@@ -1204,6 +1224,7 @@ impl SutraApp {
                     }
                 });
             });
+            }
             // Folded = header only; the body glides shut/open
             // with the shared panel motion.
             crate::motion::collapsible(
@@ -1216,6 +1237,251 @@ impl SutraApp {
                 },
             );
         });
+    }
+
+    /// Calendar panel header (v0.1.7 Part A item 1): month
+    /// on the left, prev/next arrows and "..." on the right,
+    /// at least 8px between title and arrows at every width
+    /// from the 220px panel minimum. When one row cannot
+    /// hold fold + month + 8px + arrows/"..." the header
+    /// takes two rows — fold + month + "...", then the
+    /// other calendar's range with the arrows right — so
+    /// the month never runs into an arrow and is never
+    /// truncated at 220px. Title clicks open Calendar.
+    fn calendar_panel_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        detached: bool,
+        folded: bool,
+        it: &mut PanelIntents,
+    ) {
+        let kind = SidePanelKind::Calendar;
+        let (primary, secondary) =
+            calendar::compact_title(&self.right_cal, self.cal_display);
+        let content_w = ui.available_width();
+        let grip_w = if detached { tokens::ICON_SM + tokens::S1 } else { 0.0 };
+        // Largest title size that fits one row; if none does,
+        // two rows at the standard H3 size.
+        let mut font = egui::FontId::new(
+            tokens::TYPE_H3.size,
+            egui::FontFamily::Name("Inter-Bold".into()),
+        );
+        let mut title_w = 0.0;
+        let mut fits_one_row = false;
+        for size in [18.0, tokens::TYPE_H3.size, 14.0, tokens::TYPE_UI.size] {
+            let f = egui::FontId::new(size, egui::FontFamily::Name("Inter-Bold".into()));
+            let w = ui.fonts(|fonts| {
+                fonts.layout_no_wrap(primary.clone(), f.clone(), pal.text).size().x
+            });
+            font = f;
+            title_w = w;
+            if !cal_header_two_row(content_w - grip_w, w, folded) {
+                fits_one_row = true;
+                break;
+            }
+        }
+        let two_row = !fits_one_row;
+        if two_row {
+            font = egui::FontId::new(
+                tokens::TYPE_H3.size,
+                egui::FontFamily::Name("Inter-Bold".into()),
+            );
+            title_w = ui.fonts(|fonts| {
+                fonts.layout_no_wrap(primary.clone(), font.clone(), pal.text).size().x
+            });
+        }
+        let fold_t = crate::motion::collapse_t(
+            ui.ctx(),
+            egui::Id::new(("panel_fold", kind.id())),
+            !folded,
+        );
+        let chev_tip = if folded {
+            "Unfold Calendar panel"
+        } else {
+            "Fold Calendar panel"
+        };
+        // Row 1: fold, (grip), month title, right controls.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S1;
+            if components::fold_button(ui, pal, fold_t, chev_tip).clicked() {
+                it.fold_panel = Some(kind);
+            }
+            let right_w = if two_row || folded {
+                tokens::ICON_BTN
+            } else {
+                3.0 * tokens::ICON_BTN + 2.0 * tokens::S2
+            };
+            let label_w = (content_w
+                - tokens::ICON_BTN
+                - tokens::S1
+                - grip_w
+                - tokens::S2
+                - right_w)
+                .max(40.0);
+            let header_h = if two_row {
+                tokens::TYPE_H3.line_height
+            } else {
+                tokens::CAL_HEADER_H
+            };
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(grip_w + label_w, header_h),
+                if detached {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::click()
+                },
+            );
+            let mut text_x = rect.left();
+            if detached {
+                let grip_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + tokens::ICON_SM / 2.0, rect.center().y),
+                    egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                );
+                crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
+                text_x += grip_w;
+            }
+            let clip = egui::Rect::from_min_max(
+                egui::pos2(text_x, rect.top()),
+                egui::pos2(rect.right(), rect.bottom()),
+            );
+            let painter = ui.painter().with_clip_rect(clip);
+            painter.text(
+                egui::pos2(text_x, rect.top() + 1.0),
+                egui::Align2::LEFT_TOP,
+                &primary,
+                font.clone(),
+                pal.text,
+            );
+            if !two_row {
+                painter.text(
+                    egui::pos2(text_x, rect.top() + tokens::TYPE_H3.line_height),
+                    egui::Align2::LEFT_TOP,
+                    &secondary,
+                    tokens::TYPE_CAPTION.font_id(),
+                    pal.secondary,
+                );
+            }
+            if resp.dragged() && detached {
+                it.move_detached = Some((kind, resp.drag_delta()));
+            }
+            if resp.clicked() {
+                it.go = Some(TabView::Calendar);
+            }
+            resp.on_hover_text(if title_w > label_w {
+                format!("{primary} · {secondary} — click opens Calendar")
+            } else if detached {
+                "Drag to move panel · click title opens Calendar".to_string()
+            } else {
+                "Calendar stays at the top · click title opens Calendar".to_string()
+            });
+            // At least 8px between title and the right group.
+            ui.add_space(tokens::S2 - tokens::S1);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                let mut menu_action: Option<&str> = None;
+                components::more_menu_button(ui, pal, "Calendar panel options", |ui| {
+                    if detached {
+                        if ui.button("Dock panel back").clicked() {
+                            menu_action = Some("dock");
+                            ui.close_menu();
+                        }
+                    } else if ui.button("Detach panel").clicked() {
+                        menu_action = Some("detach");
+                        ui.close_menu();
+                    }
+                    if ui.button("Close panel").clicked() {
+                        menu_action = Some("close");
+                        ui.close_menu();
+                    }
+                });
+                match menu_action {
+                    Some("dock") => it.redock_panel = Some(kind),
+                    Some("detach") => it.detach_panel = Some(kind),
+                    Some("close") => it.close_panel = Some(kind),
+                    _ => {}
+                }
+                if !two_row && !folded {
+                    if components::icon_button(ui, pal, Icon::ChevronRight, "Next month")
+                        .clicked()
+                    {
+                        calendar::compact_step(&mut self.right_cal, self.cal_display, 1);
+                    }
+                    if components::icon_button(ui, pal, Icon::ChevronLeft, "Previous month")
+                        .clicked()
+                    {
+                        calendar::compact_step(&mut self.right_cal, self.cal_display, -1);
+                    }
+                }
+            });
+        });
+        if two_row && !folded {
+            // Row 2: other calendar's range left (aligned
+            // under the month), arrows right, 8px clear.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S1;
+                ui.add_space(tokens::ICON_BTN + tokens::S1 + grip_w);
+                let arrows_w = 2.0 * tokens::ICON_BTN + tokens::S2;
+                let sec_w = (content_w
+                    - tokens::ICON_BTN
+                    - tokens::S1
+                    - grip_w
+                    - tokens::S2
+                    - arrows_w)
+                    .max(40.0);
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(sec_w, tokens::ICON_BTN),
+                    egui::Sense::hover(),
+                );
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &secondary,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: tokens::TYPE_CAPTION.font_id(),
+                        line_height: Some(tokens::TYPE_CAPTION.line_height),
+                        color: pal.secondary,
+                        ..Default::default()
+                    },
+                );
+                job.wrap.max_width = rect.width();
+                job.wrap.max_rows = 1;
+                job.wrap.overflow_character = Some('…');
+                job.wrap.break_anywhere = false;
+                let galley = ui.fonts(|f| f.layout_job(job));
+                ui.painter().galley(
+                    egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    pal.secondary,
+                );
+                resp.on_hover_text(secondary.clone());
+                ui.add_space(tokens::S2 - tokens::S1);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::icon_button(ui, pal, Icon::ChevronRight, "Next month")
+                        .clicked()
+                    {
+                        calendar::compact_step(&mut self.right_cal, self.cal_display, 1);
+                    }
+                    if components::icon_button(ui, pal, Icon::ChevronLeft, "Previous month")
+                        .clicked()
+                    {
+                        calendar::compact_step(&mut self.right_cal, self.cal_display, -1);
+                    }
+                });
+            });
+        } else if two_row && folded {
+            // Folded two-row: range line under the month so
+            // the folded header still names both calendars.
+            ui.horizontal(|ui| {
+                ui.add_space(tokens::ICON_BTN + tokens::S1 + grip_w);
+                ui.label(
+                    RichText::new(&secondary)
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.secondary),
+                );
+            });
+        }
     }
 
     fn panel_body(
@@ -1741,9 +2007,9 @@ impl SutraApp {
 #[cfg(test)]
 mod zone_tests {
     use super::{
-        calendar_cell_h_for_budget, calendar_grid_cap, calendar_min_cell_h,
-        calendar_panel_height, middle_height, timer_panel_reserve,
-        timer_wraps, todo_middle_min_height,
+        cal_header_two_row, calendar_cell_h_for_budget, calendar_grid_cap,
+        calendar_min_cell_h, calendar_panel_height, middle_height,
+        timer_panel_reserve, timer_wraps, todo_middle_min_height,
     };
     use crate::calendar;
     use crate::tokens;
@@ -1772,6 +2038,24 @@ mod zone_tests {
             timer_panel_reserve(true, true, true, true),
             2.0 * tokens::S1 + tokens::CONTROL_H
         );
+    }
+
+    #[test]
+    fn calendar_header_two_rows_at_220px_panel() {
+        // 220px panel -> ~188px content. "Poush 2083" at
+        // 13px bold is ~78px: fold 32 + 4 + 78 + 8 gap +
+        // arrows/"..." 112 = 234 > 188, so two rows.
+        assert!(cal_header_two_row(188.0, 78.0, false));
+        // Default 288px panel -> ~256px content fits.
+        assert!(!cal_header_two_row(256.0, 78.0, false));
+        // Long AD month at default width goes two-row rather
+        // than running into the arrow.
+        assert!(cal_header_two_row(256.0, 120.0, false));
+        // Folded (no arrows) fits one row at 220px.
+        assert!(!cal_header_two_row(188.0, 95.0, true));
+        // Exact fit with the 8px gap stays one row.
+        assert!(!cal_header_two_row(234.0, 78.0, false));
+        assert!(cal_header_two_row(233.0, 78.0, false));
     }
 
     #[test]
