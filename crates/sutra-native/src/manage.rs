@@ -352,7 +352,7 @@ impl SutraApp {
             return;
         }
         for (name, is_folder) in &files {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("{} {}", if *is_folder { "Folder" } else { "File" }, name)).size(tokens::TYPE_UI.size).color(pal.text));
                 if components::ghost_button(ui, pal, "Restore").clicked() {
@@ -370,7 +370,7 @@ impl SutraApp {
             });
         }
         for item in &db_items {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let kind_label = if item.kind == "todo" { "To-do" } else { "Event" };
                 ui.label(RichText::new(format!("{kind_label} {}", item.title)).size(tokens::TYPE_UI.size).color(pal.text));
@@ -389,7 +389,7 @@ impl SutraApp {
         }
         ui.add_space(tokens::S2);
         if self.manage.confirm_empty_trash {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new("Empty Trash for good? This cannot be undone.").size(tokens::TYPE_UI.size).color(pal.error));
                 if components::danger_button(ui, pal, "Empty Trash").clicked() {
@@ -412,7 +412,7 @@ impl SutraApp {
             self.manage.confirm_empty_trash = true;
         }
         if let Some((source, id, title)) = self.manage.confirm_delete_forever.clone() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("Delete \"{title}\" forever?")).size(tokens::TYPE_UI.size).color(pal.error));
                 if components::danger_button(ui, pal, "Delete forever").clicked() {
@@ -438,7 +438,7 @@ impl SutraApp {
         self.section(ui, pal, title);
         let labels = self.db.as_ref().and_then(|db| db.list_labels(kind).ok()).unwrap_or_default();
         // + New
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
             let buf = self.manage.new_label.entry(kind.to_string()).or_default();
             let resp = components::text_input(ui, pal, buf, &format!("+ New {}", kind), 180.0);
@@ -464,7 +464,7 @@ impl SutraApp {
             }
         });
         for label in &labels {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 // colour dot + click cycles the warm choices
                 let colour = label.color.as_deref().and_then(parse_hex_colour).unwrap_or(pal.muted);
@@ -542,7 +542,7 @@ impl SutraApp {
     fn manage_presets(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Timer presets");
         let presets = self.db.as_ref().and_then(|db| db.list_timer_presets().ok()).unwrap_or_default();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
             components::text_input(ui, pal, &mut self.manage.new_preset_name, "+ New preset", 160.0);
             components::text_input(ui, pal, &mut self.manage.new_preset_minutes, "Minutes", 80.0);
@@ -567,7 +567,7 @@ impl SutraApp {
             }
         });
         for preset in &presets {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 if matches!(&self.manage.edit_preset, Some((id, _, _)) if id == &preset.id) {
                     let mut save = false;
@@ -621,7 +621,7 @@ impl SutraApp {
         self.section(ui, pal, "Sidebar rows");
         let order = self.manage.nav_order_or_default();
         for (i, id) in order.iter().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let hidden = self.manage.nav_hidden.contains(id);
                 if matches!(&self.manage.edit_nav, Some((eid, _)) if eid == id) {
@@ -666,7 +666,7 @@ impl SutraApp {
                 }
             });
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
             if components::ghost_button(ui, pal, "Restore default rows").clicked() {
                 self.push_nav_undo("Restored sidebar rows");
@@ -692,7 +692,7 @@ impl SutraApp {
     fn manage_panels(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Right panels");
         for kind in SidePanelKind::ALL {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let shown = self.panel_stack.contains(&kind)
                     || self.panel_detached.iter().any(|(k, _)| *k == kind);
@@ -748,7 +748,7 @@ impl SutraApp {
         }
         let pinned = self.widgets.pinned.clone();
         for (i, rel) in pinned.iter().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("Pinned: {rel}")).size(tokens::TYPE_UI.size).color(pal.text));
                 if components::ghost_button(ui, pal, "↑").clicked() && i > 0 {
@@ -773,7 +773,7 @@ impl SutraApp {
         }
         let recents: Vec<String> = self.recents.iter().filter(|r| r.starts_with("note:")).cloned().collect();
         for key in &recents {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("Recent: {}", key.trim_start_matches("note:"))).size(tokens::TYPE_UI.size).color(pal.secondary));
                 if components::ghost_button(ui, pal, "Remove").clicked() {
@@ -800,7 +800,7 @@ impl SutraApp {
             ui.label(RichText::new("No vaults yet.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
         }
         for root in &vaults {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let display = self.manage.vault_names.get(root).cloned()
                     .unwrap_or_else(|| root.rsplit(['/', '\\']).next().unwrap_or(root).to_string());
@@ -842,7 +842,7 @@ impl SutraApp {
 
     fn manage_backgrounds(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Saved backgrounds");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
             components::text_input(ui, pal, &mut self.manage.new_background_name, "+ New saved background", 200.0);
             if components::primary_button(ui, pal, "+ Save current").clicked() {
@@ -864,7 +864,7 @@ impl SutraApp {
         });
         let saved = self.manage.saved_backgrounds.clone();
         for (i, bg) in saved.iter().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 if matches!(&self.manage.edit_background, Some((idx, _)) if *idx == i) {
                     let mut save = false;
@@ -931,7 +931,7 @@ impl SutraApp {
         }
         ui.label(RichText::new(format!("{} file(s), {} unused", assets.len(), unused.len())).size(tokens::TYPE_CAPTION.size).color(pal.muted));
         for rel in &assets {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let tag = if unused.contains(rel) { " (unused)" } else { "" };
                 if matches!(&self.manage.edit_asset, Some((r, _)) if r == rel) {
@@ -988,7 +988,7 @@ impl SutraApp {
             return;
         }
         for peer in &peers {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 if matches!(&self.manage.edit_device, Some((id, _)) if id == &peer.device_id) {
                     let mut save = false;
@@ -1044,7 +1044,7 @@ impl SutraApp {
                     .rounding(tokens::RADIUS_CARD)
                     .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = tokens::S2;
                             ui.label(RichText::new(&label).size(tokens::TYPE_UI.size).color(pal.text));
                             if components::secondary_button(ui, &pal, "Undo").clicked() { undo = true; }

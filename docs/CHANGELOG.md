@@ -4,6 +4,33 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Part 6: everything can be added, edited and deleted (2026-12-30)
+
+- Settings → Manage: one Trash (notes, files, to-dos, events;
+  Restore, Delete forever and Empty Trash only on ask +
+  confirmation), priorities and event categories (add, rename
+  with cascade, recolour, reorder, delete asks what replaces
+  it, restore defaults), timer presets (name + minutes; the
+  first three are the timer segments), sidebar rows (show,
+  hide, reorder, rename, restore default; Home always works
+  via Ctrl+H), right panels (show/hide/reorder/restore
+  default), pinned/recent (reorder, unpin, remove one, clear
+  Recent), vaults (rename in the app, remove from list —
+  files never deleted), saved backgrounds, attachments
+  (rename with link rewrite, replace, remove, unused list),
+  synced devices (rename, unpair).
+- Duplicate everywhere it was missing: notes, folders,
+  to-dos (every row menu), events. Kanban columns recolour
+  from their menu. All notes: Ctrl+click multi-select with
+  move/delete together; its Trash is the same one Trash.
+- Other deletes offer Undo (toast + Ctrl+Z for the last
+  action when no text field owns it). BS/AD data stays
+  uneditable. Database migration v5 (labels, timer presets,
+  column colour) backs up first and aborts untouched if the
+  backup cannot be verified.
+- Inventory before / proof after: docs/PART6-INVENTORY.md,
+  docs/PART6-PROOF.md.
+
 ## Unreleased — Sidebar Parts 3+4+5: calendar, document, timer (2026-12-30)
 
 - Calendar panel: one large 13px day number per cell in
