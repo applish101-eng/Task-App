@@ -1181,11 +1181,18 @@ impl SutraApp {
                             );
                             ui.painter()
                                 .circle_filled(drect.center(), tokens::S2 / 2.0, dot);
-                            let resp = ui.label(
-                                RichText::new(&col.name)
-                                    .size(tokens::TYPE_UI.size)
-                                    .strong()
-                                    .color(pal.text),
+                            // Click sense: a hover-only label
+                            // never reports double-click or
+                            // right-click, so Rename was
+                            // unreachable (found 2026-12-30).
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&col.name)
+                                        .size(tokens::TYPE_UI.size)
+                                        .strong()
+                                        .color(pal.text),
+                                )
+                                .sense(egui::Sense::click_and_drag()),
                             );
                             // Count badge: shared 20px pill,
                             // centred on the column title by

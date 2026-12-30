@@ -4,6 +4,39 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — v0.1.7 Parts B + C: visible bugs, motion, consistency (2026-12-30)
+
+- Long note titles wrap; Add icon/cover/description hover
+  row has a reserved 32px row (fully visible, no layout
+  shift, with or without cover/icon).
+- Kanban "Add a card…" never covers the last card (gap +
+  fade); column rename field clipped to its column.
+- "..." menus stay inside the window (timer menu included).
+- Below 860px the left sidebar auto-rails without
+  overwriting the saved choice; Kanban keeps ≥2 columns
+  at 800px.
+- Right To Do list fades at the bottom when more is below.
+- Outline lists headings only. Missing image says
+  "Image missing" once loading ends.
+- Manage Recent/Pinned stale entries (deleted notes) are
+  removed. Manage split into Trash / Lists / Layout /
+  Files and devices, buttons aligned in columns;
+  priorities, categories and timer presets marked
+  "This device only".
+- Shortcuts page updated (Ctrl+Z, Delete, Ctrl+click).
+- Folds: 300ms ease-in-out, panel content clipped at full
+  width (no squeezed titles), fold height capped at the
+  visible height so tall scroll bodies glide instead of
+  vanishing. Tick: draw, strike, then row slides.
+- One Undo toast wording everywhere.
+- To Do: arrows + Enter, Delete asks, Ctrl+click
+  multi-select with bulk Move/Delete/Clear (reserved bar,
+  no row shift), Ctrl+A selects visible.
+- Proof: partB-*/partC-* screenshots and
+  partC-collapse-tick-30fps.mp4 + partD-editor-30fps.mp4
+  in ~/workspace/tmp-downloads. Heading fold in the
+  editor is still instant (known limit).
+
 ## Unreleased — v0.1.7 editor: image resize/align, cursor (2026-12-30)
 
 - Whole-line images are selectable: corner handles resize

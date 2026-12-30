@@ -5,7 +5,7 @@ members = ["crates/sutra-core", "crates/sutra-db", "crates/sutra-native", "src-t
 [workspace.package]
 edition = "2021"
 license = "MIT"
-version = "0.1.6"
+version = "0.1.7"
 
 # Lightweight release builds: optimize for size + speed, strip symbols.
 # (Debug builds stay fast for development; this only affects --release.)
