@@ -832,7 +832,12 @@ pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) 
         ui.ctx().request_repaint();
         return true;
     }
-    let height = known_h * t;
+    // Cap at the visible height: a tall body inside a
+    // ScrollArea (right To Do list) measured 600px+ while
+    // only ~220px shows, so known_h * t stayed above the
+    // viewport until the last frames and the fold looked
+    // instant (measured 2026-12-30, Part C item 1).
+    let height = known_h.min(ui.available_height().max(0.0)) * t;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let mut child = ui.child_ui(rect, *ui.layout(), None);

@@ -89,7 +89,7 @@ pub const MOTION_POPUP_SECS: f32 = 0.160;
 /// How far a popup/view rises as it fades in (Lively).
 pub const POPUP_RISE: f32 = S2;
 /// Drawer, side columns, folders: slide or unfold.
-pub const MOTION_PANEL_SECS: f32 = 0.240;
+pub const MOTION_PANEL_SECS: f32 = 0.300;
 /// Tick a to-do: pop, tick draws, strike, slide to Completed.
 pub const MOTION_CHECK_SECS: f32 = 0.450;
 /// Add a to-do: row opens from zero height, glows once.

@@ -2239,9 +2239,17 @@ impl SutraApp {
                                 }
                             });
                             // Bulk bar for Ctrl+click selection,
-                            // same pattern as All notes.
-                            if !self.todo_checked.is_empty() {
-                                ui.add_space(tokens::S3);
+                            // same pattern as All notes. The row
+                            // is always reserved so rows do not
+                            // shift when the bar appears (measured
+                            // 2026-12-30: second Ctrl+click hit
+                            // the wrong row).
+                            ui.add_space(tokens::S3);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), tokens::CONTROL_H),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                if !self.todo_checked.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = tokens::S2;
                                     ui.label(
@@ -2272,7 +2280,9 @@ impl SutraApp {
                                         bulk_clear = true;
                                     }
                                 });
-                            }
+                                }
+                                },
+                            );
                             ui.add_space(tokens::S6);
 
                             if rows.is_empty() {
