@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use eframe::egui::{self, RichText, Stroke};
-use sutra_core::calendar::{format_bs_en, BsDate};
+use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
 
 use crate::app::{SidePanelKind, SutraApp, TabView};
 use crate::tokens;
@@ -125,12 +125,12 @@ fn panel_todo_row(
 }
 
 /// Height the pinned Focus Timer panel occupies in the right
-/// column's bottom zone (Round 6 redesign): card frame +
-/// header + segmented control + ring/time/Start/Reset row,
-/// plus the optional note / session-count lines. Folded, it
-/// is just its header. Wrapped (panel under
-/// TIMER_WRAP_PANEL_W), Start/Reset take a second row under
-/// the ring + time.
+/// column's bottom zone (Part 5): card frame + header +
+/// segmented control + thin progress bar + time/Start/Reset
+/// row, plus the optional note / session-count lines. The
+/// round play ring is gone. Folded, it is just its header.
+/// Wrapped (panel under TIMER_WRAP_PANEL_W), Start/Reset
+/// take a second row under the time.
 pub fn timer_panel_reserve(
     folded: bool,
     wrap: bool,
@@ -141,14 +141,16 @@ pub fn timer_panel_reserve(
         return 2.0 * tokens::S1 + tokens::CONTROL_H;
     }
     // Includes egui item spacing between header / segmented
-    // / ring row — under-reserving clipped the ring at the
-    // window bottom in the first Round 6 screenshot.
+    // / progress / time row — under-reserving clipped the
+    // panel at the window bottom in an early screenshot.
     let mut h = 2.0 * tokens::S1 // card frame top+bottom
         + tokens::CONTROL_H // header
         + tokens::S1 + tokens::S1 // spacing + gap header -> body
         + tokens::CONTROL_H // segmented control
-        + tokens::S1 + tokens::S2 // spacing + gap
-        + tokens::TIMER_RING // ring + large time + buttons row
+        + tokens::S1 + tokens::S1 // spacing + gap
+        + tokens::TIMER_PROGRESS_H // thin progress bar
+        + tokens::S1 + tokens::S1 // spacing + gap
+        + tokens::CONTROL_H // large time + Start/Pause + Reset row
         + tokens::S1; // spacing under the row
     if wrap {
         h += tokens::S1 + tokens::CONTROL_H;
@@ -162,21 +164,25 @@ pub fn timer_panel_reserve(
     h
 }
 
-/// Under TIMER_WRAP_PANEL_W the ring + large time + Start +
-/// Reset no longer share one row, so Start/Reset wrap below.
+/// Under TIMER_WRAP_PANEL_W the large time + Start + Reset
+/// no longer share one row, so Start/Reset wrap below.
 pub fn timer_wraps(panel_width: f32) -> bool {
     panel_width < tokens::TIMER_WRAP_PANEL_W
 }
 
-/// Fixed (non-grid) height of the Calendar panel (Round 6):
-/// card frame, month-title header, weekday-letter row.
-/// Grid rows add on top of this.
+/// Fixed (non-grid) height of the Calendar panel (Part 3):
+/// card frame, month-title header (month one line, other
+/// calendar's range small below), weekday-letter row, and
+/// the selected day's BS + AD line under the grid. Grid
+/// rows add on top of this.
 pub fn calendar_fixed_height() -> f32 {
     2.0 * tokens::S1 // card frame
-        + tokens::CAL_HEADER_H // month title + secondary line
+        + tokens::CAL_HEADER_H // month title + range line
         + tokens::S1 + tokens::S1 // spacing + gap header -> weekday
         + tokens::TYPE_CAPTION.line_height // weekday letters
         + tokens::S1 + tokens::S1 // spacing + gap weekday -> grid
+        + tokens::S1 // gap grid -> selected-day line
+        + tokens::TYPE_CAPTION.line_height // selected BS + AD line
 }
 
 /// Estimated height of the Calendar panel at a given cell
@@ -185,7 +191,7 @@ pub fn calendar_fixed_height() -> f32 {
 #[cfg(test)]
 pub fn calendar_panel_height(weeks: usize, cell_h: f32) -> f32 {
     let rows = weeks.max(1) as f32;
-    calendar_fixed_height() + rows * cell_h + (rows - 1.0).max(0.0) * 2.0
+    calendar_fixed_height() + rows * cell_h
 }
 
 /// Middle-zone height that shows `rows` fully visible to-do
@@ -202,23 +208,25 @@ pub fn todo_middle_min_height(rows: usize) -> f32 {
         + rows.saturating_sub(1) as f32 * tokens::S1 // row spacing
 }
 
-/// Smallest day-cell height that stays readable: the big
-/// primary day over the small secondary date (Round 6).
+/// Smallest day-cell height (Part 3): the 32px single-
+/// number row. Full rows shrink to this under budget
+/// pressure and drop the second date.
 pub fn calendar_min_cell_h(_display: u8) -> f32 {
     tokens::CAL_CELL_MIN_H
 }
 
 /// Day-cell height for the full month inside `budget_h` of
-/// calendar-panel height. Cells shrink from natural toward
-/// the readable floor to protect to-do rows; the month
-/// itself never folds to a week (Round 6).
+/// calendar-panel height. Full cells shrink from 40px
+/// toward the 32px single-number row to protect to-do
+/// rows; BS/AD cells are always 32px. The month itself
+/// never folds to a week.
 pub fn calendar_cell_h_for_budget(
     weeks: usize,
     display: u8,
     budget_h: f32,
 ) -> f32 {
     let rows = weeks.max(1) as f32;
-    let fixed = calendar_fixed_height() + (rows - 1.0) * 2.0;
+    let fixed = calendar_fixed_height();
     let fit = (budget_h - fixed) / rows;
     fit.clamp(
         calendar_min_cell_h(display),
@@ -806,8 +814,10 @@ impl SutraApp {
             } else {
                 1.0
             };
+            // Arrows (and "...") aligned right with 8px
+            // space between them (Part 3).
             let right_w = right_buttons * tokens::ICON_BTN
-                + (right_buttons - 1.0) * tokens::S1;
+                + (right_buttons - 1.0) * tokens::S2;
             let grip_w = if detached {
                 tokens::ICON_SM + tokens::S1
             } else {
@@ -829,7 +839,7 @@ impl SutraApp {
                     egui::FontFamily::Name("Inter-Bold".into()),
                 );
                 if let Some((primary, _)) = &cal_title {
-                    for size in [tokens::TYPE_H2.size, 18.0, tokens::TYPE_H3.size] {
+                    for size in [18.0, tokens::TYPE_H3.size] {
                         let font = egui::FontId::new(
                             size,
                             egui::FontFamily::Name("Inter-Bold".into()),
@@ -957,7 +967,7 @@ impl SutraApp {
                         ui.painter().text(
                             egui::pos2(
                                 text_x,
-                                rect.top() + tokens::TYPE_H2.line_height - 2.0,
+                                rect.top() + tokens::TYPE_H3.line_height,
                             ),
                             egui::Align2::LEFT_TOP,
                             secondary,
@@ -1072,7 +1082,7 @@ impl SutraApp {
                         ui.painter().text(
                             egui::pos2(
                                 text_x,
-                                rect.top() + tokens::TYPE_H2.line_height - 2.0,
+                                rect.top() + tokens::TYPE_H3.line_height,
                             ),
                             egui::Align2::LEFT_TOP,
                             secondary,
@@ -1098,7 +1108,7 @@ impl SutraApp {
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S1;
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
                     // Detach / dock / close live in "..."
                     // (Round 5 B); header keeps fold + title.
                     let mut menu_action: Option<&str> = None;
@@ -1289,9 +1299,11 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Calendar => {
-                // Round 6 full view: month title + chevrons
-                // live in the panel header; the body is the
-                // weekday letters + full-month grid. BS/AD/
+                // Part 3: month title + arrows live in the
+                // panel header; the body is the weekday
+                // letters + full-month grid of single day
+                // numbers, then the selected day's BS and
+                // AD date in one line under the grid. BS/AD/
                 // Full lives only in Settings (cal_display).
                 if let Some(d) = calendar::compact(
                     ui,
@@ -1304,6 +1316,23 @@ impl SutraApp {
                 ) {
                     it.date_clicked = Some(d);
                 }
+                ui.add_space(tokens::S1);
+                let selected_line = match bs_to_ad(self.selected_bs) {
+                    Ok(ad) => format!(
+                        "{} BS · {} {} {} AD",
+                        format_bs_en(self.selected_bs),
+                        ad.day,
+                        calendar::AD_MONTHS[(ad.month - 1) as usize],
+                        ad.year
+                    ),
+                    Err(_) => format!("{} BS", format_bs_en(self.selected_bs)),
+                };
+                components::truncated_label(
+                    ui,
+                    &selected_line,
+                    tokens::TYPE_CAPTION.font_id(),
+                    pal.secondary,
+                );
             }
             SidePanelKind::Todo => {
                 ui.label(
@@ -1361,12 +1390,13 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Timer => {
-                // Round 6 redesign: segmented Focus/Short/
-                // Long, then progress ring + large time +
-                // Start (primary) + Reset (ghost) on one
-                // row, pinned at the bottom, foldable to
-                // its header. Under TIMER_WRAP_PANEL_W the
-                // buttons wrap below the ring + time.
+                // Part 5: segmented Focus/Short/Long, a calm
+                // thin progress bar, then large time +
+                // Start/Pause (primary) + Reset (ghost).
+                // No round play button. Pinned at the
+                // bottom, foldable to its header. Under
+                // TIMER_WRAP_PANEL_W the buttons wrap below
+                // the time.
                 let modes = [Mode::Focus, Mode::Break, Mode::LongBreak];
                 let current =
                     modes.iter().position(|m| *m == self.pomodoro.mode).unwrap_or(0);
@@ -1375,29 +1405,24 @@ impl SutraApp {
                 {
                     self.pomodoro.set_mode(modes[idx]);
                 }
-                ui.add_space(tokens::S2);
+                ui.add_space(tokens::S1);
+                components::timer_progress(ui, pal, data.timer_frac);
+                ui.add_space(tokens::S1);
                 // Content width is panel width minus the S3
                 // outer + S1 card margins on both sides.
                 let panel_width =
                     ui.available_width() + 2.0 * (tokens::S3 + tokens::S1);
                 let label = if self.pomodoro.running { "Pause" } else { "Start" };
                 let reset_w = 52.0;
+                let mut toggle = false;
+                let mut reset = false;
                 if timer_wraps(panel_width) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tokens::S3;
-                        components::timer_ring(
-                            ui,
-                            pal,
-                            data.timer_frac,
-                            self.pomodoro.running,
-                        );
-                        ui.label(
-                            RichText::new(self.pomodoro.display())
-                                .size(tokens::TYPE_TIMER.size)
-                                .strong()
-                                .color(pal.text),
-                        );
-                    });
+                    ui.label(
+                        RichText::new(self.pomodoro.display())
+                            .size(tokens::TYPE_TIMER.size)
+                            .strong()
+                            .color(pal.text),
+                    );
                     ui.add_space(tokens::S1);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -1406,27 +1431,17 @@ impl SutraApp {
                         if components::primary_button_wide(ui, pal, label, primary_w)
                             .clicked()
                         {
-                            if self.pomodoro.running {
-                                self.pomodoro.pause();
-                            } else {
-                                self.pomodoro.start();
-                            }
+                            toggle = true;
                         }
                         if components::ghost_button_wide(ui, pal, "Reset", reset_w)
                             .clicked()
                         {
-                            self.pomodoro.reset();
+                            reset = true;
                         }
                     });
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
-                        components::timer_ring(
-                            ui,
-                            pal,
-                            data.timer_frac,
-                            self.pomodoro.running,
-                        );
                         ui.label(
                             RichText::new(self.pomodoro.display())
                                 .size(tokens::TYPE_TIMER.size)
@@ -1438,18 +1453,24 @@ impl SutraApp {
                         if components::primary_button_wide(ui, pal, label, primary_w)
                             .clicked()
                         {
-                            if self.pomodoro.running {
-                                self.pomodoro.pause();
-                            } else {
-                                self.pomodoro.start();
-                            }
+                            toggle = true;
                         }
                         if components::ghost_button_wide(ui, pal, "Reset", reset_w)
                             .clicked()
                         {
-                            self.pomodoro.reset();
+                            reset = true;
                         }
                     });
+                }
+                if toggle {
+                    if self.pomodoro.running {
+                        self.pomodoro.pause();
+                    } else {
+                        self.pomodoro.start();
+                    }
+                }
+                if reset {
+                    self.pomodoro.reset();
                 }
                 if let Some(note) = &self.pomodoro.note {
                     ui.add_space(tokens::S1);
@@ -1723,11 +1744,12 @@ mod zone_tests {
     }
 
     #[test]
-    fn timer_reserve_covers_ring_time_start_reset() {
-        // Round 6: header + segmented + ring/time/buttons
-        // row + frame, exact stack (no over-reserve).
+    fn timer_reserve_covers_progress_time_start_reset() {
+        // Part 5: header + segmented + thin progress bar +
+        // time/buttons row + frame, exact stack (no
+        // over-reserve, no round play ring).
         let base = timer_panel_reserve(false, false, false, false);
-        assert_eq!(base, 140.0, "reserve {base}");
+        assert_eq!(base, 136.0, "reserve {base}");
         assert!(timer_panel_reserve(false, false, true, true) > base);
         // Wrapped Start/Reset add exactly one control row.
         assert_eq!(
@@ -1742,10 +1764,10 @@ mod zone_tests {
     }
 
     #[test]
-    fn timer_wraps_when_ring_row_cannot_fit() {
+    fn timer_wraps_when_time_row_cannot_fit() {
         assert!(timer_wraps(220.0));
-        assert!(timer_wraps(283.0));
-        assert!(!timer_wraps(284.0));
+        assert!(timer_wraps(255.0));
+        assert!(!timer_wraps(256.0));
         assert!(!timer_wraps(tokens::RIGHT_PANEL_DEFAULT));
         assert!(!timer_wraps(420.0));
     }
@@ -1796,13 +1818,18 @@ mod zone_tests {
 
     #[test]
     fn full_month_at_768_row_counts() {
-        // Round 6 honest counts at 1365x768, full month +
-        // timer pinned: five-week month leaves ~298px of
-        // middle zone = 4 two-line rows / 6 single-line
-        // rows; six-week leaves ~266px = 3 / 5. So >= 5
-        // to-do rows show for single-line titles in every
-        // display mode; two-line titles get 4 (3 in a
-        // six-week month).
+        // Part 3 honest counts at 1365x768, full month +
+        // selected-day line + timer pinned: five-week
+        // month leaves 280px of middle zone = 4 two-line
+        // rows / 6 single-line rows; six-week leaves
+        // 248px = 3 / 5. So >= 5 to-do rows show for
+        // single-line titles in every display mode;
+        // two-line titles get 4 (3 in a six-week month).
+        // Full rows shrink 40 -> 32px here to protect
+        // those rows, so Full shows the single BS number
+        // at this height; both dates appear when the
+        // panel has room for 40px rows (taller window,
+        // folded To Do/Timer, detached panel).
         for display in [0, 1, 2] {
             let m5 = middle_at(768.0, 5, display);
             assert_eq!(two_line_rows(m5), 4, "display {display} middle {m5}");
@@ -1828,7 +1855,7 @@ mod zone_tests {
             assert!(cell >= calendar_min_cell_h(display));
             let cal = calendar_panel_height(weeks, cell);
             let cap = calendar_grid_cap(avail, timer, need);
-            let grid = weeks as f32 * cell + (weeks - 1) as f32 * 2.0;
+            let grid = weeks as f32 * cell;
             let cal_capped = cal - (grid - cap).max(0.0);
             let middle = middle_height(
                 avail - cal_capped - tokens::RIGHT_ZONE_GAP,

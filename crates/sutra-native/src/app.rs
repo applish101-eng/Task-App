@@ -1204,7 +1204,7 @@ impl SutraApp {
         // the running progress bar / 1s repaint can be checked.
         match std::env::var("SUTRA_QA_TIMER").as_deref() {
             Ok("1") => app.pomodoro.start(),
-            // Half-elapsed, so the ring arc shows in proof shots.
+            // Half-elapsed, so the progress bar shows in proof shots.
             Ok("half") => app.pomodoro.qa_start_half(),
             _ => {}
         }
@@ -4581,7 +4581,7 @@ impl SutraApp {
         settings_helper(
             ui,
             pal,
-            "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both.",
+            "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both. Full shows both dates when the rows have room (40px); otherwise it keeps the single BS number and the selected day line under the grid shows BS and AD.",
         );
     }
 

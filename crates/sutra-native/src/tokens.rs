@@ -177,16 +177,24 @@ pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
 /// heights the whole month shows and the To Do list gets the
 /// remaining height.
 pub const RIGHT_CAL_SCROLL_BELOW_H: f32 = 640.0;
-/// Calendar panel header: month title (H2) over the secondary
-/// calendar line, fold chevron left, prev/next + "..." right.
+/// Calendar panel header (Part 3): month on one line
+/// (18px bold) over the other calendar's range in small
+/// text, fold chevron left, prev/next arrows + "..."
+/// right with 8px gaps. 24 (title line) + 16 (range line).
 pub const CAL_HEADER_H: f32 = 40.0;
-/// Day cell: big primary day over a small secondary date.
-/// Natural height, and the floor cells shrink to when the
-/// height budget protects to-do rows (both lines stay legible).
-pub const CAL_CELL_H: f32 = 36.0;
-pub const CAL_CELL_MIN_H: f32 = 30.0;
-/// Focus Timer progress ring diameter (Round 6 redesign).
-pub const TIMER_RING: f32 = 44.0;
+/// Day cell (Part 3): one large number per day in 32px
+/// rows, one dot under it for days with items. "Full"
+/// display may show both dates only in 40px rows with
+/// clear space between the lines; under a tight height
+/// budget Full falls back to the single number at 32px
+/// rather than squeezing both lines in.
+pub const CAL_CELL_H: f32 = 32.0;
+pub const CAL_CELL_FULL_H: f32 = 40.0;
+pub const CAL_CELL_MIN_H: f32 = 32.0;
+/// Focus Timer progress bar (Part 5): a calm thin bar
+/// under the segmented control. The round play/pause ring
+/// is gone; Start/Pause + Reset are the controls.
+pub const TIMER_PROGRESS_H: f32 = 4.0;
 /// Floor the calendar may never squeeze the middle zone
 /// below, in fully visible two-line to-do rows under the
 /// panel header and "For <date>" line. Only a very short
@@ -198,9 +206,10 @@ pub const RIGHT_TODO_ROWS_FLOOR: usize = 1;
 /// under the title adds BADGE_H + S1.
 pub const PANEL_TODO_ROW_2LINE_H: f32 = 2.0 * S1 + 2.0 * TYPE_UI.line_height;
 /// Under this panel width the timer wraps Start/Reset below
-/// the ring + time row instead of sharing it (Round 6: the
-/// ring, large time and both buttons need ~252px of content).
-pub const TIMER_WRAP_PANEL_W: f32 = 284.0;
+/// the time instead of sharing its row (Part 5: large time
+/// + Start + Reset need ~224px of content; content is the
+/// panel width minus 32px of margins).
+pub const TIMER_WRAP_PANEL_W: f32 = 256.0;
 /// To-do drawer (Round 3 §2.5): 420px, slides in from the
 /// right edge over the right column; the list stays visible.
 pub const DRAWER_W: f32 = 420.0;
@@ -262,9 +271,10 @@ pub const TYPE_BODY: TypeRole = TypeRole::new(16.0, 26.0); // note body
 pub const TYPE_SOURCE: TypeRole = TypeRole::new(14.0, 22.0); // source and code, mono
 pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 20.0); // chrome text
 pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
-/// Right-calendar day numbers (Round 6): big primary day,
-/// small secondary date under it. Secondary stays >= 11px.
-pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(17.0, 20.0);
+/// Right-calendar day numbers (Part 3): one 13px number
+/// per day; the small secondary date shows only in "Full"
+/// display at 40px rows. Secondary stays >= 11px.
+pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(13.0, 16.0);
 pub const TYPE_CAL_SECONDARY: TypeRole = TypeRole::new(11.0, 13.0);
 /// Focus Timer large time (Round 6).
 pub const TYPE_TIMER: TypeRole = TypeRole::new(28.0, 32.0);

@@ -390,41 +390,29 @@ pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) ->
     )
 }
 
-/// Focus Timer progress ring (Round 6): clay arc for the
-/// elapsed fraction on a quiet track, play/pause glyph in
-/// the centre. Painted only — Start/Pause stays the button.
-pub fn timer_ring(ui: &mut Ui, pal: &Palette, frac: f32, running: bool) {
+/// Focus Timer progress (Part 5): a calm thin bar — quiet
+/// track, clay fill for the elapsed fraction. No round
+/// play button; Start/Pause + Reset beside the time are
+/// the controls. Fills once per second while running
+/// (skill §10); no idle repainting.
+pub fn timer_progress(ui: &mut Ui, pal: &Palette, frac: f32) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(tokens::TIMER_RING, tokens::TIMER_RING),
+        egui::vec2(ui.available_width(), tokens::TIMER_PROGRESS_H),
         Sense::hover(),
     );
-    let center = rect.center();
-    let radius = tokens::TIMER_RING / 2.0 - 3.0;
+    let radius = tokens::TIMER_PROGRESS_H / 2.0;
     let p = ui.painter();
-    p.circle_stroke(center, radius, Stroke::new(4.0_f32, pal.accent_bg));
+    p.rect_filled(rect, radius, pal.accent_bg);
     let frac = frac.clamp(0.0, 1.0);
     if frac > 0.001 {
-        let steps = 48;
-        let points: Vec<egui::Pos2> = (0..=steps)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + frac * std::f32::consts::TAU * (i as f32 / steps as f32);
-                center + egui::vec2(radius * a.cos(), radius * a.sin())
-            })
-            .collect();
-        p.add(egui::Shape::line(points, Stroke::new(4.0_f32, pal.accent)));
+        let fill = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2((rect.width() * frac).max(tokens::TIMER_PROGRESS_H), rect.height()),
+        );
+        p.rect_filled(fill, radius, pal.accent);
     }
-    let icon_rect = Rect::from_center_size(
-        center,
-        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-    );
-    icons::paint(
-        p,
-        if running { Icon::Pause } else { Icon::Play },
-        icon_rect,
-        if running { pal.accent } else { pal.secondary },
-    );
 }
+
 
 /// Danger: secondary shape, error-text label (measured 4.5:1
 /// on the raised surface). Delete confirmations use this —
