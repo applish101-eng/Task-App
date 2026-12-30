@@ -1039,7 +1039,7 @@ impl SutraApp {
         ui: &mut egui::Ui,
         pal: &Palette,
         st: &mut AllNotesState,
-        _it: &mut Intents,
+        it: &mut Intents,
     ) {
         // (filter value, label, count)
         let mut chips: Vec<(Option<String>, String, usize)> = vec![
@@ -1157,6 +1157,10 @@ impl SutraApp {
                             });
                             st.dialog_focus = true;
                             st.dialog_error = None;
+                            ui.close_menu();
+                        }
+                        if ui.button("Duplicate folder").clicked() {
+                            it.duplicate = Some(folder.clone());
                             ui.close_menu();
                         }
                         ui.separator();

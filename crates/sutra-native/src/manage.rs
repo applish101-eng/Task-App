@@ -132,6 +132,7 @@ pub struct ManageState {
     pub edit_vault: Option<(String, String)>,          // (root, buffer)
     pub edit_device: Option<(String, String)>,         // (id, buffer)
     pub edit_asset: Option<(String, String)>,          // (rel, buffer)
+    pub edit_background: Option<(usize, String)>,
     pub new_background_name: String,
     pub confirm_empty_trash: bool,
     pub confirm_delete_forever: Option<(String, String, String)>, // (source, id, title)
@@ -865,7 +866,27 @@ impl SutraApp {
         for (i, bg) in saved.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
-                ui.label(RichText::new(format!("{} ({})", bg.name, bg.kind)).size(tokens::TYPE_UI.size).color(pal.text));
+                if matches!(&self.manage.edit_background, Some((idx, _)) if *idx == i) {
+                    let mut save = false;
+                    if let Some((_, buf)) = &mut self.manage.edit_background {
+                        let resp = components::text_input(ui, pal, buf, "Background name", 160.0);
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { save = true; }
+                    }
+                    if components::primary_button(ui, pal, "Save").clicked() { save = true; }
+                    if save {
+                        if let Some((idx, buf)) = self.manage.edit_background.take() {
+                            if let Some(entry) = self.manage.saved_backgrounds.get_mut(idx) {
+                                if !buf.trim().is_empty() { entry.name = buf.trim().to_string(); }
+                            }
+                            self.layout_dirty = true;
+                        }
+                    }
+                } else {
+                    ui.label(RichText::new(format!("{} ({})", bg.name, bg.kind)).size(tokens::TYPE_UI.size).color(pal.text));
+                    if components::ghost_button(ui, pal, "Edit").clicked() {
+                        self.manage.edit_background = Some((i, bg.name.clone()));
+                    }
+                }
                 if components::ghost_button(ui, pal, "Use").clicked() {
                     if let Some(kind) = crate::background::BgKind::from_name(&bg.kind) {
                         self.bg.kind = kind;

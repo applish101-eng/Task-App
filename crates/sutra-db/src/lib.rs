@@ -1311,7 +1311,7 @@ mod tests {
             .map(|e| e.path())
             .filter(|p| {
                 p.file_name()
-                    .map(|n| n.to_string_lossy().contains(".pre-v4-backup-"))
+                    .map(|n| n.to_string_lossy().contains(".pre-v5-backup-"))
                     .unwrap_or(false)
             })
             .collect();
@@ -1332,7 +1332,7 @@ mod tests {
         let count = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".pre-v4-backup-"))
+            .filter(|e| e.file_name().to_string_lossy().contains(".pre-v5-backup-"))
             .count();
         assert_eq!(count, 1);
         let _ = std::fs::remove_dir_all(&dir);
