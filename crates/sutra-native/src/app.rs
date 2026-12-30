@@ -325,17 +325,19 @@ pub enum SettingsSection {
     Fonts,
     Sync,
     Updates,
+    Manage,
     Shortcuts,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 7] = [
+    pub const ALL: [SettingsSection; 8] = [
         SettingsSection::Editor,
         SettingsSection::Calendar,
         SettingsSection::Appearance,
         SettingsSection::Fonts,
         SettingsSection::Sync,
         SettingsSection::Updates,
+        SettingsSection::Manage,
         SettingsSection::Shortcuts,
     ];
     pub fn label(self) -> &'static str {
@@ -346,6 +348,7 @@ impl SettingsSection {
             SettingsSection::Fonts => "Fonts",
             SettingsSection::Sync => "Sync",
             SettingsSection::Updates => "Updates",
+            SettingsSection::Manage => "Manage",
             SettingsSection::Shortcuts => "Shortcuts",
         }
     }
@@ -360,6 +363,7 @@ impl SettingsSection {
             "fonts" => Some(SettingsSection::Fonts),
             "sync" => Some(SettingsSection::Sync),
             "updates" => Some(SettingsSection::Updates),
+            "manage" | "trash" => Some(SettingsSection::Manage),
             "shortcuts" | "help" => Some(SettingsSection::Shortcuts),
             _ => None,
         }
@@ -603,6 +607,9 @@ pub struct SutraApp {
     /// Rebuild egui font definitions next frame (startup + change).
     pub fonts_dirty: bool,
     pub settings_open: bool,
+    /// Part 6 manage state (sidebar rows, vault names, saved
+    /// backgrounds, undo stack, Manage screen buffers).
+    pub manage: crate::manage::ManageState,
     /// Section on show in Settings (§2.6). QA:
     /// SUTRA_OPEN_SETTINGS=editor|calendar|appearance|fonts|
     /// sync|updates|shortcuts (background/help still accepted) opens
@@ -966,6 +973,7 @@ impl SutraApp {
             font_choices: crate::fonts::FontChoices::default(),
             fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
+            manage: crate::manage::ManageState::default(),
             settings_section: std::env::var("SUTRA_OPEN_SETTINGS")
                 .ok()
                 .and_then(|v| SettingsSection::from_qa(&v))
@@ -1510,6 +1518,7 @@ impl SutraApp {
                             }
                         }
                         self.load_layout();
+                        self.refresh_timer_presets();
                         // Part B first-start health proof: this
                         // version opened its database, so an
                         // update supervisor waiting on the
@@ -1934,6 +1943,30 @@ impl SutraApp {
                         }
                     }
                 }
+                // Part 6 manage state.
+                {
+                    let m = &v["manage"];
+                    if let Some(arr) = m["nav_order"].as_array() {
+                        self.manage.nav_order = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+                    }
+                    if let Some(arr) = m["nav_hidden"].as_array() {
+                        self.manage.nav_hidden = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+                    }
+                    if let Some(obj) = m["nav_labels"].as_object() {
+                        self.manage.nav_labels = obj.iter().filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string()))).collect();
+                    }
+                    if let Some(obj) = m["vault_names"].as_object() {
+                        self.manage.vault_names = obj.iter().filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string()))).collect();
+                    }
+                    if let Some(arr) = m["saved_backgrounds"].as_array() {
+                        self.manage.saved_backgrounds = arr.iter().map(|b| crate::manage::SavedBackground {
+                            name: b["name"].as_str().unwrap_or("Background").to_string(),
+                            kind: b["kind"].as_str().unwrap_or("theme").to_string(),
+                            color: b["color"].as_str().unwrap_or("").to_string(),
+                            image: b["image"].as_str().unwrap_or("").to_string(),
+                        }).collect();
+                    }
+                }
                 // Right-side panel stack + detached floating panels.
                 if let Some(arr) = v["panels"]["stack"].as_array() {
                     let mut stack: Vec<SidePanelKind> = Vec::new();
@@ -2075,6 +2108,15 @@ impl SutraApp {
                 "image": self.bg.image_file.clone().unwrap_or_default(),
                 "blur": self.bg.blur,
                 "dim": self.bg.dim,
+            },
+            "manage": {
+                "nav_order": self.manage.nav_order,
+                "nav_hidden": self.manage.nav_hidden.iter().collect::<Vec<_>>(),
+                "nav_labels": self.manage.nav_labels,
+                "vault_names": self.manage.vault_names,
+                "saved_backgrounds": self.manage.saved_backgrounds.iter().map(|b| {
+                    serde_json::json!({ "name": b.name, "kind": b.kind, "color": b.color, "image": b.image })
+                }).collect::<Vec<_>>(),
             },
             "panels": {
                 "stack": self.panel_stack.iter().map(|k| k.id()).collect::<Vec<_>>(),
@@ -4011,6 +4053,9 @@ impl SutraApp {
                                         }
                                         SettingsSection::Updates => {
                                             self.settings_updates(ui, &pal)
+                                        }
+                                        SettingsSection::Manage => {
+                                            self.settings_manage(ui, &pal)
                                         }
                                         SettingsSection::Shortcuts => {
                                             self.settings_shortcuts(ui, &pal)

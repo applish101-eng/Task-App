@@ -12,6 +12,10 @@ pub enum Mode {
 
 pub struct Pomodoro {
     pub mode: Mode,
+    /// Part 6: editable preset lengths (minutes), loaded from
+    /// timer_presets; defaults Focus 25 / Short 5 / Long 15.
+    pub lengths_min: [u64; 3],
+    pub preset_names: [String; 3],
     pub running: bool,
     ends_at: Option<Instant>,
     remaining: Duration,
@@ -23,19 +27,30 @@ impl Pomodoro {
     pub fn new() -> Self {
         Pomodoro {
             mode: Mode::Focus,
+            lengths_min: [25, 5, 15],
+            preset_names: ["Focus".into(), "Short break".into(), "Long break".into()],
             running: false,
             ends_at: None,
-            remaining: Self::len_for(Mode::Focus),
+            remaining: Duration::from_secs(25 * 60),
             focus_count: 0,
             note: None,
         }
     }
 
-    pub fn len_for(mode: Mode) -> Duration {
-        match mode {
-            Mode::Focus => Duration::from_secs(25 * 60),
-            Mode::Break => Duration::from_secs(5 * 60),
-            Mode::LongBreak => Duration::from_secs(15 * 60),
+    pub fn len_for(&self, mode: Mode) -> Duration {
+        let i = match mode { Mode::Focus => 0, Mode::Break => 1, Mode::LongBreak => 2 };
+        Duration::from_secs(self.lengths_min[i].max(1) * 60)
+    }
+
+    /// Apply edited presets (first three, in order). A running
+    /// timer keeps its end time; a stopped one shows the new length.
+    pub fn apply_presets(&mut self, presets: &[(String, i64)]) {
+        for (i, (name, minutes)) in presets.iter().take(3).enumerate() {
+            self.preset_names[i] = name.clone();
+            self.lengths_min[i] = (*minutes).clamp(1, 1440) as u64;
+        }
+        if !self.running {
+            self.remaining = self.len_for(self.mode);
         }
     }
 
@@ -64,7 +79,7 @@ impl Pomodoro {
     /// QA only: start at half time so the progress ring arc
     /// is visible in screenshots (SUTRA_QA_TIMER=half).
     pub fn qa_start_half(&mut self) {
-        self.remaining = Self::len_for(self.mode) / 2;
+        self.remaining = self.len_for(self.mode) / 2;
         self.start();
     }
 
@@ -77,7 +92,7 @@ impl Pomodoro {
     pub fn reset(&mut self) {
         self.running = false;
         self.ends_at = None;
-        self.remaining = Self::len_for(self.mode);
+        self.remaining = self.len_for(self.mode);
         self.note = None;
     }
 
@@ -114,8 +129,24 @@ impl Pomodoro {
                     self.mode = Mode::Focus;
                 }
             }
-            self.remaining = Self::len_for(self.mode);
+            self.remaining = self.len_for(self.mode);
         }
         self.running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edited_preset_lengths_drive_the_timer() {
+        let mut p = Pomodoro::new();
+        assert_eq!(p.display(), "25:00");
+        p.apply_presets(&[("Deep work".into(), 50), ("Rest".into(), 10), ("Long rest".into(), 30)]);
+        assert_eq!(p.display(), "50:00");
+        p.set_mode(Mode::Break);
+        assert_eq!(p.display(), "10:00");
+        p.reset();
+        assert_eq!(p.display(), "10:00");
     }
 }

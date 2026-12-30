@@ -20,6 +20,7 @@ mod fonts;
 mod icons;
 mod left;
 mod liveedit;
+mod manage;
 #[allow(dead_code)]
 mod markdown;
 mod motion;
@@ -208,6 +209,13 @@ impl eframe::App for SutraApp {
         if toggle_outline {
             centre::toggle_outline(ctx);
         }
+        // Part 6: Ctrl+Z undoes the last action when no text
+        // field owns it (editor/drawer keep their own undo).
+        if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift)
+            && !ctx.wants_keyboard_input()
+        {
+            self.undo_last();
+        }
         if toggle_left {
             self.left_open = !self.left_open;
             self.layout_dirty = true;
@@ -350,6 +358,7 @@ impl eframe::App for SutraApp {
         // (Final Phase 4 — it used to render only in the board tab).
         self.todo_drawer(ctx);
         self.todo_delete_dialog(ctx);
+        self.part6_undo_toast(ctx);
         self.column_delete_dialog(ctx);
 
         if self.layout_dirty {

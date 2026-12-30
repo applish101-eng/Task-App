@@ -318,7 +318,7 @@ impl SutraApp {
             .map(|w| WEEKDAYS[w as usize])
             .unwrap_or("");
         let timer_frac = {
-            let total = Pomodoro::len_for(self.pomodoro.mode).as_secs_f32();
+            let total = self.pomodoro.len_for(self.pomodoro.mode).as_secs_f32();
             let remaining = self.pomodoro.remaining_now().as_secs_f32();
             if total > 0.0 { 1.0 - remaining / total } else { 0.0 }
         };

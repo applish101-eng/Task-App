@@ -39,6 +39,11 @@ struct Intents {
     move_entry: Option<(String, String)>, // (rel, dest folder)
     delete_confirm: Option<String>,
     change_icon: Option<crate::app::IconTarget>,
+    // Part 6
+    duplicate: Option<String>,
+    pin_move: Option<(String, i32)>,
+    remove_recent: Option<String>,
+    clear_recent: bool,
 }
 
 fn stem_of(rel: &str) -> String {
@@ -326,6 +331,29 @@ fn note_row(
                     }
                 });
         });
+        if ui.button("Duplicate").clicked() {
+            it.duplicate = Some(rel_owned.clone());
+            ui.close_menu();
+        }
+        if is_pinned {
+            if ui.button("Move pin up").clicked() {
+                it.pin_move = Some((rel_owned.clone(), -1));
+                ui.close_menu();
+            }
+            if ui.button("Move pin down").clicked() {
+                it.pin_move = Some((rel_owned.clone(), 1));
+                ui.close_menu();
+            }
+        } else {
+            if ui.button("Remove from Recent").clicked() {
+                it.remove_recent = Some(rel_owned.clone());
+                ui.close_menu();
+            }
+            if ui.button("Clear Recent").clicked() {
+                it.clear_recent = true;
+                ui.close_menu();
+            }
+        }
         if ui.button("Change icon").clicked() {
             it.change_icon =
                 Some(crate::app::IconTarget::Note(rel_owned.clone()));
@@ -371,7 +399,13 @@ impl SutraApp {
         // centre minimum); this only paints inside shown_width.
         let pal = self.pal();
         let vault_tree = self.vault_tree.clone();
-        let vault_name = self.vault.as_ref().map(|v| v.display_name());
+        let vault_name = self.vault.as_ref().map(|v| {
+            self.manage
+                .vault_names
+                .get(&v.root.display().to_string())
+                .cloned()
+                .unwrap_or_else(|| v.display_name())
+        });
         let vault_missing = self.vault_missing.clone();
         let recents = self.recents.clone();
         let pinned_saved = self.widgets.pinned.clone();
@@ -461,9 +495,17 @@ impl SutraApp {
                     it.open_search = true;
                 }
 
-                // ---- Five destinations (fixed) ----
+                // ---- Destinations (Part 6: order/hide/rename
+                // in Settings → Manage; Home via Ctrl+H always) ----
                 ui.add_space(tokens::S4);
-                for (i, (icon, label, tip)) in DESTINATIONS.iter().enumerate() {
+                for nav_id in self.manage.nav_order_or_default() {
+                    if self.manage.nav_hidden.contains(&nav_id) {
+                        continue;
+                    }
+                    let i = crate::manage::NAV_IDS.iter().position(|n| n == &nav_id).unwrap_or(0);
+                    let (icon, _label, tip) = &DESTINATIONS[i];
+                    let label_owned = self.manage.nav_label(&nav_id);
+                    let label = &label_owned;
                     let view = destination_view(i);
                     let is_active = active == view;
                     let (rect, resp) = row_shell(ui, &pal, is_active);
@@ -474,7 +516,7 @@ impl SutraApp {
                         if is_active { pal.text } else { pal.secondary },
                     );
                     row_text(ui, &pal, rect, &resp, label, is_active);
-                    resp.clone().on_hover_text(*tip);
+                    resp.clone().on_hover_text(format!("{label} — {tip}"));
                     if resp.clicked() {
                         it.go = Some(view);
                     }
@@ -1065,6 +1107,53 @@ impl SutraApp {
         if let Some(rel) = it.delete_confirm {
             self.sidebar_delete_confirm = Some(rel);
         }
+        if let Some(rel) = it.duplicate {
+            if let Some(vault) = &self.vault {
+                match vault.duplicate_entry(&rel) {
+                    Ok(copy) => {
+                        self.rescan_vault();
+                        self.status = format!("Duplicated to {copy}");
+                        self.push_undo(crate::manage::UndoAction::TrashDuplicate {
+                            rel: copy,
+                            label: format!("Duplicated {rel}"),
+                        });
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        if let Some((rel, dir)) = it.pin_move {
+            if let Some(pos) = self.widgets.pinned.iter().position(|p| p == &rel) {
+                let target = pos as i32 + dir;
+                if target >= 0 && (target as usize) < self.widgets.pinned.len() {
+                    let before = self.widgets.pinned.clone();
+                    self.widgets.pinned.swap(pos, target as usize);
+                    self.widgets_dirty = true;
+                    self.push_undo(crate::manage::UndoAction::RestorePinned {
+                        pinned: before,
+                        label: "Reordered pinned".into(),
+                    });
+                }
+            }
+        }
+        if let Some(rel) = it.remove_recent {
+            let before = self.recents.clone();
+            self.recents.retain(|r| r != &format!("note:{rel}"));
+            self.layout_dirty = true;
+            self.push_undo(crate::manage::UndoAction::RestoreRecents {
+                recents: before,
+                label: "Removed from Recent".into(),
+            });
+        }
+        if it.clear_recent {
+            let before = self.recents.clone();
+            self.recents.retain(|r| !r.starts_with("note:"));
+            self.layout_dirty = true;
+            self.push_undo(crate::manage::UndoAction::RestoreRecents {
+                recents: before,
+                label: "Cleared Recent".into(),
+            });
+        }
         self.note_meta_wanted.extend(meta_wanted);
         self.image_wanted.extend(image_wanted);
         if let Some(target) = it.change_icon {
@@ -1113,9 +1202,12 @@ impl SutraApp {
                     }
                     // Same five destinations as the open
                     // sidebar, active state included.
-                    for (i, (icon, _label, tip)) in
-                        DESTINATIONS.iter().enumerate()
-                    {
+                    for nav_id in self.manage.nav_order_or_default() {
+                        if self.manage.nav_hidden.contains(&nav_id) {
+                            continue;
+                        }
+                        let i = crate::manage::NAV_IDS.iter().position(|n| n == &nav_id).unwrap_or(0);
+                        let (icon, _label, tip) = &DESTINATIONS[i];
                         let view = destination_view(i);
                         if components::icon_button_active(
                             ui,
