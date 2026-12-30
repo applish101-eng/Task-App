@@ -3182,7 +3182,7 @@ impl SutraApp {
 
         // ---- keyboard intercepts (before the TextEdit) ----
         let mut edited = false;
-        if focused && !ime_busy && self.cont.link_prompt.is_none() {
+        if (focused || self.cont.menu.is_some()) && !ime_busy && self.cont.link_prompt.is_none() {
             edited = self.cont_handle_keys(
                 &ctx,
                 src_primary,
@@ -3244,6 +3244,24 @@ impl SutraApp {
                 output = Some(out);
             });
         let out = output.expect("editor output");
+        // Keep Tab/Escape/arrows in the editor: egui's
+        // begin_pass otherwise turns Escape into focus loss
+        // (menu Esc never reached our handler) and Tab into
+        // focus traversal. TextEdit resets the filter during
+        // show(), so set ours after it, for the next frame.
+        if ctx.memory(|m| m.focused()) == Some(editor_id) {
+            ctx.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    editor_id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
+        }
         // Populate the layout-job cache for idle frames.
         if self.cont.job_cache.as_ref().map(|(g, w, d, _)| (*g, *w, *d)) != Some(cache_key) {
             let job = layout_job(&self.cont.disp.text, &self.cont.disp.styles, pal, text_w);
@@ -4072,10 +4090,13 @@ impl SutraApp {
                 }
             }
             if trow.head {
+                let right = char_rect(galley, galley_pos, trow.disp.end.saturating_sub(1))
+                    .map(|r| r.right())
+                    .unwrap_or(row.right());
                 ui.painter().rect_filled(
                     Rect::from_min_size(
                         egui::pos2(row.left(), row.bottom() - 1.0),
-                        egui::vec2(text_w, 1.0),
+                        egui::vec2(right - row.left(), 1.0),
                     ),
                     0.0,
                     pal.border,
@@ -4143,7 +4164,9 @@ impl SutraApp {
                     }
                 }
                 None => {
-                    let label = if img.dest.contains("://") {
+                    let label = if !img.whole {
+                        format!("{} (missing)", img.alt)
+                    } else if img.dest.contains("://") {
                         format!("External image: {}", img.alt)
                     } else if resolved.is_some() {
                         format!("Image: {} (loading or missing)", img.alt)
@@ -4165,7 +4188,7 @@ impl SutraApp {
                         egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
                     );
                     crate::icons::paint(ui.painter(), Icon::Image, icon_rect, pal.secondary);
-                    ui.painter().text(
+                    ui.painter().with_clip_rect(chip).text(
                         egui::pos2(chip.left() + tokens::S8, chip.center().y),
                         egui::Align2::LEFT_CENTER,
                         label,
