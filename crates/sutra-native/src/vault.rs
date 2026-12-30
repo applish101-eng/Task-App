@@ -371,7 +371,7 @@ impl Vault {
     }
 
     /// Top level of `.trash/`: (name, is_folder), folders first.
-    /// The Trash widget lists these; restore moves them back.
+    /// The Part 2 Trash view lists these; restore moves them back.
     pub fn trash_entries(&self) -> Vec<(String, bool)> {
         let trash = self.root.join(".trash");
         let mut folders = Vec::new();

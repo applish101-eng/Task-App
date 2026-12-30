@@ -61,12 +61,9 @@ pub const POPUP_GAP: f32 = S1;
 pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 /// Non-button hit areas (checkbox, outline dashes) use it, and
-/// so does the left sidebar's top icon row (Round 6 chunk 2):
-/// seven actions (Edit widgets, Home, Kanban, To Do, Calendar,
-/// Search, New note) must share one row at the default 232px
-/// sidebar width, which 32px buttons cannot do.
+/// so do the sidebar bottom row's Settings/collapse buttons.
 pub const HIT_MIN: f32 = 28.0;
-/// Left sidebar top-row icon buttons (see HIT_MIN).
+/// Left sidebar bottom-row icon buttons (see HIT_MIN).
 pub const SIDEBAR_ICON_BTN: f32 = HIT_MIN;
 
 // ---------------------------------------------------------------------------

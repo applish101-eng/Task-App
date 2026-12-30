@@ -274,6 +274,9 @@ pub enum TabView {
     Tasks,
     Board,
     Calendar,
+    /// All notes list (Sidebar Part 1 interim page; Part 2
+    /// builds the full search/filter/sort page).
+    AllNotes,
     // Search is an overlay palette (Ctrl+K), never a view.
 }
 
@@ -493,31 +496,19 @@ pub struct SutraApp {
     pub vault_missing: Option<String>,
     pub vault_tree: Vec<crate::vault::VaultEntry>,
     pub vault_collapsed: std::collections::HashSet<String>,
-    /// Sidebar widgets (Part C Step 1): fold/limit/pin/scroll
-    /// state from `vault/.lifeos/widgets.json`.
+    /// Pins/folder icons from `vault/.lifeos/widgets.json`
+    /// (Sidebar Part 1 removed the widgets themselves).
     pub widgets: crate::widgets::WidgetState,
     pub widgets_dirty: bool,
     pub widgets_last_save: Option<Instant>,
-    /// Widgets whose saved inner scroll was already applied
-    /// this session (applying every frame would fight the wheel).
-    pub widgets_scroll_applied: std::collections::HashSet<String>,
-    /// Edit-widgets mode (Part C Step 2): reorder/hide/add.
-    pub widgets_editing: bool,
-    /// Detailed-layout previews, filled off-thread for
-    /// visible rows only (widgets::NoteDetail).
-    pub widget_detail_cache:
-        std::collections::HashMap<String, crate::widgets::NoteDetail>,
-    pub widget_detail_pending: std::collections::HashSet<String>,
-    pub widget_detail_rx: Option<
-        std::sync::mpsc::Receiver<Vec<(String, crate::widgets::NoteDetail)>>,
-    >,
-    pub widget_detail_checked: Option<Instant>,
-    /// Edit-mode "add a widget" filter + reset confirm +
-    /// stack scroll-area generation (reset restarts scroll).
-    pub widgets_add_filter: String,
-    pub widgets_reset_confirm: bool,
-    pub widgets_stack_generation: u64,
-    /// Cached `.trash/` top level for the Trash widget.
+    /// Sidebar Part 1: note awaiting delete confirmation
+    /// (right-click Delete…; confirm moves it to `.trash/`).
+    pub sidebar_delete_confirm: Option<String>,
+    /// Focus the inline sidebar rename field once, when it
+    /// first appears.
+    pub vault_rename_focus: bool,
+    /// Cached `.trash/` top level (kept for the Part 2 Trash
+    /// view; the sidebar Trash widget is gone).
     pub trash_entries: Vec<(String, bool)>,
     /// Note icon/cover/description (Part C Step 3): metadata
     /// for visible sidebar/tab/search/recent rows, read
@@ -862,6 +853,7 @@ fn tab_to_string(t: &TabView) -> String {
         TabView::Tasks => "tasks".into(),
         TabView::Board => "board".into(),
         TabView::Calendar => "calendar".into(),
+        TabView::AllNotes => "all-notes".into(),
         TabView::Page(id) => format!("page:{id}"),
         TabView::Note(rel) => format!("note:{rel}"),
     }
@@ -873,6 +865,7 @@ fn tab_from_str(s: &str) -> Option<TabView> {
         "tasks" => Some(TabView::Tasks),
         "board" => Some(TabView::Board),
         "calendar" => Some(TabView::Calendar),
+        "all-notes" => Some(TabView::AllNotes),
         // "search" tabs from older builds are dropped: overlay now.
         _ => s
             .strip_prefix("note:")
@@ -912,16 +905,8 @@ impl SutraApp {
             widgets: crate::widgets::WidgetState::default(),
             widgets_dirty: false,
             widgets_last_save: None,
-            widgets_scroll_applied: std::collections::HashSet::new(),
-            // QA hook: SUTRA_WIDGETS_EDIT=1 opens edit mode.
-            widgets_editing: std::env::var("SUTRA_WIDGETS_EDIT").as_deref() == Ok("1"),
-            widget_detail_cache: std::collections::HashMap::new(),
-            widget_detail_pending: std::collections::HashSet::new(),
-            widget_detail_rx: None,
-            widget_detail_checked: None,
-            widgets_add_filter: String::new(),
-            widgets_reset_confirm: false,
-            widgets_stack_generation: 0,
+            sidebar_delete_confirm: None,
+            vault_rename_focus: false,
             trash_entries: Vec::new(),
             note_meta_cache: std::collections::HashMap::new(),
             note_meta_pending: std::collections::HashSet::new(),
@@ -2413,7 +2398,7 @@ impl SutraApp {
     fn touch_recent(&mut self, page_id: &str) {
         self.recents.retain(|r| r != page_id);
         self.recents.insert(0, page_id.to_string());
-        self.recents.truncate(8);
+        self.recents.truncate(24);
         self.layout_dirty = true; // recents persist with the layout write
     }
 
@@ -2425,7 +2410,7 @@ impl SutraApp {
         let key = format!("note:{rel}");
         self.recents.retain(|r| r != &key);
         self.recents.insert(0, key);
-        self.recents.truncate(8);
+        self.recents.truncate(24);
         self.layout_dirty = true;
     }
 
@@ -2884,9 +2869,7 @@ impl SutraApp {
         self.widgets = crate::widgets::WidgetState::load(root);
         self.vault_collapsed = self.widgets.collapsed_folders.clone();
         self.widgets_dirty = false;
-        self.widgets_scroll_applied.clear();
-        self.widget_detail_cache.clear();
-        self.widget_detail_pending.clear();
+        self.sidebar_delete_confirm = None;
         // Icon/cover caches are per-vault paths; a switch
         // must never paint the old vault's icons.
         self.note_meta_cache.clear();
@@ -3001,7 +2984,7 @@ impl SutraApp {
         }
     }
 
-    /// Drag between widgets: move the real file/folder, never
+    /// Move to… picker: move the real file/folder, never
     /// overwrite. Refusals land in the status line.
     pub fn vault_move(&mut self, rel: &str, dest_folder: &str) {
         let Some(vault) = self.vault.clone() else { return };
@@ -3064,7 +3047,7 @@ impl SutraApp {
         };
     }
 
-    /// Restore from the Trash widget into a folder ("" = root).
+    /// Restore from Trash into a folder ("" = root).
     pub fn vault_restore_trash(&mut self, name: &str, dest_folder: &str) {
         let Some(vault) = self.vault.clone() else { return };
         match vault.restore_trash(name, dest_folder) {
@@ -3571,7 +3554,6 @@ impl SutraApp {
         match vault.write_note_atomic(&rel, &self.body_buf) {
             Ok(()) => {
                 // Detailed preview of this note is now stale.
-                self.widget_detail_cache.remove(&rel);
                 // Sidebar/tab icon follows the saved metadata
                 // at once (no flicker through the fallback).
                 let stamp = crate::note_meta::file_stamp(&vault.abs_path(&rel));
@@ -5114,6 +5096,7 @@ impl SutraApp {
                     TabView::Tasks => ("To Do".to_string(), "Current view".to_string()),
                     TabView::Board => ("Kanban".to_string(), "Current view".to_string()),
                     TabView::Calendar => ("Calendar".to_string(), "Current view".to_string()),
+                    TabView::AllNotes => ("All notes".to_string(), "Current view".to_string()),
                     TabView::Home => unreachable!(),
                 };
                 let note_rel = match tab {

@@ -1,6 +1,6 @@
 //! Central workspace: one view at a time, no tab strip (waa,
 //! 2026-12-27) — opening a note/view replaces the centre, and
-//! navigation lives in the left sidebar icon row, the widgets,
+//! navigation lives in the left sidebar rows,
 //! Ctrl+K search and the shortcuts. The view sits on a
 //! comfortable document canvas (editor width from Settings,
 //! centered) except the calendar and board, which use the
@@ -434,6 +434,7 @@ impl SutraApp {
                     TabView::Tasks => "tasks".to_string(),
                     TabView::Board => "board".to_string(),
                     TabView::Calendar => "calendar".to_string(),
+                    TabView::AllNotes => "all-notes".to_string(),
                     TabView::Page(id) => format!("page:{id}"),
                     TabView::Note(rel) => format!("note:{rel}"),
                 };
@@ -459,6 +460,9 @@ impl SutraApp {
                                         TabView::Board => self.board_view(ui),
                                         TabView::Calendar => {
                                             self.calendar_view(ui);
+                                        }
+                                        TabView::AllNotes => {
+                                            self.all_notes_view(ui)
                                         }
                                     }
                                 });
@@ -1435,6 +1439,192 @@ impl SutraApp {
             EditorMode::Source => col,
         }
     }
+
+    /// All notes (Sidebar Part 1 interim page): title, count
+    /// and a simple list of every vault note; clicking a row
+    /// opens it. Part 2 replaces this with search, folder
+    /// chips, sorting and folder management.
+    fn all_notes_view(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        fn collect(
+            entries: &[crate::vault::VaultEntry],
+            out: &mut Vec<String>,
+        ) {
+            for e in entries {
+                match e {
+                    crate::vault::VaultEntry::Note { rel_path, .. } => {
+                        out.push(rel_path.clone())
+                    }
+                    crate::vault::VaultEntry::Folder { children, .. } => {
+                        collect(children, out)
+                    }
+                }
+            }
+        }
+        let mut notes: Vec<String> = Vec::new();
+        collect(&self.vault_tree, &mut notes);
+        notes.sort_by_key(|rel| {
+            rel.rsplit('/')
+                .next()
+                .unwrap_or(rel)
+                .trim_end_matches(".md")
+                .to_lowercase()
+        });
+        let mut go: Option<String> = None;
+        let mut new_note = false;
+        ui.add_space(tokens::S6);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("All notes")
+                    .size(tokens::TYPE_TITLE.size)
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if components::primary_button(ui, &pal, "New note")
+                        .clicked()
+                    {
+                        new_note = true;
+                    }
+                },
+            );
+        });
+        ui.add_space(tokens::S1);
+        let count = notes.len();
+        ui.label(
+            RichText::new(if self.vault.is_none() {
+                "No vault open. Use the vault row in the sidebar to open or create one."
+                    .to_string()
+            } else if count == 1 {
+                "1 note".to_string()
+            } else {
+                format!("{count} notes")
+            })
+            .size(tokens::TYPE_CAPTION.size)
+            .color(pal.muted),
+        );
+        ui.add_space(tokens::S4);
+        if self.vault.is_some() && notes.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No notes yet. Choose New note above to write your first one.",
+                )
+                .size(tokens::TYPE_UI.size)
+                .color(pal.secondary),
+            );
+        }
+        // Virtualised rows: stays fast with thousands of notes.
+        egui::ScrollArea::vertical()
+            .id_salt("all_notes_list")
+            .auto_shrink([false, false])
+            .show_rows(ui, tokens::ROW_H, notes.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for rel in &notes[range] {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), tokens::ROW_H),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            tokens::RADIUS_CONTROL,
+                            pal.hover,
+                        );
+                        ui.ctx()
+                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let icon_rect = Rect::from_min_size(
+                        egui::pos2(
+                            rect.left() + tokens::S2,
+                            rect.center().y - crate::icons::ICON_MD / 2.0,
+                        ),
+                        egui::vec2(
+                            crate::icons::ICON_MD,
+                            crate::icons::ICON_MD,
+                        ),
+                    );
+                    crate::icons::paint(
+                        ui.painter(),
+                        crate::icons::Icon::Page,
+                        icon_rect,
+                        pal.secondary,
+                    );
+                    let stem = rel
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(rel)
+                        .trim_end_matches(".md");
+                    let folder = rel
+                        .rsplit_once('/')
+                        .map(|(d, _)| d)
+                        .unwrap_or("Vault root");
+                    let folder_w = ui
+                        .fonts(|f| {
+                            f.layout_no_wrap(
+                                folder.to_string(),
+                                tokens::TYPE_CAPTION.font_id(),
+                                pal.muted,
+                            )
+                            .size()
+                            .x
+                        })
+                        + tokens::S4;
+                    let text_x = rect.left() + tokens::S8;
+                    let avail =
+                        (rect.right() - text_x - folder_w).max(40.0);
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        stem,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: tokens::TYPE_UI.font_id(),
+                            line_height: Some(tokens::TYPE_UI.line_height),
+                            color: if resp.hovered() {
+                                pal.text
+                            } else {
+                                pal.secondary
+                            },
+                            ..Default::default()
+                        },
+                    );
+                    job.wrap.max_width = avail;
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = false;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    ui.painter().galley(
+                        egui::pos2(
+                            text_x,
+                            rect.center().y
+                                - tokens::TYPE_UI.line_height / 2.0,
+                        ),
+                        galley,
+                        pal.secondary,
+                    );
+                    ui.painter().text(
+                        egui::pos2(
+                            rect.right() - tokens::S2,
+                            rect.center().y,
+                        ),
+                        egui::Align2::RIGHT_CENTER,
+                        folder,
+                        tokens::TYPE_CAPTION.font_id(),
+                        pal.muted,
+                    );
+                    if resp.clicked() {
+                        go = Some(rel.clone());
+                    }
+                }
+            });
+        if new_note {
+            self.new_note();
+        }
+        if let Some(rel) = go {
+            self.open_view(TabView::Note(rel));
+        }
+    }
+
     fn home_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let today = today_ad();
@@ -1524,6 +1714,7 @@ impl SutraApp {
             .iter()
             .filter_map(|id| id.strip_prefix("note:"))
             .filter(|rel| vault_has_note(&self.vault_tree, rel))
+            .take(8)
             .map(|rel| {
                 let stem = rel
                     .rsplit('/')
