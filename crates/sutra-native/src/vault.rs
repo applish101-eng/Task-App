@@ -384,7 +384,9 @@ impl Vault {
                 }
                 if entry.path().is_dir() {
                     folders.push((name, true));
-                } else if is_markdown(&entry.path()) {
+                } else {
+                    // Notes and removed attachments/files alike:
+                    // one Trash lists everything in .trash/.
                     notes.push((name, false));
                 }
             }
@@ -441,6 +443,168 @@ impl Vault {
             std::fs::remove_file(&path)
         };
         result.map_err(|e| format!("Delete forever failed: {e}"))
+    }
+
+
+    /// Part 6 duplicate: copy a note or folder beside itself as
+    /// "<name> copy" (numeric suffix on clash, never overwrites).
+    pub fn duplicate_entry(&self, rel_path: &str) -> Result<String, String> {
+        let src = self.abs(rel_path);
+        if !src.exists() { return Err(format!("\"{rel_path}\" no longer exists.")); }
+        let (parent_rel, name) = split_rel(rel_path);
+        let (stem, ext) = if src.is_file() {
+            match name.rfind('.') {
+                Some(i) if i > 0 => (&name[..i], &name[i..]),
+                _ => (name, ""),
+            }
+        } else { (name, "") };
+        let dest_rel = self.unique_rel(parent_rel, &format!("{stem} copy"), ext);
+        fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
+            if src.is_dir() {
+                std::fs::create_dir_all(dest)?;
+                for e in std::fs::read_dir(src)?.flatten() {
+                    copy_tree(&e.path(), &dest.join(e.file_name()))?;
+                }
+                Ok(())
+            } else { std::fs::copy(src, dest).map(|_| ()) }
+        }
+        copy_tree(&src, &self.abs(&dest_rel)).map_err(|e| format!("Duplicate failed: {e}"))?;
+        Ok(dest_rel)
+    }
+
+    /// Part 6: empty `.trash/` for good. Caller confirms first;
+    /// only ever called from an explicit Empty Trash action.
+    pub fn empty_trash(&self) -> Result<usize, String> {
+        let mut n = 0;
+        for (name, _) in self.trash_entries() {
+            self.delete_trash_forever(&name)?;
+            n += 1;
+        }
+        // Non-note files (attachments removed to Trash) too.
+        let trash = self.root.join(".trash");
+        if let Ok(read) = std::fs::read_dir(&trash) {
+            for e in read.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with(".lifeos-tmp") { continue; }
+                self.delete_trash_forever(&name)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Part 6 attachments: every file under `assets/` (rel paths).
+    pub fn list_assets(&self) -> Vec<String> {
+        fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+            if let Ok(read) = std::fs::read_dir(dir) {
+                for e in read.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') { continue; }
+                    let rel = format!("{prefix}/{name}");
+                    if e.path().is_dir() { walk(&e.path(), &rel, out); }
+                    else { out.push(rel); }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root.join("assets"), "assets", &mut out);
+        out.sort();
+        out
+    }
+
+    /// Assets no note references (by file name in any .md text,
+    /// frontmatter included — covers/icons count as used).
+    pub fn unused_assets(&self) -> Vec<String> {
+        let mut texts = String::new();
+        fn walk(dir: &Path, texts: &mut String) {
+            if let Ok(read) = std::fs::read_dir(dir) {
+                for e in read.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name == "assets" { continue; }
+                    if e.path().is_dir() { walk(&e.path(), texts); }
+                    else if is_markdown(&e.path()) {
+                        if let Ok(t) = std::fs::read_to_string(e.path()) {
+                            texts.push_str(&t);
+                            texts.push('\n');
+                        }
+                    }
+                }
+            }
+        }
+        walk(&self.root, &mut texts);
+        self.list_assets().into_iter().filter(|rel| {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            !texts.contains(name) && !texts.contains(rel.as_str())
+        }).collect()
+    }
+
+    /// Rename an asset and rewrite every note link that named it
+    /// (plain name and rel-path forms). Clash refused.
+    pub fn rename_asset(&self, rel: &str, new_stem: &str) -> Result<String, String> {
+        let src = self.abs(rel);
+        if !src.is_file() { return Err(format!("\"{rel}\" no longer exists.")); }
+        let (parent_rel, name) = split_rel(rel);
+        let ext = name.rfind('.').map(|i| &name[i..]).unwrap_or("");
+        let stem = sanitize_filename(new_stem);
+        let dest_rel = join_rel(parent_rel, &format!("{stem}{ext}"));
+        if dest_rel == rel { return Ok(rel.to_string()); }
+        if self.abs(&dest_rel).exists() {
+            return Err(format!("Not renamed: \"{stem}{ext}\" already exists. Nothing was overwritten."));
+        }
+        std::fs::rename(&src, self.abs(&dest_rel)).map_err(|e| format!("Rename failed: {e}"))?;
+        self.rewrite_asset_links(rel, &dest_rel);
+        Ok(dest_rel)
+    }
+
+    /// Replace an asset's bytes with another file's (same name,
+    /// links keep working). Old bytes go to `.trash/` first.
+    pub fn replace_asset(&self, rel: &str, src: &Path) -> Result<(), String> {
+        let dest = self.abs(rel);
+        if !dest.is_file() { return Err(format!("\"{rel}\" no longer exists.")); }
+        let trash = self.root.join(".trash");
+        std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name, ""),
+        };
+        let backup_rel = self.unique_rel(".trash", &format!("{stem} replaced"), ext);
+        std::fs::copy(&dest, self.abs(&backup_rel)).map_err(|e| format!("Replace failed: {e}"))?;
+        std::fs::copy(src, &dest).map_err(|e| format!("Replace failed: {e}"))?;
+        Ok(())
+    }
+
+    /// Remove an asset to Trash (recoverable, links untouched so
+    /// Restore brings the image back exactly).
+    pub fn remove_asset(&self, rel: &str) -> Result<(), String> {
+        self.delete_to_trash(rel).map_err(|e| format!("Remove failed: {e}"))
+    }
+
+    fn rewrite_asset_links(&self, old_rel: &str, new_rel: &str) {
+        let old_name = old_rel.rsplit('/').next().unwrap_or(old_rel);
+        let new_name = new_rel.rsplit('/').next().unwrap_or(new_rel);
+        fn walk(vault: &Vault, dir: &Path, old_rel: &str, new_rel: &str, old_name: &str, new_name: &str) {
+            if let Ok(read) = std::fs::read_dir(dir) {
+                for e in read.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name == "assets" { continue; }
+                    if e.path().is_dir() { walk(vault, &e.path(), old_rel, new_rel, old_name, new_name); }
+                    else if is_markdown(&e.path()) {
+                        if let Ok(text) = std::fs::read_to_string(e.path()) {
+                            if text.contains(old_name) {
+                                let next = text.replace(old_rel, new_rel).replace(old_name, new_name);
+                                if next != text {
+                                    let rel = e.path().strip_prefix(&vault.root).unwrap()
+                                        .to_string_lossy().replace('\\', "/");
+                                    let _ = vault.write_note_atomic(&rel, &next);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk(self, &self.root.clone(), old_rel, new_rel, old_name, new_name);
     }
 
     /// Filename + content substring search, case-insensitive, capped.
@@ -981,4 +1145,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&v.root);
     }
 
+
+    #[test]
+    fn part6_duplicate_assets_unused_and_empty_trash() {
+        let v = temp_vault();
+        let note = v.create_note("", "Alpha").unwrap();
+        let copy = v.duplicate_entry(&note).unwrap();
+        assert_eq!(copy, "Alpha copy.md");
+        let folder = v.create_folder("", "Proj").unwrap();
+        v.create_note(&folder, "Inside").unwrap();
+        let fcopy = v.duplicate_entry(&folder).unwrap();
+        assert!(v.abs(&format!("{fcopy}/Inside.md")).is_file());
+        // assets: used vs unused, rename rewrites links, replace, remove
+        std::fs::create_dir_all(v.root.join("assets")).unwrap();
+        std::fs::write(v.root.join("assets/used.png"), b"one").unwrap();
+        std::fs::write(v.root.join("assets/orphan.png"), b"two").unwrap();
+        v.write_note_atomic(&note, "# Alpha\n\n![x](assets/used.png)\n").unwrap();
+        assert_eq!(v.unused_assets(), vec!["assets/orphan.png".to_string()]);
+        let renamed = v.rename_asset("assets/used.png", "hero").unwrap();
+        assert_eq!(renamed, "assets/hero.png");
+        assert!(v.read_note(&note).unwrap().0.contains("assets/hero.png"));
+        let src = v.root.join("new-bytes.png");
+        std::fs::write(&src, b"three").unwrap();
+        v.replace_asset("assets/hero.png", &src).unwrap();
+        assert_eq!(std::fs::read(v.root.join("assets/hero.png")).unwrap(), b"three");
+        v.remove_asset("assets/orphan.png").unwrap();
+        assert!(v.trash_entries().iter().any(|(n, _)| n == "orphan.png"));
+        // empty trash only via explicit call
+        v.delete_to_trash(&copy).unwrap();
+        assert!(v.empty_trash().unwrap() >= 2);
+        assert!(v.trash_entries().is_empty());
+    }
 }
