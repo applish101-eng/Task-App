@@ -22,7 +22,13 @@ sha2 = "0.10"
 # rustls/ring stack already shipped for sync — no second crypto
 # stack, no aws-lc. minisign-verify is dependency-free ed25519
 # verification for signed releases.
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# platform-verifier: verify GitHub's certificate with the
+# operating system's store (Windows certificate store on
+# Windows) instead of only the bundled Mozilla roots, so
+# antivirus / corporate TLS interception that Windows
+# trusts does not fail the update check with "invalid peer
+# certificate". webpki roots stay as the fallback feature.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "platform-verifier"] }
 minisign-verify = "0.2"
 
 # Vault: native folder picker (Windows-first, no WebView).

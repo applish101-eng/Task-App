@@ -211,7 +211,11 @@ pub fn parse_release_json(
 
 // ----------------------------------------------------------------
 // HTTP (smallest client: ureq + the rustls/ring already in the
-// app for sync; webpki roots for GitHub's certificate)
+// app for sync; the platform certificate verifier — the
+// Windows certificate store on Windows — for GitHub's
+// certificate, so TLS interception Windows trusts does not
+// fail the check; payloads still need the minisign
+// signature and SHA-256 below before anything installs)
 // ----------------------------------------------------------------
 
 /// What the updater needs from the network. A trait so tests
@@ -237,6 +241,7 @@ impl UreqFetcher {
         // sync TLS instead of pulling a second crypto stack.
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(std::sync::Arc::new(
                 rustls::crypto::ring::default_provider(),
             ))
