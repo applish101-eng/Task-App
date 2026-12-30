@@ -481,6 +481,126 @@ pub fn chip_button_capped(
     painted_button_capped(ui, label, tone, None, max_w)
 }
 
+/// Filter chip (All notes folder chips, Part 2): CHIP_H
+/// (24) high, S2 side padding, RADIUS_CHIP corners, caption
+/// text with a quiet count. Selected = accent fill + accent
+/// stroke (shape, not colour alone); `drop_target` paints
+/// the drag-over state while a note is dragged onto it.
+/// Click-and-drag sense so callers can context-menu it and
+/// read its rect as a drop zone.
+pub fn filter_chip_width(ui: &Ui, label: &str, count: Option<usize>) -> f32 {
+    let font = tokens::TYPE_CAPTION.font_id();
+    let label_w = ui
+        .fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE))
+        .size()
+        .x;
+    let count_w = match count {
+        Some(n) => {
+            ui.fonts(|f| f.layout_no_wrap(n.to_string(), font, Color32::WHITE))
+                .size()
+                .x
+                + tokens::S1
+        }
+        None => 0.0,
+    };
+    label_w + count_w + 2.0 * tokens::S2
+}
+
+pub fn filter_chip(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    drop_target: bool,
+    max_w: f32,
+) -> Response {
+    let w = filter_chip_width(ui, label, count).min(max_w.max(48.0));
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, tokens::CHIP_H), Sense::click_and_drag());
+    let fill = if drop_target {
+        pal.accent_bg
+    } else if selected {
+        pal.accent_bg
+    } else {
+        motion::lerp(
+            pal.faint,
+            pal.hover,
+            motion::hover_t(ui, resp.id, resp.hovered()),
+        )
+    };
+    ui.painter().rect(
+        rect,
+        tokens::RADIUS_CHIP,
+        fill,
+        Stroke::new(
+            if drop_target { 2.0 } else { 1.0 },
+            if selected || drop_target {
+                pal.accent
+            } else {
+                pal.border
+            },
+        ),
+    );
+    let text_color = if selected || resp.hovered() {
+        pal.text
+    } else {
+        pal.secondary
+    };
+    // Label truncates inside the cap; the count keeps its slot.
+    let count_w = match count {
+        Some(n) => {
+            ui.fonts(|f| {
+                f.layout_no_wrap(
+                    n.to_string(),
+                    tokens::TYPE_CAPTION.font_id(),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+            }) + tokens::S1
+        }
+        None => 0.0,
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: tokens::TYPE_CAPTION.font_id(),
+            line_height: Some(tokens::TYPE_CAPTION.line_height),
+            color: text_color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = (rect.width() - 2.0 * tokens::S2 - count_w).max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + tokens::S2,
+            rect.center().y - tokens::TYPE_CAPTION.line_height / 2.0,
+        ),
+        galley,
+        text_color,
+    );
+    if let Some(n) = count {
+        ui.painter().text(
+            egui::pos2(rect.right() - tokens::S2, rect.center().y),
+            Align2::RIGHT_CENTER,
+            n.to_string(),
+            tokens::TYPE_CAPTION.font_id(),
+            pal.muted,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// The one shared single-line input (Final Phase 2): 32 high,
 /// 12 side padding, text and placeholder vertically centred,
 /// visible edge, clay ring on focus (skill §9). Every standard

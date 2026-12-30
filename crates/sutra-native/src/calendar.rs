@@ -19,6 +19,12 @@ const AD_MONTHS_FULL: [&str; 12] = [
     "October", "November", "December",
 ];
 
+/// Gregorian date for a Unix timestamp (UTC day, same
+/// convention as `today_ad`; used for file last-edited).
+pub fn ad_from_unix_secs(secs: u64) -> AdDate {
+    ad_from_days((secs / 86_400) as i64)
+}
+
 /// Today's Gregorian date from the system clock (civil-from-days algorithm).
 pub fn today_ad() -> AdDate {
     let days = (SystemTime::now()
@@ -26,6 +32,10 @@ pub fn today_ad() -> AdDate {
         .map(|d| d.as_secs())
         .unwrap_or(0)
         / 86_400) as i64;
+    ad_from_days(days)
+}
+
+fn ad_from_days(days: i64) -> AdDate {
     // Howard Hinnant's civil_from_days
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;

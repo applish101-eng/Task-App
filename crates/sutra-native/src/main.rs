@@ -7,6 +7,7 @@
 //! independently to icon rails and remember their state.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod allnotes;
 mod app;
 mod background;
 mod autosync;

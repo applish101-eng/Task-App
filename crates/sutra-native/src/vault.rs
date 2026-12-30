@@ -417,21 +417,72 @@ impl Vault {
         Ok(dest_rel)
     }
 
+    /// Delete a trashed entry for good (Part 2 Trash view;
+    /// Part 6 unifies Trash app-wide later). Only a top-level
+    /// `.trash/` name is accepted — anything with a path
+    /// separator or `..` is refused, so this can never reach
+    /// outside `.trash/`. The caller confirms first.
+    pub fn delete_trash_forever(&self, name: &str) -> Result<(), String> {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name == "."
+            || name == ".."
+        {
+            return Err(format!("\"{name}\" is not a Trash entry."));
+        }
+        let path = self.root.join(".trash").join(name);
+        if !path.exists() {
+            return Err(format!("\"{name}\" is no longer in Trash."));
+        }
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        result.map_err(|e| format!("Delete forever failed: {e}"))
+    }
+
     /// Filename + content substring search, case-insensitive, capped.
     /// Returns (rel_path, snippet line) pairs.
     pub fn search(&self, query: &str) -> Vec<(String, String)> {
+        self.search_capped(query, 50, false)
+    }
+
+    /// All-notes search (Part 2): every match, no 50 cap, so a
+    /// 2,000-note vault lists all of them. A title-only match
+    /// still carries a line to show under the result (the
+    /// description, else the first body line).
+    pub fn search_all(&self, query: &str) -> Vec<(String, String)> {
+        self.search_capped(query, usize::MAX, true)
+    }
+
+    fn search_capped(
+        &self,
+        query: &str,
+        cap: usize,
+        snippet_fallback: bool,
+    ) -> Vec<(String, String)> {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
-        self.search_dir(&self.root, "", &q, &mut out);
-        out.truncate(50);
+        self.search_dir(&self.root, "", &q, cap, snippet_fallback, &mut out);
+        out.truncate(cap.min(out.len()));
         out
     }
 
-    fn search_dir(&self, dir: &Path, rel_prefix: &str, q: &str, out: &mut Vec<(String, String)>) {
-        if out.len() >= 50 {
+    fn search_dir(
+        &self,
+        dir: &Path,
+        rel_prefix: &str,
+        q: &str,
+        cap: usize,
+        snippet_fallback: bool,
+        out: &mut Vec<(String, String)>,
+    ) {
+        if out.len() >= cap {
             return;
         }
         let Ok(read) = std::fs::read_dir(dir) else {
@@ -440,7 +491,7 @@ impl Vault {
         let mut entries: Vec<_> = read.flatten().collect();
         entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
         for entry in entries {
-            if out.len() >= 50 {
+            if out.len() >= cap {
                 return;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -454,7 +505,7 @@ impl Vault {
                 format!("{rel_prefix}/{name}")
             };
             if path.is_dir() {
-                self.search_dir(&path, &rel, q, out);
+                self.search_dir(&path, &rel, q, cap, snippet_fallback, out);
             } else if path.is_file() && is_markdown(&path) {
                 let name_hit = name.to_lowercase().contains(q);
                 let text = std::fs::read(&path)
@@ -474,7 +525,25 @@ impl Vault {
                     .find(|l| l.to_lowercase().contains(q))
                     .map(|l| l.trim().chars().take(120).collect::<String>());
                 if name_hit || line_hit.is_some() || desc_hit.is_some() {
-                    out.push((rel, line_hit.or(desc_hit).unwrap_or_default()));
+                    let snippet = line_hit.or(desc_hit).unwrap_or_else(|| {
+                        if snippet_fallback {
+                            crate::note_meta::body_text(&text)
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .map(|l| {
+                                    l.trim_start_matches('#')
+                                        .trim()
+                                        .chars()
+                                        .take(120)
+                                        .collect::<String>()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    out.push((rel, snippet));
                 }
             }
         }
@@ -832,4 +901,84 @@ mod tests {
         assert_eq!(std::fs::read(v.abs_path(&second)).unwrap(), b"two");
         assert!(v.write_asset_bytes("x", "gif", b"").is_err());
     }
+    #[test]
+    fn search_all_is_uncapped_and_title_match_has_a_line() {
+        let v = temp_vault();
+        for i in 0..60 {
+            v.write_note_atomic(&format!("Bulk/Note {i:02}.md"), "# T\nshared needle\n")
+                .unwrap();
+        }
+        v.write_note_atomic("Needle title.md", "# Heading\nFirst body line\n")
+            .unwrap();
+        // Palette search stays capped at 50.
+        assert_eq!(v.search("needle").len(), 50);
+        let all = v.search_all("needle");
+        assert_eq!(all.len(), 61);
+        let title_only = all.iter().find(|(rel, _)| rel == "Needle title.md").unwrap();
+        assert_eq!(title_only.1, "Heading");
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    #[test]
+    fn delete_trash_forever_only_inside_trash() {
+        let v = temp_vault();
+        let rel = v.create_note("", "Gone").unwrap();
+        v.delete_to_trash(&rel).unwrap();
+        v.create_folder("", "Folder").unwrap();
+        v.create_note("Folder", "Inside").unwrap();
+        v.delete_to_trash("Folder").unwrap();
+        // Path escapes are refused and touch nothing.
+        assert!(v.delete_trash_forever("../Gone.md").is_err());
+        assert!(v.delete_trash_forever("..").is_err());
+        assert!(v.root.join(".trash/Gone.md").is_file());
+        v.delete_trash_forever("Gone.md").unwrap();
+        assert!(!v.root.join(".trash/Gone.md").exists());
+        v.delete_trash_forever("Folder").unwrap();
+        assert!(!v.root.join(".trash/Folder").exists());
+        assert!(v.delete_trash_forever("Gone.md").is_err());
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
+    /// Perf proof (Part 2): 2,000 notes, search + scan timings.
+    /// Ignored in the normal run; run with
+    /// `cargo test --release -p sutra-native perf_2000 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_2000_notes_search_and_scan() {
+        let v = temp_vault();
+        for i in 0..2000 {
+            let folder = format!("Folder {:02}", i % 40);
+            v.write_note_atomic(
+                &format!("{folder}/Note {i:04}.md"),
+                &format!("# Note {i}\n\nBody line about design systems {i}.\nSecond line.\n"),
+            )
+            .unwrap();
+        }
+        let t = std::time::Instant::now();
+        let tree = v.scan();
+        let scan_ms = t.elapsed().as_secs_f64() * 1000.0;
+        fn count(entries: &[VaultEntry]) -> usize {
+            entries
+                .iter()
+                .map(|e| match e {
+                    VaultEntry::Note { .. } => 1,
+                    VaultEntry::Folder { children, .. } => count(children),
+                })
+                .sum()
+        }
+        assert_eq!(count(&tree), 2000);
+        let t = std::time::Instant::now();
+        let hits = v.search_all("design systems 1999");
+        let search_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hits.len(), 1);
+        let t = std::time::Instant::now();
+        let hits = v.search_all("design systems");
+        let search_all_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hits.len(), 2000);
+        println!(
+            "PERF2000 scan={scan_ms:.1}ms search_one={search_ms:.1}ms search_all2000={search_all_ms:.1}ms"
+        );
+        let _ = std::fs::remove_dir_all(&v.root);
+    }
+
 }

@@ -504,6 +504,9 @@ pub struct SutraApp {
     /// Sidebar Part 1: note awaiting delete confirmation
     /// (right-click Delete…; confirm moves it to `.trash/`).
     pub sidebar_delete_confirm: Option<String>,
+    /// All notes page state (Part 2): index cache, search,
+    /// folder chips, sort, selection, drag, Trash, dialogs.
+    pub all_notes: crate::allnotes::AllNotesState,
     /// Focus the inline sidebar rename field once, when it
     /// first appears.
     pub vault_rename_focus: bool,
@@ -720,6 +723,20 @@ pub struct SutraApp {
     pub search_focus: bool,
     pub search_selected: usize,
     pub search_ran_for: String,
+    /// Ctrl+K search runs off-thread, debounced (Part 2):
+    /// typing never blocks on reading the vault.
+    pub search_seen_query: String,
+    pub search_changed_at: Option<Instant>,
+    pub search_gen: u64,
+    pub search_pending_query: Option<String>,
+    pub search_rx: Option<
+        std::sync::mpsc::Receiver<(
+            u64,
+            String,
+            Vec<(String, String, String)>,
+            Vec<(String, String)>,
+        )>,
+    >,
 
     // Kanban board (cards are placements of tasks — see sutra-db boards)
     pub board_id: Option<String>,
@@ -906,6 +923,7 @@ impl SutraApp {
             widgets_dirty: false,
             widgets_last_save: None,
             sidebar_delete_confirm: None,
+            all_notes: crate::allnotes::AllNotesState::new(),
             vault_rename_focus: false,
             trash_entries: Vec::new(),
             note_meta_cache: std::collections::HashMap::new(),
@@ -1091,6 +1109,11 @@ impl SutraApp {
             search_focus: true,
             search_selected: 0,
             search_ran_for: String::new(),
+            search_seen_query: String::new(),
+            search_changed_at: None,
+            search_gen: 0,
+            search_pending_query: None,
+            search_rx: None,
             board_id: None,
             board_columns: Vec::new(),
             board_cards: Vec::new(),
@@ -1818,6 +1841,16 @@ impl SutraApp {
                 }
                 self.schedule_show_completed =
                     v["schedule_show_completed"].as_bool().unwrap_or(false);
+                // All notes sort choice is remembered (Part 2).
+                if let Some(col) = v["all_notes_sort"]
+                    .as_str()
+                    .and_then(crate::allnotes::SortCol::from_name)
+                {
+                    self.all_notes.sort_col = col;
+                }
+                if let Some(asc) = v["all_notes_sort_asc"].as_bool() {
+                    self.all_notes.sort_asc = asc;
+                }
                 // Part B: automatic update checks, off unless
                 // the user turned them on.
                 self.update_auto = v["updates_auto"].as_bool().unwrap_or(false);
@@ -2023,6 +2056,8 @@ impl SutraApp {
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
             "schedule_show_completed": self.schedule_show_completed,
+            "all_notes_sort": self.all_notes.sort_col.name(),
+            "all_notes_sort_asc": self.all_notes.sort_asc,
             "updates_auto": self.update_auto,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
@@ -2984,10 +3019,18 @@ impl SutraApp {
         }
     }
 
-    /// Move to… picker: move the real file/folder, never
-    /// overwrite. Refusals land in the status line.
-    pub fn vault_move(&mut self, rel: &str, dest_folder: &str) {
-        let Some(vault) = self.vault.clone() else { return };
+    /// Move to… picker / drag onto a folder chip: move the
+    /// real file/folder, never overwrite. Returns the status
+    /// message and the new rel path when it moved, so the
+    /// All notes page can show refusals in place.
+    pub fn vault_move(
+        &mut self,
+        rel: &str,
+        dest_folder: &str,
+    ) -> (String, Option<String>) {
+        let Some(vault) = self.vault.clone() else {
+            return ("No vault open.".to_string(), None);
+        };
         // Persist pending edits first if the open note moves.
         if self.dirty
             && self
@@ -3032,8 +3075,17 @@ impl SutraApp {
                     }
                 }
                 self.rescan_vault();
+                let moved = if new_rel != rel {
+                    Some(new_rel)
+                } else {
+                    None
+                };
+                (self.status.clone(), moved)
             }
-            Err(msg) => self.status = msg,
+            Err(msg) => {
+                self.status = msg.clone();
+                (msg, None)
+            }
         }
     }
 
@@ -3048,8 +3100,11 @@ impl SutraApp {
     }
 
     /// Restore from Trash into a folder ("" = root).
-    pub fn vault_restore_trash(&mut self, name: &str, dest_folder: &str) {
-        let Some(vault) = self.vault.clone() else { return };
+    /// Returns the status message for in-place display.
+    pub fn vault_restore_trash(&mut self, name: &str, dest_folder: &str) -> String {
+        let Some(vault) = self.vault.clone() else {
+            return "No vault open.".to_string();
+        };
         match vault.restore_trash(name, dest_folder) {
             Ok(rel) => {
                 self.rescan_vault();
@@ -3057,6 +3112,7 @@ impl SutraApp {
             }
             Err(msg) => self.status = msg,
         }
+        self.status.clone()
     }
 
     fn set_vault(&mut self, root: PathBuf) {
@@ -3128,25 +3184,74 @@ impl SutraApp {
         self.search_selected = 0;
     }
 
-    /// Run vault + database search for the current query (palette).
-    pub fn run_search(&mut self) {
-        let q = self.search_query.trim().to_string();
-        self.search_ran_for = q.clone();
-        if q.is_empty() {
-            self.search_results = Vec::new();
-            self.search_vault_results = Vec::new();
-            return;
-        }
-        if let Some(db) = &self.db {
-            if let Ok(results) = db.search(&q) {
-                self.search_results = results;
+    /// Ctrl+K search, off-thread and debounced (Part 2):
+    /// typing never blocks on reading the vault or the
+    /// database; stale generations are dropped on arrival.
+    fn poll_palette_search(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.search_rx {
+            while let Ok((gen, q, db_hits, vault_hits)) = rx.try_recv() {
+                if gen == self.search_gen {
+                    self.search_results = db_hits;
+                    self.search_vault_results = vault_hits;
+                    self.search_ran_for = q;
+                    self.search_pending_query = None;
+                    self.search_selected = 0;
+                }
             }
         }
-        self.search_vault_results = match &self.vault {
-            Some(vault) => vault.search(&q),
-            None => Vec::new(),
-        };
-        self.search_selected = 0;
+        let query = self.search_query.trim().to_string();
+        if query != self.search_seen_query {
+            self.search_seen_query = query.clone();
+            self.search_changed_at = Some(Instant::now());
+        }
+        if query.is_empty() {
+            if !self.search_results.is_empty()
+                || !self.search_vault_results.is_empty()
+                || self.search_pending_query.is_some()
+            {
+                self.search_results = Vec::new();
+                self.search_vault_results = Vec::new();
+                self.search_pending_query = None;
+                self.search_gen += 1;
+                self.search_ran_for = String::new();
+            }
+            return;
+        }
+        if query == self.search_ran_for
+            || self.search_pending_query.as_deref() == Some(query.as_str())
+        {
+            if self.search_pending_query.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            return;
+        }
+        let due = self
+            .search_changed_at
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(120));
+        if !due {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        self.search_changed_at = None;
+        self.search_gen += 1;
+        let gen = self.search_gen;
+        self.search_pending_query = Some(query.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.search_rx = Some(rx);
+        let db = self.db.clone();
+        let vault = self.vault.clone();
+        std::thread::spawn(move || {
+            let db_hits = db
+                .as_ref()
+                .and_then(|db| db.search(&query).ok())
+                .unwrap_or_default();
+            let vault_hits = vault
+                .as_ref()
+                .map(|v| v.search(&query))
+                .unwrap_or_default();
+            let _ = tx.send((gen, query, db_hits, vault_hits));
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     /// Native folder picker (rfd). Blocking modal; user-initiated only.
@@ -3236,42 +3341,56 @@ impl SutraApp {
         }
     }
 
-    /// Commit an inline tree rename; the open view and editor follow.
+    /// Commit an inline sidebar rename; the open view and
+    /// editor follow. Refusals land in the status line.
     pub fn vault_commit_rename(&mut self) {
         let Some((rel, raw)) = self.vault_renaming.take() else {
             return;
         };
-        let new_name = raw.trim().trim_end_matches(".md").to_string();
-        if new_name.is_empty() {
-            return;
+        if let Err(msg) = self.vault_rename_entry(&rel, &raw) {
+            self.status = msg;
         }
-        let Some(vault) = self.vault.clone() else { return };
-        // A rename that would land on an existing entry is
-        // refused, never silently suffixed (title renames
-        // share this rule).
+    }
+
+    /// Rename a note or folder in place (sidebar inline,
+    /// All notes dialog). A name that already exists here is
+    /// refused, never silently suffixed or overwritten.
+    /// Returns the new rel path.
+    pub fn vault_rename_entry(
+        &mut self,
+        rel: &str,
+        raw: &str,
+    ) -> Result<String, String> {
+        let new_name =
+            crate::vault::sanitize_filename(raw.trim().trim_end_matches(".md"));
+        if raw.trim().is_empty() {
+            return Err("Give it a name.".to_string());
+        }
+        let vault = self.vault.clone().ok_or("No vault open.")?;
         let parent = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let is_note = vault.abs_path(&rel).is_file();
+        let is_note = vault.abs_path(rel).is_file();
         let target = if parent.is_empty() {
             format!("{new_name}{}", if is_note { ".md" } else { "" })
         } else {
             format!("{parent}/{new_name}{}", if is_note { ".md" } else { "" })
         };
         if target != rel && vault.entry_exists(&target) {
-            self.status = format!("\"{new_name}\" already exists here.");
-            return;
+            return Err(format!(
+                "\"{new_name}\" already exists here. Nothing was overwritten."
+            ));
         }
-        let moved_notes = self.notes_under(&rel);
+        let moved_notes = self.notes_under(rel);
         let old_stem = rel
             .rsplit('/')
             .next()
-            .unwrap_or(&rel)
+            .unwrap_or(rel)
             .trim_end_matches(".md")
             .to_string();
-        match vault.rename(&rel, &new_name) {
+        match vault.rename(rel, &new_name) {
             Ok(new_rel) => {
                 if new_rel != rel {
-                    self.remap_note_refs(&rel, &new_rel);
-                    self.rewrite_asset_links(&rel, &new_rel, &moved_notes);
+                    self.remap_note_refs(rel, &new_rel);
+                    self.rewrite_asset_links(rel, &new_rel, &moved_notes);
                     // Keep a matching leading H1 in step with
                     // the new file name (never two titles,
                     // never a stale one).
@@ -3298,21 +3417,25 @@ impl SutraApp {
                             false,
                         );
                     } else {
-                        self.rewrite_wikilinks_in_vault("", "", &rel, &new_rel, true);
+                        self.rewrite_wikilinks_in_vault("", "", rel, &new_rel, true);
                     }
                     if self.dirty {
                         self.save_current();
                     }
                 }
                 self.rescan_vault();
+                Ok(new_rel)
             }
-            Err(e) => self.status = format!("Rename failed: {e}"),
+            Err(e) => Err(format!("Rename failed: {e}")),
         }
     }
 
-    /// Delete = move into vault/.trash (recoverable). Closes the note view if open.
-    pub fn vault_delete(&mut self, rel: &str) {
-        let Some(vault) = self.vault.clone() else { return };
+    /// Delete = move into vault/.trash (recoverable). Closes
+    /// the note view if open. Returns the status message.
+    pub fn vault_delete(&mut self, rel: &str) -> String {
+        let Some(vault) = self.vault.clone() else {
+            return "No vault open.".to_string();
+        };
         // Persist pending edits first so the trashed copy is current.
         if self.dirty
             && self
@@ -3363,10 +3486,14 @@ impl SutraApp {
                 }
                 self.rescan_vault();
                 self.sync_editor_to_active();
-                self.status = "Moved to vault .trash".to_string();
+                self.status = format!(
+                    "\u{201c}{}\u{201d} moved to Trash.",
+                    rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".md")
+                );
             }
             Err(e) => self.status = format!("Delete failed: {e}"),
         }
+        self.status.clone()
     }
 
     // ---------- editor mode + daily note ----------
@@ -4996,7 +5123,7 @@ pub fn highlight_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> 
 }
 
 /// One palette text run with query matches in clay + underline.
-fn highlighted_job(
+pub(crate) fn highlighted_job(
     text: &str,
     query: &str,
     role: tokens::TypeRole,
@@ -5006,6 +5133,9 @@ fn highlighted_job(
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = max_width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
     let fmt = |color: egui::Color32, underline: bool| egui::text::TextFormat {
         font_id: role.font_id(),
         color,
@@ -5035,145 +5165,215 @@ fn highlighted_job(
     job
 }
 
-impl SutraApp {
-    /// Ctrl+K search palette (skill §9): 560 wide, top at ~15% of
-    /// the window, scrim behind, footer hints. Empty query shows
-    /// current view/recent notes plus actions; "Open calendar" is an
-    /// action item so the centre Calendar is always reachable.
-    /// Arrows + Enter, Esc closes, click opens.
-    pub fn search_overlay(&mut self, ctx: &egui::Context) {
-        if !self.search_open {
-            return;
-        }
-        if self.search_query.trim() != self.search_ran_for {
-            self.run_search();
-        }
-        let pal = self.pal();
-        let query = self.search_query.trim().to_string();
-        let empty_query = query.is_empty();
+/// One Ctrl+K palette row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaletteHit {
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    /// Vault note rel for icon painting (Step 3).
+    pub note_rel: Option<String>,
+}
 
-        // Flatten results: (kind, id/rel, title, detail).
-        #[derive(Clone)]
-        struct Hit {
-            kind: &'static str,
-            id: String,
-            title: String,
-            detail: String,
-            /// Vault note rel for icon painting (Step 3).
-            note_rel: Option<String>,
-        }
-        let calendar_action = Hit {
-            kind: "Action",
-            id: "open-calendar".to_string(),
-            title: "Open calendar".to_string(),
-            detail: "Calendar workspace".to_string(),
-            note_rel: None,
-        };
-        let mut hits: Vec<Hit> = Vec::new();
-        if empty_query {
-            // Recent items: the current view first, then recent
-            // pages/notes not open.
-            let mut seen: Vec<String> = Vec::new();
-            for tab in self.tabs.iter().rev() {
-                if *tab == TabView::Home {
-                    continue;
-                }
-                let key = tab_to_string(tab);
-                if seen.contains(&key) {
-                    continue;
-                }
-                seen.push(key.clone());
-                let (title, detail) = match tab {
-                    TabView::Note(rel) => (
-                        rel.rsplit('/')
-                            .next()
-                            .unwrap_or(rel)
-                            .trim_end_matches(".md")
-                            .to_string(),
-                        rel.clone(),
-                    ),
-                    TabView::Page(id) => (self.page_title(id), "Recent".to_string()),
-                    TabView::Tasks => ("To Do".to_string(), "Current view".to_string()),
-                    TabView::Board => ("Kanban".to_string(), "Current view".to_string()),
-                    TabView::Calendar => ("Calendar".to_string(), "Current view".to_string()),
-                    TabView::AllNotes => ("All notes".to_string(), "Current view".to_string()),
-                    TabView::Home => unreachable!(),
-                };
-                let note_rel = match tab {
-                    TabView::Note(rel) => Some(rel.clone()),
-                    _ => None,
-                };
-                hits.push(Hit { kind: "Recent", id: key, title, detail, note_rel });
-                if hits.len() >= 8 {
-                    break;
-                }
+/// The five views Ctrl+K can open, in sidebar order.
+const PALETTE_VIEWS: [(&str, &str); 5] = [
+    ("home", "Home"),
+    ("tasks", "To Do"),
+    ("board", "Kanban"),
+    ("calendar", "Calendar"),
+    ("all-notes", "All notes"),
+];
+
+fn palette_view_matches(title: &str, q: &str) -> bool {
+    let t = title.to_lowercase();
+    t.contains(q)
+        || (title == "To Do" && ("todo".contains(q) || q == "to"))
+        || (title == "All notes" && "notes".contains(q))
+}
+
+/// Ctrl+K ordering (Part 2): recent items first — on an
+/// empty query the last opened notes/pages (that still
+/// exist), then the five views; on a query, matching
+/// recents, then matching views, then other notes, then
+/// to-dos. Nothing stale or duplicated.
+pub fn palette_hits(
+    query: &str,
+    recents: &[String],
+    note_exists: &std::collections::HashSet<String>,
+    page_titles: &std::collections::HashMap<String, String>,
+    vault_results: &[(String, String)],
+    db_results: &[(String, String, String)],
+) -> Vec<PaletteHit> {
+    let q = query.trim().to_lowercase();
+    let mut hits: Vec<PaletteHit> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Recent notes/pages that still exist, in recents order.
+    let mut recent_hits: Vec<PaletteHit> = Vec::new();
+    for entry in recents {
+        let hit = if let Some(rel) = entry.strip_prefix("note:") {
+            if !note_exists.contains(rel) {
+                continue;
             }
-            if hits.len() < 8 {
-                for id in &self.recents {
-                    // B9: note recents are `note:<rel>`; older
-                    // entries are bare page ids.
-                    let (key, title) = if let Some(rel) = id.strip_prefix("note:") {
-                        (
-                            id.clone(),
-                            rel.rsplit('/')
-                                .next()
-                                .unwrap_or(rel)
-                                .trim_end_matches(".md")
-                                .to_string(),
-                        )
-                    } else {
-                        (format!("page:{id}"), self.page_title(id))
-                    };
-                    if seen.contains(&key) {
-                        continue;
-                    }
-                    seen.push(key.clone());
-                    let note_rel =
-                        id.strip_prefix("note:").map(|r| r.to_string());
-                    hits.push(Hit {
-                        kind: "Recent",
-                        id: key,
-                        title,
-                        detail: "Recent".to_string(),
-                        note_rel,
-                    });
-                    if hits.len() >= 8 {
-                        break;
-                    }
-                }
-            }
-            hits.push(calendar_action);
-        } else {
-            let q = query.to_lowercase();
-            if "open calendar".contains(&q) || q.contains("calendar") {
-                hits.push(calendar_action);
-            }
-            for (rel, snippet) in &self.search_vault_results {
-                let stem = rel
+            PaletteHit {
+                kind: "Recent",
+                id: entry.clone(),
+                title: rel
                     .rsplit('/')
                     .next()
                     .unwrap_or(rel)
                     .trim_end_matches(".md")
-                    .to_string();
-                let detail = strip_markdown(snippet);
-                hits.push(Hit {
-                    kind: "Note",
-                    id: rel.clone(),
-                    title: stem,
-                    detail: if detail.is_empty() { rel.clone() } else { detail },
-                    note_rel: Some(rel.clone()),
-                });
+                    .to_string(),
+                detail: rel.to_string(),
+                note_rel: Some(rel.to_string()),
             }
-            for (etype, eid, title) in &self.search_results {
-                hits.push(Hit {
-                    kind: if etype == "page" { "Page" } else { "To-do" },
-                    id: eid.clone(),
-                    title: title.clone(),
-                    detail: String::new(),
-                    note_rel: None,
-                });
+        } else if let Some(title) = page_titles.get(entry) {
+            PaletteHit {
+                kind: "Recent",
+                id: format!("page:{entry}"),
+                title: title.clone(),
+                detail: "Recent".to_string(),
+                note_rel: None,
+            }
+        } else {
+            continue;
+        };
+        if seen.insert(hit.id.clone()) {
+            recent_hits.push(hit);
+        }
+    }
+    if q.is_empty() {
+        hits.extend(recent_hits.into_iter().take(8));
+        for (id, title) in PALETTE_VIEWS {
+            hits.push(PaletteHit {
+                kind: "View",
+                id: id.to_string(),
+                title: title.to_string(),
+                detail: String::new(),
+                note_rel: None,
+            });
+        }
+        return hits;
+    }
+    for hit in recent_hits {
+        if hit.title.to_lowercase().contains(&q) {
+            // The same note must not repeat from vault search.
+            if let Some(rel) = &hit.note_rel {
+                seen.insert(format!("note:{rel}"));
+            }
+            hits.push(hit);
+        }
+    }
+    for (id, title) in PALETTE_VIEWS {
+        if palette_view_matches(title, &q) {
+            hits.push(PaletteHit {
+                kind: "View",
+                id: id.to_string(),
+                title: title.to_string(),
+                detail: String::new(),
+                note_rel: None,
+            });
+        }
+    }
+    for (rel, snippet) in vault_results {
+        if !seen.insert(format!("note:{rel}")) {
+            continue;
+        }
+        let detail = strip_markdown(snippet);
+        hits.push(PaletteHit {
+            kind: "Note",
+            id: rel.clone(),
+            title: rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel)
+                .trim_end_matches(".md")
+                .to_string(),
+            detail: if detail.is_empty() {
+                rel.clone()
+            } else {
+                detail
+            },
+            note_rel: Some(rel.clone()),
+        });
+    }
+    for (etype, eid, title) in db_results {
+        let key = if etype == "page" {
+            format!("page:{eid}")
+        } else {
+            format!("todo:{eid}")
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        hits.push(PaletteHit {
+            kind: if etype == "page" { "Page" } else { "To-do" },
+            id: eid.clone(),
+            title: title.clone(),
+            detail: String::new(),
+            note_rel: None,
+        });
+    }
+    hits.truncate(60);
+    hits
+}
+
+impl SutraApp {
+    /// Ctrl+K search palette (skill §9): 560 wide, top at
+    /// ~15% of the window, scrim behind, footer hints.
+    /// Everywhere (main.rs shortcut): notes, to-dos and
+    /// views, recent items first (Part 2). Search itself is
+    /// off-thread and debounced. Arrows + Enter, Esc closes,
+    /// click opens.
+    pub fn search_overlay(&mut self, ctx: &egui::Context) {
+        if !self.search_open {
+            return;
+        }
+        self.poll_palette_search(ctx);
+        let pal = self.pal();
+        let query = self.search_query.trim().to_string();
+        let empty_query = query.is_empty();
+        // Existence sets so stale recents never list.
+        let mut note_exists: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        fn collect(
+            entries: &[crate::vault::VaultEntry],
+            out: &mut std::collections::HashSet<String>,
+        ) {
+            for e in entries {
+                match e {
+                    crate::vault::VaultEntry::Note { rel_path, .. } => {
+                        out.insert(rel_path.clone());
+                    }
+                    crate::vault::VaultEntry::Folder { children, .. } => {
+                        collect(children, out)
+                    }
+                }
             }
         }
+        collect(&self.vault_tree, &mut note_exists);
+        let page_titles: std::collections::HashMap<String, String> = self
+            .pages
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    if p.title.is_empty() {
+                        "Untitled".to_string()
+                    } else {
+                        p.title.clone()
+                    },
+                )
+            })
+            .collect();
+        let hits = palette_hits(
+            &query,
+            &self.recents,
+            &note_exists,
+            &page_titles,
+            &self.search_vault_results,
+            &self.search_results,
+        );
         if self.search_selected >= hits.len() && !hits.is_empty() {
             self.search_selected = hits.len() - 1;
         }
@@ -5197,7 +5397,7 @@ impl SutraApp {
         if up {
             self.search_selected = self.search_selected.saturating_sub(1);
         }
-        let mut open_hit: Option<Hit> = None;
+        let mut open_hit: Option<PaletteHit> = None;
         if enter {
             open_hit = hits.get(self.search_selected).cloned();
         }
@@ -5267,15 +5467,30 @@ impl SutraApp {
                         }
                         if hits.is_empty() {
                             ui.label(
-                                RichText::new("No results.")
-                                    .size(tokens::TYPE_UI.size)
-                                    .color(pal.secondary),
+                                RichText::new(
+                                    "No results. Try a shorter search.",
+                                )
+                                .size(tokens::TYPE_UI.size)
+                                .color(pal.secondary),
                             );
                         } else {
                             egui::ScrollArea::vertical()
-                                .max_height(380.0)
+                                .max_height(440.0)
                                 .show(ui, |ui| {
                                     for (i, hit) in hits.iter().enumerate() {
+                                        if empty_query
+                                            && hit.kind == "View"
+                                            && (i == 0 || hits[i - 1].kind != "View")
+                                        {
+                                            ui.add_space(tokens::S2);
+                                            ui.label(
+                                                RichText::new("Views")
+                                                    .size(tokens::TYPE_CAPTION.size)
+                                                    .strong()
+                                                    .color(pal.secondary),
+                                            );
+                                            ui.add_space(tokens::S1);
+                                        }
                                         let selected = i == self.search_selected;
                                         let h = if hit.detail.is_empty() {
                                             tokens::ROW_H
@@ -5414,9 +5629,13 @@ impl SutraApp {
                         }
                         ui.separator();
                         ui.label(
-                            RichText::new("↑↓ navigate · Enter open · Esc close")
-                                .size(tokens::TYPE_CAPTION.size)
-                                .color(pal.secondary),
+                            RichText::new(if self.search_pending_query.is_some() {
+                                "Searching… · ↑↓ navigate · Enter open · Esc close"
+                            } else {
+                                "↑↓ navigate · Enter open · Esc close"
+                            })
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
                         );
                     });
             });
@@ -5435,8 +5654,7 @@ impl SutraApp {
             match hit.kind {
                 "Note" => self.open_view(TabView::Note(hit.id)),
                 "Page" => self.open_view(TabView::Page(hit.id)),
-                "Action" => self.open_view(TabView::Calendar),
-                "Recent" => {
+                "View" | "Recent" => {
                     if let Some(view) = tab_from_str(&hit.id) {
                         self.open_view(view);
                     }
@@ -5452,7 +5670,7 @@ impl SutraApp {
 
 #[cfg(test)]
 mod palette_text_tests {
-    use super::{highlight_ranges, strip_markdown};
+    use super::{highlight_ranges, palette_hits, strip_markdown};
 
     #[test]
     fn strip_markdown_removes_syntax_keeps_words() {
@@ -5488,4 +5706,64 @@ mod palette_text_tests {
             assert_eq!(&text[r], "नेपाल");
         }
     }
+    #[test]
+    fn palette_empty_query_recent_first_then_views() {
+        use std::collections::{HashMap, HashSet};
+        let recents = vec![
+            "note:Projects/Billing UI.md".to_string(),
+            "note:Gone.md".to_string(),
+            "page-1".to_string(),
+            "note:Projects/Billing UI.md".to_string(),
+        ];
+        let exists: HashSet<String> =
+            ["Projects/Billing UI.md".to_string()].into_iter().collect();
+        let pages: HashMap<String, String> =
+            [("page-1".to_string(), "Career".to_string())].into_iter().collect();
+        let hits = palette_hits("", &recents, &exists, &pages, &[], &[]);
+        let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Billing UI",
+                "Career",
+                "Home",
+                "To Do",
+                "Kanban",
+                "Calendar",
+                "All notes"
+            ]
+        );
+        assert_eq!(hits[0].kind, "Recent");
+        assert_eq!(hits[2].kind, "View");
+    }
+
+    #[test]
+    fn palette_query_recent_then_views_notes_todos_no_dupes() {
+        use std::collections::{HashMap, HashSet};
+        let recents = vec!["note:Billing UI.md".to_string()];
+        let exists: HashSet<String> =
+            ["Billing UI.md".to_string()].into_iter().collect();
+        let pages = HashMap::new();
+        let vault = vec![
+            ("Billing UI.md".to_string(), "billing line".to_string()),
+            ("Billing notes.md".to_string(), "billing".to_string()),
+        ];
+        let db = vec![(
+            "task".to_string(),
+            "t1".to_string(),
+            "Pay billing".to_string(),
+        )];
+        let hits = palette_hits("billing", &recents, &exists, &pages, &vault, &db);
+        let kinds: Vec<&str> = hits.iter().map(|h| h.kind).collect();
+        assert_eq!(kinds, vec!["Recent", "Note", "To-do"]);
+        // Views match by name.
+        let hits = palette_hits("kanban", &[], &exists, &pages, &[], &[]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "board");
+        let hits = palette_hits("all notes", &[], &exists, &pages, &[], &[]);
+        assert_eq!(hits[0].id, "all-notes");
+        let hits = palette_hits("todo", &[], &exists, &pages, &[], &[]);
+        assert_eq!(hits[0].id, "tasks");
+    }
+
 }
