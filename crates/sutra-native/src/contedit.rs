@@ -8,16 +8,20 @@
 //! untouched lines are never reformatted (plain `.md` stays
 //! the record, `[[Title]]` wikilinks included).
 //!
-//! Honest limits of the single-surface approach:
 //! - Images that own their line render in a fixed-height
-//!   (168px) row with the texture painted over the placeholder
-//!   text; the row keeps its height on the cursor line too, so
-//!   entering/leaving the line never shifts following text.
-//!   Inline images inside a paragraph stay a `■ alt`
-//!   placeholder (no overlay mid-line).
-//! - Tables are readable monospace rows (header bold,
-//!   separator dimmed), not a column grid: cells do not align
-//!   across rows when their widths differ.
+//!   (168px) row; an image inside a paragraph renders inline
+//!   in a 96px row segment (texture painted over a placeholder
+//!   run), missing/external ones as a chip. The cursor line
+//!   shows the raw Markdown at the same reserved height, so
+//!   entering/leaving never shifts following text.
+//! - Tables render as a monospace column grid (padded cells,
+//!   header style, alignment honoured); the cursor row shows
+//!   raw Markdown for cell editing, other rows stay grid.
+//!   Untouched tables are byte-identical on disk: only the
+//!   edited row's source changes.
+//! - A wrapping line reserves the taller of its shown/hidden
+//!   forms (measured at layout time), so revealing Markdown
+//!   symbols never gains a row / shifts following lines.
 //! - Heading/toggle folding hides lines from the display
 //!   buffer entirely (view-only, keyed by heading text); the
 //!   file is never rewritten by folding.
@@ -56,6 +60,7 @@ pub struct Sty {
     pub divider: bool,
     pub done: bool,       // checked task text (struck + dim)
     pub image_line: bool, // whole-line image: fixed-height row
+    pub inline_image: bool, // inline image placeholder segment
     pub fence: bool,      // code-block line (background band)
 }
 
@@ -96,8 +101,29 @@ pub struct LinkInfo {
 pub struct ImageInfo {
     pub src_line: usize,
     pub disp_char: usize,
+    /// Display char range of the placeholder segment.
+    pub disp: Range<usize>,
+    pub whole: bool,
     pub alt: String,
     pub dest: String,
+}
+
+/// Height reserve for one display line: the other form
+/// (symbols shown vs hidden) of the same source line, so
+/// layout can reserve the taller height in both states.
+#[derive(Clone, Debug)]
+pub struct Reserve {
+    pub disp: Range<usize>,
+    pub alt_text: String,
+    pub alt_styles: Vec<Sty>,
+}
+
+/// One table row in display chars, for grid overlay rules.
+#[derive(Clone, Debug)]
+pub struct TableRowInfo {
+    pub disp: Range<usize>,
+    pub head: bool,
+    pub sep: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +141,8 @@ pub struct Display {
     pub checkboxes: Vec<CheckboxInfo>,
     pub links: Vec<LinkInfo>,
     pub images: Vec<ImageInfo>,
+    pub reserve: Vec<Reserve>,
+    pub table_rows: Vec<TableRowInfo>,
     /// Source lines hidden by folding (for cursor rescue).
     pub hidden_lines: HashSet<usize>,
 }
@@ -135,6 +163,8 @@ struct Builder {
     checkboxes: Vec<CheckboxInfo>,
     links: Vec<LinkInfo>,
     images: Vec<ImageInfo>,
+    reserve: Vec<Reserve>,
+    table_rows: Vec<TableRowInfo>,
 }
 
 impl Builder {
@@ -148,6 +178,8 @@ impl Builder {
             checkboxes: Vec::new(),
             links: Vec::new(),
             images: Vec::new(),
+            reserve: Vec::new(),
+            table_rows: Vec::new(),
         }
     }
     fn disp_len(&self) -> usize {
@@ -187,6 +219,8 @@ impl Builder {
             checkboxes: self.checkboxes,
             links: self.links,
             images: self.images,
+            reserve: self.reserve,
+            table_rows: self.table_rows,
             hidden_lines: hidden,
         }
     }
@@ -475,6 +509,32 @@ fn scan_inline(
                         .to_string();
                     let alt: String = chars[bracket + 1..close].iter().map(|x| x.0).collect();
                     let disp_start = b.disp_len();
+                    if is_image && !show && !whole_line_image {
+                        // Inline image: a placeholder segment
+                        // (■ + non-breaking spaces, so it never
+                        // splits across wrapped rows) at image
+                        // height; the texture/chip is painted
+                        // over it. Chars map monotonically
+                        // across the Markdown source, so
+                        // selection/copy/cursor stay correct.
+                        b.hide(chars[i].1, chars[paren].1 + 1);
+                        let seg_sty = Sty { placeholder: true, inline_image: true, ..base };
+                        for n in 0..INLINE_IMAGE_CHARS {
+                            let k = (i + n).min(paren);
+                            b.rev[chars[k].1] = b.disp_len();
+                            b.emit(if n == 0 { '■' } else { '\u{a0}' }, chars[k].1, seg_sty);
+                        }
+                        b.images.push(ImageInfo {
+                            src_line,
+                            disp_char: disp_start,
+                            disp: disp_start..b.disp_len(),
+                            whole: false,
+                            alt,
+                            dest,
+                        });
+                        i = paren + 1;
+                        continue;
+                    }
                     if show {
                         for k in i..=bracket {
                             b.emit(chars[k].0, chars[k].1, sym);
@@ -501,14 +561,14 @@ fn scan_inline(
                         b.hide(chars[close].1, chars[paren].1 + 1);
                     }
                     if is_image {
-                        if whole_line_image {
-                            b.images.push(ImageInfo {
-                                src_line,
-                                disp_char: disp_start,
-                                alt,
-                                dest,
-                            });
-                        }
+                        b.images.push(ImageInfo {
+                            src_line,
+                            disp_char: disp_start,
+                            disp: disp_start..b.disp_len(),
+                            whole: whole_line_image,
+                            alt,
+                            dest,
+                        });
                     } else {
                         b.links.push(LinkInfo {
                             disp: disp_start..b.disp_len(),
@@ -560,12 +620,309 @@ fn scan_inline(
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Tables: parse + grid emission
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Split a table row line into cells: (trimmed text, char
+/// range within the line). `\|` does not split.
+fn table_cells(line: &str) -> Vec<(String, Range<usize>)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut bounds: Vec<usize> = Vec::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '|' && (i == 0 || chars[i - 1] != '\\') {
+            bounds.push(i);
+        }
+    }
+    let mut cells = Vec::new();
+    for w in bounds.windows(2) {
+        let (a, b) = (w[0] + 1, w[1]);
+        let mut lo = a;
+        let mut hi = b;
+        while lo < hi && chars[lo] == ' ' {
+            lo += 1;
+        }
+        while hi > lo && chars[hi - 1] == ' ' {
+            hi -= 1;
+        }
+        cells.push((chars[lo..hi].iter().collect(), lo..hi));
+    }
+    cells
+}
+
+fn table_separator_aligns(line: &str) -> Option<Vec<Align>> {
+    let cells = table_cells(line);
+    if cells.is_empty() {
+        return None;
+    }
+    let mut aligns = Vec::new();
+    for (text, _) in &cells {
+        let t = text.trim();
+        if t.is_empty() || !t.chars().all(|c| matches!(c, '-' | ':')) || !t.contains('-') {
+            return None;
+        }
+        aligns.push(match (t.starts_with(':'), t.ends_with(':')) {
+            (true, true) => Align::Center,
+            (false, true) => Align::Right,
+            _ => Align::Left,
+        });
+    }
+    Some(aligns)
+}
+
+/// Approximate display length of a cell (Markdown symbols
+/// hidden), for column widths. Padding uses the actual
+/// emitted count, so a small miss only shifts that row.
+fn cell_disp_len(text: &str) -> usize {
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if text[i..].starts_with("**") || text[i..].starts_with("~~") {
+            i += 2;
+        } else if chars[i] == '*' || chars[i] == '`' {
+            i += 1;
+        } else if chars[i] == '[' {
+            // [text](url) / [[target|alias]] -> visible text
+            let rest: String = chars[i..].iter().collect();
+            if let Some(close) = rest.find("](") {
+                out.push_str(&rest[1..close]);
+                i += rest[close..].find(')').map(|e| close + e + 1).unwrap_or(rest.len());
+            } else if rest.starts_with("[[") {
+                if let Some(close) = rest.find("]]") {
+                    let inner = &rest[2..close];
+                    out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+                    i += close + 2;
+                } else {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out.chars().count()
+}
+
+struct TableBlock {
+    /// line idx -> (row idx within block)
+    rows: std::collections::HashMap<usize, usize>,
+    aligns: Vec<Align>,
+    widths: Vec<usize>,
+}
+
+/// Find table blocks: consecutive `|…|` lines whose second
+/// line is a separator row. Column widths are the widest
+/// cell (min 3, max 28), shrunk widest-first so the grid
+/// fits the note column in monospace (~78 chars).
+fn table_blocks(lines_text: &[String]) -> std::collections::HashMap<usize, (usize, std::rc::Rc<TableBlock>)> {
+    let is_row = |t: &str| {
+        let tr = t.trim();
+        tr.starts_with('|') && tr.ends_with('|') && tr.len() > 1
+    };
+    let mut out = std::collections::HashMap::new();
+    let mut in_fence = false;
+    let mut li = 0;
+    while li < lines_text.len() {
+        let trimmed = lines_text[li].trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            li += 1;
+            continue;
+        }
+        if in_fence || !is_row(&lines_text[li]) {
+            li += 1;
+            continue;
+        }
+        let start = li;
+        while li < lines_text.len() && is_row(&lines_text[li]) {
+            li += 1;
+        }
+        // Block is lines start..li; needs header + separator.
+        if li - start >= 2 {
+            if let Some(aligns) = table_separator_aligns(&lines_text[start + 1]) {
+                let ncols = aligns.len();
+                let mut widths = vec![3usize; ncols];
+                for row in start..li {
+                    if row == start + 1 {
+                        continue;
+                    }
+                    for (ci, (text, _)) in table_cells(&lines_text[row]).iter().enumerate() {
+                        if ci < ncols {
+                            widths[ci] = widths[ci].max(cell_disp_len(text).clamp(3, 28));
+                        }
+                    }
+                }
+                let total = |w: &[usize]| w.iter().sum::<usize>() + 3 * ncols.saturating_sub(1);
+                while total(&widths) > 78 {
+                    let Some((wi, _)) = widths.iter().enumerate().max_by_key(|(_, w)| **w) else {
+                        break;
+                    };
+                    if widths[wi] <= 6 {
+                        break;
+                    }
+                    widths[wi] -= 1;
+                }
+                let block = std::rc::Rc::new(TableBlock {
+                    rows: (start..li).enumerate().map(|(r, l)| (l, r)).collect(),
+                    aligns,
+                    widths,
+                });
+                for l in start..li {
+                    out.insert(l, (l - start, block.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+
+/// Emit one table row in grid form: cells padded to the
+/// block's column widths, joined by ` │ `, header styled,
+/// separator row as `─┼─`. Padding maps to the cell's end
+/// source index, so cursor/selection mapping stays sane;
+/// over-wide cells truncate with `…` (full text on the
+/// cursor row, which shows raw Markdown).
+#[allow(clippy::too_many_arguments)]
+fn emit_table_grid_row(
+    b: &mut Builder,
+    line: &[(char, usize)],
+    text: &str,
+    block: &TableBlock,
+    row_idx: usize,
+    existing: &HashSet<String>,
+    src_line: usize,
+) {
+    let head = row_idx == 0;
+    let sep = row_idx == 1;
+    let base = Sty {
+        table: true,
+        table_head: head,
+        bold: head,
+        symbol: sep,
+        ..Default::default()
+    };
+    let indent = text.len() - text.trim_start().len();
+    for k in 0..indent.min(line.len()) {
+        b.emit(line[k].0, line[k].1, base);
+    }
+    if sep {
+        b.hide(line[0].1, line[line.len() - 1].1 + 1);
+        let mut n = 0usize;
+        for (ci, w) in block.widths.iter().enumerate() {
+            if ci > 0 {
+                for ch in ['─', '┼', '─'] {
+                    let k = (indent + n).min(line.len() - 1);
+                    b.rev[line[k].1] = b.disp_len();
+                    b.emit(ch, line[k].1, base);
+                    n += 1;
+                }
+            }
+            for _ in 0..*w {
+                let k = (indent + n).min(line.len() - 1);
+                b.rev[line[k].1] = b.disp_len();
+                b.emit('─', line[k].1, base);
+                n += 1;
+            }
+        }
+        return;
+    }
+    let cells = table_cells(text);
+    for ci in 0..block.widths.len() {
+        if ci > 0 {
+            // " │ " mapped onto the boundary '|' source char.
+            let pipe_src = cells
+                .get(ci)
+                .map(|(_, r)| line[r.start.saturating_sub(1).min(line.len() - 1)].1)
+                .unwrap_or(line[line.len() - 1].1);
+            b.emit(' ', pipe_src, base);
+            b.emit('│', pipe_src, Sty { symbol: true, ..base });
+            b.emit(' ', pipe_src, base);
+        }
+        let width = block.widths[ci];
+        let Some((cell_text, range)) = cells.get(ci) else {
+            let pad_src = line[line.len() - 1].1;
+            for _ in 0..width {
+                b.emit(' ', pad_src, base);
+            }
+            continue;
+        };
+        let cell_src_end = if range.end > range.start {
+            line[range.end - 1].1 + 1
+        } else {
+            line[range.start.min(line.len() - 1)].1
+        };
+        let disp_len = cell_disp_len(cell_text);
+        let pad_total = width.saturating_sub(disp_len.min(width));
+        let pad_before = match block.aligns.get(ci).copied().unwrap_or(Align::Left) {
+            Align::Left => 0,
+            Align::Right => pad_total,
+            Align::Center => pad_total / 2,
+        };
+        let cell_src_start = line[range.start.min(line.len() - 1)].1;
+        for _ in 0..pad_before {
+            b.emit(' ', cell_src_start, base);
+        }
+        let before = b.disp_len();
+        if disp_len > width {
+            // Truncate plainly; raw row (cursor) has it all.
+            b.hide(line[range.start].1, line[range.end - 1].1 + 1);
+            for (n, ch) in cell_text.chars().take(width.saturating_sub(1)).enumerate() {
+                let k = (range.start + n).min(range.end - 1);
+                b.rev[line[k].1] = b.disp_len();
+                b.emit(ch, line[k].1, base);
+            }
+            let k = (range.start + width.saturating_sub(1)).min(range.end - 1);
+            b.rev[line[k].1] = b.disp_len();
+            b.emit('…', line[k].1, base);
+        } else {
+            scan_inline(b, &line[range.clone()], base, false, existing, src_line, false);
+        }
+        let emitted = b.disp_len() - before;
+        for _ in emitted..(width - pad_before) {
+            b.emit(' ', cell_src_end, base);
+        }
+    }
+    // Hide source chars the grid does not show (pipes,
+    // cell padding spaces, extra cells beyond the header).
+    let shown_end = cells
+        .get(block.widths.len() - 1)
+        .map(|(_, r)| r.end)
+        .unwrap_or(line.len());
+    if shown_end < line.len() {
+        b.hide(line[shown_end].1, line[line.len() - 1].1 + 1);
+    }
+}
+
 /// Build the display buffer for `source` with symbols shown
 /// only on `cursor_line` (0-based, source lines). Visible
 /// line count is preserved exactly (fence lines become empty
 /// rows) so following lines never move vertically when the
 /// cursor enters/leaves a line; folded lines are omitted.
 pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Display {
+    build_display_inner(source, cursor_line, opts, true)
+}
+
+fn build_display_inner(
+    source: &str,
+    cursor_line: usize,
+    opts: &BuildOpts,
+    with_reserve: bool,
+) -> Display {
     let src: Vec<char> = source.chars().collect();
     let mut b = Builder::new(src.len());
     let lines = split_lines(&src);
@@ -574,6 +931,7 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
         .map(|&(s, e)| src[s..e].iter().collect())
         .collect();
     let (foldable, hidden) = fold_map(&lines_text, opts.folded);
+    let tables = table_blocks(&lines_text);
     let mut headings: Vec<HeadingInfo> = Vec::new();
 
     let mut in_fence = false;
@@ -608,6 +966,8 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
         pending_newline = if li + 1 < lines.len() { Some(le) } else { None };
 
         let show = li == cursor_line;
+        let line_disp_start = b.disp_len();
+        let was_in_fence = in_fence;
         let line: Vec<(char, usize)> = (ls..le).map(|i| (src[i], i)).collect();
         let indent = text.len() - trimmed.len();
         let sym = Sty { symbol: true, ..Default::default() };
@@ -702,9 +1062,9 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
                 }
             }
             prev_table = false;
-        } else if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 1 {
-            let sep = trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
-            let head = !sep && !prev_table;
+        } else if let Some((row_idx, block)) = tables.get(&li).cloned() {
+            let head = row_idx == 0;
+            let sep = row_idx == 1;
             let sty = Sty {
                 table: true,
                 table_head: head,
@@ -712,6 +1072,40 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
                 symbol: sep,
                 ..Default::default()
             };
+            if show {
+                // Cursor row: raw Markdown for cell editing;
+                // reserve the grid form's height.
+                if with_reserve {
+                    let mut scratch = Builder::new(src.len());
+                    emit_table_grid_row(
+                        &mut scratch, &line, text, &block, row_idx, opts.existing, li,
+                    );
+                    b.reserve.push(Reserve {
+                        disp: line_disp_start..line_disp_start + line.len(),
+                        alt_text: scratch.text,
+                        alt_styles: scratch.styles,
+                    });
+                }
+                emit_range(&mut b, 0, line.len(), sty);
+            } else {
+                emit_table_grid_row(&mut b, &line, text, &block, row_idx, opts.existing, li);
+                if with_reserve {
+                    b.reserve.push(Reserve {
+                        disp: line_disp_start..b.disp_len(),
+                        alt_text: text.to_string(),
+                        alt_styles: vec![sty; text.chars().count()],
+                    });
+                }
+            }
+            b.table_rows.push(TableRowInfo {
+                disp: line_disp_start..b.disp_len(),
+                head,
+                sep,
+            });
+            prev_table = true;
+        } else if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 1 {
+            // Pipe row without a separator row: plain mono.
+            let sty = Sty { table: true, ..Default::default() };
             emit_range(&mut b, 0, line.len(), sty);
             prev_table = true;
         } else {
@@ -795,6 +1189,43 @@ pub fn build_display(source: &str, cursor_line: usize, opts: &BuildOpts) -> Disp
                 }
             }
             scan_inline(&mut b, &line[indent + marker..], base, show, opts.existing, li, whole_image);
+        }
+
+        // Height reserve: measure the other form of this
+        // line at layout time and reserve the taller, so
+        // revealing/hiding symbols never shifts following
+        // lines. Skipped where both forms share a fixed
+        // height (fence, toggle, table handled above,
+        // whole-line image) or the alt cannot be taller.
+        if with_reserve
+            && !was_in_fence
+            && !is_fence_line
+            && !tables.contains_key(&li)
+            && toggle_summary(trimmed).is_none()
+            && !trimmed.starts_with("</details>")
+            && !text.trim().is_empty()
+        {
+            let t = trimmed.trim_end();
+            let whole_image = t.starts_with("![") && t.ends_with(')') && t.contains("](");
+            if !whole_image {
+                let alt = build_display_inner(
+                    text,
+                    if show { usize::MAX } else { 0 },
+                    &BuildOpts { folded: &HashSet::new(), existing: opts.existing },
+                    false,
+                );
+                let cur_len = b.disp_len() - line_disp_start;
+                let alt_taller_possible = alt.text.chars().count() > cur_len
+                    || alt.styles.iter().any(|st| st.inline_image);
+                let cur_text: String = b.text.chars().skip(line_disp_start).collect();
+                if alt_taller_possible && alt.text != cur_text {
+                    b.reserve.push(Reserve {
+                        disp: line_disp_start..b.disp_len(),
+                        alt_text: alt.text,
+                        alt_styles: alt.styles,
+                    });
+                }
+            }
         }
     }
     // Trailing newline of the last visible line: keep it only
@@ -1195,6 +1626,11 @@ fn rewrite_wiki_segment(
 
 const EDITOR_ID: &str = "lifeos_cont_editor";
 const IMAGE_ROW_H: f32 = 168.0;
+/// Inline image segment height / placeholder run length.
+/// 28 chars at body size is roughly 130px wide — sensible
+/// inline, never wider than the note column.
+const INLINE_IMAGE_H: f32 = 96.0;
+const INLINE_IMAGE_CHARS: usize = 28;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BasicKind {
@@ -1537,19 +1973,44 @@ fn layout_job(
     pal: &Palette,
     wrap: f32,
 ) -> egui::text::LayoutJob {
+    layout_job_boosted(text, styles, pal, wrap, &[])
+}
+
+/// `boosts`: (display char range, extra line height) —
+/// height reserve for lines whose other form is taller.
+fn layout_job_boosted(
+    text: &str,
+    styles: &[Sty],
+    pal: &Palette,
+    wrap: f32,
+    boosts: &[(Range<usize>, f32)],
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
     let chars: Vec<char> = text.chars().collect();
+    let boost_at = |idx: usize| -> f32 {
+        boosts
+            .iter()
+            .filter(|(r, _)| r.contains(&idx))
+            .map(|(_, e)| *e)
+            .sum()
+    };
     let mut i = 0usize;
     while i < chars.len() {
         let sty = styles.get(i).copied().unwrap_or_default();
+        let boost = boost_at(i);
         let mut j = i + 1;
-        while j < chars.len() && styles.get(j).copied().unwrap_or_default() == sty {
+        while j < chars.len()
+            && styles.get(j).copied().unwrap_or_default() == sty
+            && boost_at(j) == boost
+        {
             j += 1;
         }
         let seg: String = chars[i..j].iter().collect();
         let (size, line_height) = if sty.image_line {
             (tokens::TYPE_BODY.size, IMAGE_ROW_H)
+        } else if sty.inline_image {
+            (tokens::TYPE_BODY.size, INLINE_IMAGE_H)
         } else {
             match sty.heading {
                 1 => (tokens::TYPE_H1.size, tokens::TYPE_H1.line_height),
@@ -1590,7 +2051,7 @@ fn layout_job(
             0.0,
             egui::TextFormat {
                 font_id: egui::FontId::new(size, family),
-                line_height: Some(line_height),
+                line_height: Some(line_height + boost),
                 color,
                 underline: if sty.link {
                     egui::Stroke::new(1.0, color)
@@ -1632,6 +2093,65 @@ fn layout_job(
         );
     }
     job
+}
+
+
+/// Lay out the display text, reserving for each line the
+/// taller of its shown/hidden forms so following lines
+/// never move when the cursor enters/leaves a wrapping
+/// line. Measured with the real fonts at the real wrap
+/// width; alt galleys are cached by egui's font cache.
+fn layout_galley(
+    ui: &egui::Ui,
+    text: &str,
+    disp: &Display,
+    pal: &Palette,
+    wrap: f32,
+    cached_job: Option<&egui::text::LayoutJob>,
+) -> Arc<egui::Galley> {
+    let job = match cached_job {
+        Some(job) if text == disp.text => job.clone(),
+        _ => layout_job(text, &disp.styles, pal, wrap),
+    };
+    let galley = ui.fonts(|f| f.layout_job(job));
+    if text != disp.text || disp.reserve.is_empty() {
+        return galley;
+    }
+    // Row char ranges + heights of the current form.
+    let mut rows: Vec<(Range<usize>, f32)> = Vec::new();
+    let mut idx = 0usize;
+    for row in &galley.rows {
+        let n = row.glyphs.len();
+        rows.push((idx..idx + n, row.rect.height()));
+        idx += n + usize::from(row.ends_with_newline);
+    }
+    let mut boosts: Vec<(Range<usize>, f32)> = Vec::new();
+    for reserve in &disp.reserve {
+        let alt_job = layout_job(&reserve.alt_text, &reserve.alt_styles, pal, wrap);
+        let alt_h = ui.fonts(|f| f.layout_job(alt_job)).size().y;
+        let mut cur_h = 0.0f32;
+        let mut last_row: Option<Range<usize>> = None;
+        for (range, h) in &rows {
+            let intersects = range.start < reserve.disp.end && reserve.disp.start < range.end
+                || (reserve.disp.is_empty() && range.contains(&reserve.disp.start));
+            if intersects {
+                cur_h += h;
+                last_row = Some(range.clone());
+            }
+        }
+        if alt_h > cur_h + 0.5 {
+            if let Some(range) = last_row {
+                if !range.is_empty() {
+                    boosts.push((range, alt_h - cur_h));
+                }
+            }
+        }
+    }
+    if boosts.is_empty() {
+        return galley;
+    }
+    let job = layout_job_boosted(text, &disp.styles, pal, wrap, &boosts);
+    ui.fonts(|f| f.layout_job(job))
 }
 
 /// Screen rect of a display char (or the caret slot at
@@ -2612,12 +3132,7 @@ impl SutraApp {
             _ => None,
         };
         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
-            if text == disp.text {
-                if let Some(job) = &cached_job {
-                    return ui.fonts(|f| f.layout_job((**job).clone()));
-                }
-            }
-            ui.fonts(|f| f.layout_job(layout_job(text, &disp.styles, &pal_copy, wrap)))
+            layout_galley(ui, text, &disp, &pal_copy, wrap, cached_job.as_deref())
         };
         let rows = ((avail_h / tokens::TYPE_BODY.line_height).ceil() as usize).max(4);
         let mut output = None;
@@ -3439,13 +3954,63 @@ impl SutraApp {
             }
         }
 
-        // ---- inline images (whole-line, fixed-height row) ----
+        // ---- table grid rules ----
+        for trow in &self.cont.disp.table_rows.clone() {
+            let Some(row) = row_rect(galley, galley_pos, trow.disp.start, text_w) else {
+                continue;
+            };
+            if row.bottom() < clip.top() || row.top() > clip.bottom() {
+                continue;
+            }
+            // Vertical rules at the │/┼ glyphs; a rule under
+            // the header row. Painted over the glyphs so the
+            // grid reads as lines, not characters.
+            let disp_chars: Vec<char> = self.cont.disp.text.chars().collect();
+            for dc in trow.disp.clone() {
+                if matches!(disp_chars.get(dc), Some('│' | '┼')) {
+                    if let Some(r) = char_rect(galley, galley_pos, dc) {
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                egui::pos2(r.center().x - 0.5, row.top()),
+                                egui::vec2(1.0, row.height()),
+                            ),
+                            0.0,
+                            pal.border,
+                        );
+                    }
+                }
+            }
+            if trow.head {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        egui::pos2(row.left(), row.bottom() - 1.0),
+                        egui::vec2(text_w, 1.0),
+                    ),
+                    0.0,
+                    pal.border,
+                );
+            }
+        }
+
+        // ---- images (whole-line row + inline segment) ----
         let cursor_line = self.cont.disp.cursor_line;
         for img in &self.cont.disp.images.clone() {
             if img.src_line == cursor_line {
-                continue; // raw Markdown shows; row height holds
+                continue; // raw Markdown shows; height reserved
             }
-            let Some(row) = row_rect(galley, galley_pos, img.disp_char, text_w) else {
+            let row = if img.whole {
+                row_rect(galley, galley_pos, img.disp_char, text_w)
+            } else {
+                // Union of the placeholder segment glyphs.
+                match (
+                    char_rect(galley, galley_pos, img.disp.start),
+                    char_rect(galley, galley_pos, img.disp.end.saturating_sub(1)),
+                ) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    _ => None,
+                }
+            };
+            let Some(row) = row else {
                 continue;
             };
             if row.bottom() < clip.top() || row.top() > clip.bottom() {
@@ -3476,7 +4041,7 @@ impl SutraApp {
                         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
-                    if !img.alt.trim().is_empty() {
+                    if img.whole && !img.alt.trim().is_empty() {
                         ui.painter().text(
                             egui::pos2(row.left(), row.bottom() - tokens::S1),
                             egui::Align2::LEFT_BOTTOM,
@@ -3496,7 +4061,7 @@ impl SutraApp {
                     };
                     let chip = Rect::from_min_size(
                         row.min + egui::vec2(0.0, tokens::S2),
-                        egui::vec2(text_w.min(420.0), tokens::CONTROL_H),
+                        egui::vec2(row.width().min(420.0), tokens::CONTROL_H),
                     );
                     ui.painter().rect_filled(chip, tokens::RADIUS_CONTROL, pal.surface);
                     ui.painter().rect_stroke(
@@ -3888,7 +4453,7 @@ mod tests {
         assert_eq!(lines[4], "✓ done task");
         assert_eq!(lines[5], "| quote");
         assert_eq!(lines[6], "■ alt");
-        assert_eq!(lines[7], "| A | B |");
+        assert_eq!(lines[7], "A   │ B  "); // table grid, min column width 3
         assert_eq!(lines[9], "नेपाली तत्त्व");
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(*d.map.last().unwrap(), SRC.chars().count());
@@ -4073,6 +4638,149 @@ mod tests {
         assert_eq!(p, "# Only title");
         assert_eq!(s, "");
         assert_eq!(compose_body(&p, "typed"), "# Only title\ntyped");
+    }
+
+
+    #[test]
+    fn table_grid_aligns_and_cursor_row_is_raw() {
+        let src = "Intro\n| Name | Age | City |\n| :--- | ---: | :---: |\n| Al | 9 | KTM |\n| Bishant | 100 | Pokhara |\nAfter";
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        let lines: Vec<&str> = d.text.lines().collect();
+        // Columns align: │ at the same char index every row.
+        let pipes: Vec<Vec<usize>> = lines[1..5]
+            .iter()
+            .map(|l| l.chars().enumerate().filter(|(_, c)| *c == '│' || *c == '┼').map(|(i, _)| i).collect())
+            .collect();
+        assert!(pipes.windows(2).all(|w| w[0] == w[1]), "{lines:?}");
+        assert!(lines[2].contains('┼'));
+        // Right-aligned Age, centre-aligned City.
+        assert!(lines[3].contains("  9"), "{:?}", lines[3]);
+        assert_eq!(d.table_rows.len(), 4);
+        assert!(d.table_rows[0].head && d.table_rows[1].sep);
+        assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
+        // Cursor row shows raw Markdown; others stay grid.
+        let d2 = build_display(src, 3, &opts(&folded, &existing));
+        let lines2: Vec<&str> = d2.text.lines().collect();
+        assert_eq!(lines2[3], "| Al | 9 | KTM |");
+        assert!(lines2[4].contains('│'));
+        // Cell edit on the raw row rewrites only that row:
+        // type "ex" after "Al" in display, sync to source.
+        let pos = d2.text.chars().collect::<Vec<_>>()
+            .windows(2).position(|w| w == ['A', 'l']).unwrap() + 2;
+        let mut nd: Vec<char> = d2.text.chars().collect();
+        nd.splice(pos..pos, ['e', 'x']);
+        let nd: String = nd.into_iter().collect();
+        let (new_src, _) = apply_display_edit(src, &d2, &nd, pos + 2);
+        let before: Vec<&str> = src.lines().collect();
+        let after: Vec<&str> = new_src.lines().collect();
+        assert_eq!(after[3], "| Alex | 9 | KTM |");
+        for i in [0, 1, 2, 4, 5] {
+            assert_eq!(before[i], after[i], "line {i} changed");
+        }
+        // Untouched table round-trips byte-identical: a
+        // no-op display edit changes nothing.
+        let (same, _) = apply_display_edit(src, &d, &d.text.clone(), 0);
+        assert_eq!(same, src);
+    }
+
+    #[test]
+    fn table_wide_cell_truncates_in_grid_not_source() {
+        let long = "x".repeat(60);
+        let src = format!("| A | B |\n| --- | --- |\n| {long} | y |");
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(&src, 0, &opts(&folded, &existing));
+        let row = d.text.lines().nth(2).unwrap();
+        assert!(row.contains('…'), "{row:?}");
+        assert!(row.chars().count() <= 40, "{row:?}");
+        let d2 = build_display(&src, 2, &opts(&folded, &existing));
+        assert!(d2.text.lines().nth(2).unwrap().contains(&long));
+    }
+
+    #[test]
+    fn inline_image_segment_and_mapping() {
+        let src = "Before ![cat pic](assets/cat.png) after text\nNext line";
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let d = build_display(src, 1, &opts(&folded, &existing));
+        assert_eq!(d.images.len(), 1);
+        let img = &d.images[0];
+        assert!(!img.whole);
+        assert_eq!(img.alt, "cat pic");
+        assert_eq!(img.disp.end - img.disp.start, INLINE_IMAGE_CHARS);
+        assert!(d.styles[img.disp.start].inline_image);
+        // Text after the image maps to its true source index.
+        let after_disp = d.text.chars().collect::<Vec<_>>()
+            .windows(5).position(|w| w == ['a', 'f', 't', 'e', 'r']).unwrap();
+        let after_src = src.find("after").unwrap();
+        assert_eq!(d.map[after_disp], after_src);
+        assert_eq!(d.rev[after_src], after_disp);
+        assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
+        // Cursor line shows raw Markdown, no placeholder.
+        let d2 = build_display(src, 0, &opts(&folded, &existing));
+        assert!(d2.text.starts_with("Before ![cat pic](assets/cat.png) after"));
+        // Deleting the whole segment deletes the Markdown.
+        let nd: String = d.text.chars().take(img.disp.start)
+            .chain(d.text.chars().skip(img.disp.end)).collect();
+        let (new_src, _) = apply_display_edit(src, &d, &nd, img.disp.start);
+        assert_eq!(new_src, "Before  after text\nNext line");
+        // Missing image still records dest for the chip.
+        let d3 = build_display("x ![gone](assets/nope.png) y", 5, &opts(&folded, &existing));
+        assert_eq!(d3.images[0].dest, "assets/nope.png");
+    }
+
+    #[test]
+    fn reserve_keeps_following_lines_still() {
+        // Headless egui layout: a wrapping bold line must
+        // occupy the same height with symbols shown (cursor
+        // on it) and hidden (cursor elsewhere).
+        let pal = crate::theme::palette(true);
+        let ctx = egui::Context::default();
+        // Bind the app's named families to egui's defaults.
+        let mut fonts = egui::FontDefinitions::default();
+        let prop = fonts.families[&egui::FontFamily::Proportional].clone();
+        for name in ["Paragraph", "Paragraph-Bold", "Paragraph-Italic"] {
+            fonts.families.insert(egui::FontFamily::Name(name.into()), prop.clone());
+        }
+        ctx.set_fonts(fonts);
+        let wrap = 320.0;
+        let src = "A **very bold statement** that keeps going with **more bold words** and plain words to wrap around the column edge surely\nFollowing line stays put";
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let heights: Vec<f32> = [0usize, 1].iter().map(|&cursor| {
+            let d = build_display(src, cursor, &opts(&folded, &existing));
+            let mut h = 0.0;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None).size().y;
+                });
+            });
+            h
+        }).collect();
+        assert!(
+            (heights[0] - heights[1]).abs() < 0.6,
+            "shown {} vs hidden {}",
+            heights[0], heights[1]
+        );
+        // Inline image line: same height raw vs rendered.
+        let src2 = "Text ![cat](assets/cat.png) more text here\nFollowing";
+        let heights2: Vec<f32> = [0usize, 1].iter().map(|&cursor| {
+            let d = build_display(src2, cursor, &opts(&folded, &existing));
+            let mut h = 0.0;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    h = layout_galley(ui, &d.text.clone(), &d, &pal, wrap, None).size().y;
+                });
+            });
+            h
+        }).collect();
+        assert!(
+            (heights2[0] - heights2[1]).abs() < 0.6,
+            "image raw {} vs rendered {}",
+            heights2[0], heights2[1]
+        );
     }
 
     #[test]
