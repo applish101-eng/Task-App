@@ -339,6 +339,20 @@ impl SutraApp {
         entry.tex.clone().map(|tex| (tex, entry.size))
     }
 
+    /// True once loading has ended and the image is missing
+    /// or corrupt (v0.1.7 Part B item 7): a finished decode
+    /// with no texture and nothing pending. While the first
+    /// decode is still in flight this is false, so the UI
+    /// can say "loading" and only then "Image missing".
+    pub fn image_missing(&mut self, rel: &str, max: (u32, u32)) -> bool {
+        self.image_wanted.insert((rel.to_string(), max.0, max.1));
+        let key = tex_key(rel, max);
+        if self.image_tex_pending.contains(&key) {
+            return false;
+        }
+        matches!(self.image_tex_cache.get(&key), Some(entry) if entry.tex.is_none())
+    }
+
     /// Icon value for a note: the open note reads its live
     /// buffer; others come from the background cache.
     pub fn note_icon_value(&mut self, rel: &str) -> Option<String> {
@@ -1042,17 +1056,29 @@ impl SutraApp {
         let left = ui.cursor().left();
         let top = ui.cursor().top();
         let cover_h = if has_cover { tokens::NOTE_COVER_H } else { 0.0 };
-        // 12px from icon to title (Round 5 D).
+        // Space the icon reserves below the cover / at the top.
+        // The hover add-row (or a plain gap when everything is
+        // already added) sits between icon and title, so the
+        // icon-to-title distance stays clear in every state.
         let icon_block_h = if has_icon {
             if has_cover {
-                tokens::NOTE_ICON / 2.0 + tokens::S3
+                tokens::NOTE_ICON / 2.0
             } else {
-                tokens::NOTE_ICON + tokens::S3
+                tokens::NOTE_ICON
             }
-        } else if has_cover {
-            tokens::S3
         } else {
             0.0
+        };
+        // Hover add-actions get a reserved 32px row (skill
+        // §9.3): appearing on hover never shifts title/body,
+        // and the row is never clipped at the top of the note
+        // (v0.1.7 Part B — the old overlay row sat 16px above
+        // the scroll area and its text was cut off).
+        let show_add_row = !has_icon || !has_cover || !has_desc;
+        let add_row_h = if show_add_row {
+            tokens::CONTROL_H
+        } else {
+            tokens::S3
         };
         let desc_h = if has_desc {
             tokens::TYPE_BODY.line_height + tokens::S1
@@ -1061,6 +1087,7 @@ impl SutraApp {
         };
         let header_h = cover_h
             + icon_block_h
+            + add_row_h
             + tokens::TYPE_TITLE.line_height
             + desc_h
             + tokens::S2;
@@ -1070,11 +1097,9 @@ impl SutraApp {
         let hovered = pointer.is_some_and(|p| header_rect.contains(p))
             || std::env::var("SUTRA_HEADER_HOVER").as_deref() == Ok("1");
 
-        if !has_cover {
-            // Title starts 32px from the top (canvas 16 +
-            // this 16), Round 5 D.
-            ui.add_space(tokens::S4);
-        }
+        // No extra top space: the reserved add-row is the
+        // first thing in the header when there is no cover,
+        // fully inside the scroll area.
         // ---- cover ----
         if let Some(cover) = &cover {
             let (rect, resp) = ui.allocate_exact_size(
@@ -1298,16 +1323,11 @@ impl SutraApp {
             });
         }
 
-        if has_cover && !has_icon {
-            ui.allocate_exact_size(egui::vec2(width, icon_block_h), Sense::hover());
-        }
-        // ---- hover add-actions (overlay: no reserved row,
-        // body starts higher, Round 5 D) ----
-        let add_rect = Rect::from_min_size(
-            egui::pos2(left, ui.cursor().top() - tokens::CONTROL_H),
-            egui::vec2(width, tokens::CONTROL_H),
-        );
-        if hovered && (!has_icon || !has_cover || !has_desc) {
+        // ---- hover add-actions: reserved row, painted only
+        // while the header is hovered (no layout shift) ----
+        let (add_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, add_row_h), Sense::hover());
+        if hovered && show_add_row {
             let mut add_icon = false;
             let mut add_cover = false;
             let mut add_desc = false;
@@ -1355,27 +1375,28 @@ impl SutraApp {
         }
 
         // ---- title (renames the file on commit) ----
-        let title_resp = ui
-            .allocate_ui_with_layout(
-                egui::vec2(width, tokens::TYPE_TITLE.line_height),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.note_title_buf)
-                            .font(egui::FontId::new(
-                                tokens::TYPE_TITLE.size,
-                                egui::FontFamily::Name("Title-Bold".into()),
-                            ))
-                            .text_color(pal.text)
-                            .margin(egui::Margin::ZERO)
-                            .frame(false)
-                            .hint_text("Untitled")
-                            .desired_width(width),
-                    )
-                },
-            )
-            .inner;
-        if title_resp.lost_focus() {
+        // Long titles wrap to the next line instead of being
+        // cut mid-word (v0.1.7 Part B item 1): a multiline
+        // field that grows with the wrapped title. Enter
+        // commits (it never inserts a newline into the name).
+        let title_resp = ui.add(
+            egui::TextEdit::multiline(&mut self.note_title_buf)
+                .font(egui::FontId::new(
+                    tokens::TYPE_TITLE.size,
+                    egui::FontFamily::Name("Title-Bold".into()),
+                ))
+                .text_color(pal.text)
+                .margin(egui::Margin::ZERO)
+                .frame(false)
+                .hint_text("Untitled")
+                .desired_rows(1)
+                .desired_width(width),
+        );
+        if self.note_title_buf.contains(['\n', '\r']) {
+            self.note_title_buf.retain(|c| c != '\n' && c != '\r');
+            title_resp.surrender_focus();
+            self.flush_note_title();
+        } else if title_resp.lost_focus() {
             self.flush_note_title();
         }
 

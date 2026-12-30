@@ -569,7 +569,7 @@ impl SutraApp {
                 // Always allocated (even empty) so the timer
                 // stays pinned to the bottom edge.
                 let middle_h = middle_height(ui.available_height(), timer_reserve);
-                egui::ScrollArea::vertical()
+                let middle_out = egui::ScrollArea::vertical()
                     .id_salt("right_stack_scroll")
                     .max_height(middle_h)
                     .auto_shrink([false, false])
@@ -678,6 +678,15 @@ impl SutraApp {
                             }
                         }
                     });
+                // Fade when the last To Do row is cut / more
+                // sits below (Part B item 5).
+                components::scroll_fade_bottom(
+                    ui,
+                    pal.workspace,
+                    middle_out.inner_rect,
+                    middle_out.content_size.y,
+                    middle_out.state.offset.y,
+                );
 
                 // -- bottom zone: Focus Timer, pinned --
                 if timer_zone {

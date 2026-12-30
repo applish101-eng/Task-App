@@ -1012,21 +1012,11 @@ impl SutraApp {
             return;
         }
 
-        // Popover geometry in whole row units. The preview block
-        // under the selected row is exactly 2 units (64px:
-        // three single-line previews at 20px + 4) — but only
-        // when the selected heading has text of its own. Part A
-        // (A3): a heading with no preview (e.g. the title above
-        // the first section) gets no empty block under it.
+        // Popover geometry in whole row units. Headings only
+        // (v0.1.7 Part B item 6): no preview of the first
+        // paragraph under the selected heading.
         let screen = ui.ctx().screen_rect();
-        let preview_units = if entries
-            .get(outline.selected)
-            .is_some_and(|e| !e.preview.is_empty())
-        {
-            2
-        } else {
-            0
-        };
+        let preview_units = 0usize;
         let content_units = entries.len() + preview_units;
         let max_units = (((screen.height() * 0.7 - 2.0 * tokens::S4) / tokens::ROW_H)
             .floor() as usize)
@@ -1214,74 +1204,6 @@ impl SutraApp {
                                 resp.on_hover_text(&e.text);
                             }
                             unit += 1;
-                            // Preview block under the selected
-                            // row: exactly preview_units tall.
-                            if i == selected && preview_units > 0 {
-                                let vis_start = unit.max(scroll);
-                                let vis_end =
-                                    (unit + preview_units).min(scroll + visible_units);
-                                if vis_start < vis_end {
-                                    let rect = Rect::from_min_size(
-                                        egui::pos2(
-                                            viewport.left(),
-                                            viewport.top()
-                                                + (vis_start - scroll) as f32
-                                                    * tokens::ROW_H,
-                                        ),
-                                        egui::vec2(
-                                            row_w,
-                                            (vis_end - vis_start) as f32
-                                                * tokens::ROW_H,
-                                        ),
-                                    );
-                                    let painter = ui.painter().with_clip_rect(rect);
-                                    // Preview text wraps to fill
-                                    // the reserved block: up to
-                                    // three 20px text rows total,
-                                    // however many preview lines
-                                    // that takes.
-                                    let mut rows_left = 3usize;
-                                    let mut y = rect.top()
-                                        + (unit as f32 - vis_start as f32)
-                                            * tokens::ROW_H
-                                        + tokens::S1;
-                                    for line in e.preview.iter() {
-                                        if rows_left == 0 {
-                                            break;
-                                        }
-                                        let shown: String =
-                                            line.chars().take(220).collect();
-                                        let mut job = egui::text::LayoutJob::default();
-                                        job.append(
-                                            &shown,
-                                            0.0,
-                                            egui::TextFormat {
-                                                font_id: tokens::TYPE_CAPTION.font_id(),
-                                                line_height: Some(
-                                                    tokens::TYPE_UI.line_height,
-                                                ),
-                                                color: pal.secondary,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        job.wrap.max_width =
-                                            (rect.width() - indent - tokens::S2).max(40.0);
-                                        job.wrap.max_rows = rows_left;
-                                        job.wrap.overflow_character = Some('…');
-                                        let galley = ui.fonts(|f| f.layout_job(job));
-                                        let used = galley.rows.len().max(1);
-                                        painter.galley(
-                                            egui::pos2(rect.left() + indent, y),
-                                            galley,
-                                            pal.secondary,
-                                        );
-                                        y += used as f32
-                                            * tokens::TYPE_UI.line_height;
-                                        rows_left = rows_left.saturating_sub(used);
-                                    }
-                                }
-                                unit += preview_units;
-                            }
                         }
                         // Scrollbar: thin thumb, drag or click
                         // the track to jump by whole rows.

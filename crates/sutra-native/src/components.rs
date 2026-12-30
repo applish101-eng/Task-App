@@ -1417,26 +1417,161 @@ fn task_row_impl(
     action
 }
 
+/// Where a "..." menu opens: right edge aligned with the
+/// button, below it — or above it when below would leave
+/// the window (the Focus Timer menu at the bottom edge,
+/// v0.1.7 Part B item 3). Always clamped 8px inside the
+/// screen. Pure so the clamping is unit-tested.
+pub fn menu_pos(button: Rect, menu_size: egui::Vec2, screen: Rect) -> egui::Pos2 {
+    let gap = tokens::S1;
+    let mut x = button.right() - menu_size.x;
+    let mut y = button.bottom() + gap;
+    if y + menu_size.y > screen.bottom() - tokens::S2 {
+        y = button.top() - gap - menu_size.y;
+    }
+    x = x.clamp(
+        screen.left() + tokens::S2,
+        (screen.right() - tokens::S2 - menu_size.x).max(screen.left() + tokens::S2),
+    );
+    y = y.clamp(
+        screen.top() + tokens::S2,
+        (screen.bottom() - tokens::S2 - menu_size.y).max(screen.top() + tokens::S2),
+    );
+    egui::pos2(x, y)
+}
+
 /// The "..." overflow menu button (Part A A2): a 32×32 icon
-/// button that opens a click menu under it, for icon rows too
-/// narrow to show every action on one line. Menu items are
-/// the caller's `ui.button(...)` rows, like context menus.
+/// button that opens a click menu, for icon rows too narrow
+/// to show every action on one line. Menu items are the
+/// caller's `ui.button(...)` rows, like context menus.
+/// Own popup (not egui's menu) so the menu always stays
+/// inside the window: right-aligned to the button, opening
+/// upward near the bottom edge, clamped on every side.
 pub fn more_menu_button<R>(
     ui: &mut Ui,
     pal: &Palette,
     tooltip: &str,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    let button = egui::Button::new(
-        egui::RichText::new("…")
-            .size(tokens::TYPE_H3.size)
-            .color(pal.secondary),
-    )
-    .min_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN))
-    .frame(false);
-    let inner = egui::menu::menu_custom_button(ui, button, body);
-    inner.response.on_hover_text(tooltip);
-    inner.inner
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
+        Sense::click(),
+    );
+    let open_key = egui::Id::new("lifeos_more_menu_open");
+    let size_key = resp.id.with("menu_size");
+    let mut open_id: Option<egui::Id> =
+        ui.ctx().data(|d| d.get_temp(open_key)).unwrap_or(None);
+    let is_open = open_id == Some(resp.id);
+    if resp.hovered() || is_open {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "…",
+        egui::FontId::proportional(tokens::TYPE_H3.size),
+        pal.secondary,
+    );
+    resp.clone().on_hover_text(tooltip);
+    if resp.clicked() {
+        open_id = if is_open { None } else { Some(resp.id) };
+        ui.ctx().data_mut(|d| d.insert_temp(open_key, open_id));
+        if open_id.is_none() {
+            return None;
+        }
+    }
+    if open_id != Some(resp.id) {
+        return None;
+    }
+    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+        return None;
+    }
+    let screen = ui.ctx().screen_rect();
+    let last_size: egui::Vec2 = ui
+        .ctx()
+        .data(|d| d.get_temp(size_key))
+        .unwrap_or(egui::vec2(192.0, 132.0));
+    let pos = menu_pos(rect, last_size, screen);
+    let area = egui::Area::new(resp.id.with("menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .constrain_to(screen.shrink(tokens::S2))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::none()
+                .fill(pal.elevated)
+                .stroke(Stroke::new(1.0, pal.border))
+                .rounding(tokens::RADIUS_CARD)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 6.0),
+                    blur: 18.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(90),
+                })
+                .inner_margin(egui::Margin::same(tokens::S1))
+                .show(ui, |ui| {
+                    ui.set_min_width(176.0);
+                    ui.with_layout(
+                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                        body,
+                    )
+                    .inner
+                })
+                .inner
+        });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(size_key, area.response.rect.size()));
+    // Close on an outside press, or after an item click
+    // (items also call ui.close_menu(), a no-op here).
+    let (pressed_outside, released_inside) = ui.ctx().input(|i| {
+        let pos = i.pointer.interact_pos();
+        (
+            i.pointer.any_pressed()
+                && pos.is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p)),
+            i.pointer.any_released()
+                && pos.is_some_and(|p| area.response.rect.contains(p)),
+        )
+    });
+    if pressed_outside || released_inside {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+    }
+    Some(area.inner)
+}
+
+/// Fade at the bottom edge of a scroll area when more
+/// content sits below the fold (sidebar Pinned/Recent, right
+/// To Do list — v0.1.7 Part B item 5). `color` is the surface
+/// the list sits on; the fade is stepped alpha bands of it.
+/// No fade when everything fits or the end is reached.
+pub fn scroll_fade_bottom(
+    ui: &Ui,
+    color: Color32,
+    inner_rect: Rect,
+    content_h: f32,
+    offset_y: f32,
+) {
+    if content_h <= inner_rect.height() + 1.0
+        || offset_y + inner_rect.height() >= content_h - 1.0
+    {
+        return;
+    }
+    let h = tokens::WIDGET_FADE_H.min(inner_rect.height());
+    for i in 0..6 {
+        let t = (i + 1) as f32 / 6.0;
+        let y0 = inner_rect.bottom() - h + h * i as f32 / 6.0;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                egui::pos2(inner_rect.left(), y0),
+                egui::pos2(inner_rect.right(), y0 + h / 6.0 + 1.0),
+            ),
+            0.0,
+            color.gamma_multiply(t * 0.95),
+        );
+    }
 }
 
 /// One line of text that truncates with an ellipsis instead of
@@ -1462,6 +1597,8 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     );
     job.wrap.max_width = width;
     job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter().galley(rect.min, galley, color);
     let natural_w = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font, color).size().x);
@@ -1606,7 +1743,30 @@ pub fn canvas(ui: &mut Ui, max_w: f32, body: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use super::HoverPopup;
+    use super::{menu_pos, HoverPopup};
+    use eframe::egui::{pos2, vec2, Rect};
+
+    #[test]
+    fn menu_stays_inside_window_at_every_edge() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1365.0, 768.0));
+        let size = vec2(192.0, 100.0);
+        // Timer "..." at the bottom-right: opens upward,
+        // right edge aligned, fully inside.
+        let btn = Rect::from_min_size(pos2(1317.0, 630.0), vec2(32.0, 32.0));
+        let pos = menu_pos(btn, size, screen);
+        assert!(pos.x + size.x <= screen.right() - 8.0 + 0.01);
+        assert!(pos.y + size.y <= btn.top());
+        // Top-left button: below it, clamped to 8px inset.
+        let btn = Rect::from_min_size(pos2(4.0, 4.0), vec2(32.0, 32.0));
+        let pos = menu_pos(btn, size, screen);
+        assert!(pos.x >= 8.0 && pos.y >= btn.bottom());
+        // Narrow 800px window, button at the right edge.
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 768.0));
+        let btn = Rect::from_min_size(pos2(752.0, 720.0), vec2(32.0, 32.0));
+        let pos = menu_pos(btn, size, screen);
+        assert!(pos.x >= 8.0 && pos.x + size.x <= 792.01);
+        assert!(pos.y >= 8.0 && pos.y + size.y <= 760.01);
+    }
 
     #[test]
     fn hover_opens_and_close_waits_300ms() {

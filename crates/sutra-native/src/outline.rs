@@ -1,9 +1,10 @@
 //! Note outline (Phase 1): H1–H3 headings parsed with
 //! pulldown-cmark, so `#` inside code blocks never becomes a
 //! heading. Each entry keeps level, plain text, byte offset and
-//! source line, plus a Markdown-stripped preview of the first
-//! lines under it. Rendering lives in centre.rs; this module is
-//! the pure parser so it is unit-testable.
+//! source line. Headings only — no preview of the paragraph
+//! under a heading (v0.1.7 Part B item 6). Rendering lives in
+//! centre.rs; this module is the pure parser so it is
+//! unit-testable.
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -15,9 +16,6 @@ pub struct OutlineEntry {
     pub offset: usize,
     /// Zero-based source line of the heading.
     pub line: usize,
-    /// First 2–3 non-empty lines under the heading, Markdown
-    /// stripped. Empty when the section has no body text.
-    pub preview: Vec<String>,
 }
 
 fn level_of(l: HeadingLevel) -> u8 {
@@ -29,54 +27,10 @@ fn level_of(l: HeadingLevel) -> u8 {
     }
 }
 
-/// Plain text of a Markdown slice (symbols stripped), as lines.
-fn plain_lines(slice: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut in_code_block = false;
-    for ev in Parser::new_ext(slice, Options::ENABLE_TASKLISTS) {
-        match ev {
-            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
-            Event::End(TagEnd::CodeBlock) => in_code_block = false,
-            Event::Text(t) | Event::Code(t) if !in_code_block => cur.push_str(&t),
-            Event::SoftBreak | Event::HardBreak => cur.push(' '),
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Item
-                | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_),
-            ) => {
-                let line = strip_residual(&cur);
-                if !line.is_empty() {
-                    out.push(line);
-                }
-                cur.clear();
-            }
-            _ => {}
-        }
-    }
-    let line = strip_residual(&cur);
-    if !line.is_empty() {
-        out.push(line);
-    }
-    out
-}
-
-/// Collapse whitespace and drop residual Markdown symbols an
-/// unbalanced edit can leave literal (`**`, backticks, `#`)
-/// so previews never show raw syntax (QA U2).
-fn strip_residual(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .filter(|c| !matches!(c, '*' | '`' | '#' | '~'))
-        .collect();
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Parse H1–H3 headings with positions and previews.
+/// Parse H1–H3 headings with positions. Body text never
+/// becomes an entry.
 pub fn parse_outline(text: &str) -> Vec<OutlineEntry> {
-    // (level, text, offset, heading_end_offset)
-    let mut raw: Vec<(u8, String, usize, usize)> = Vec::new();
+    let mut raw: Vec<(u8, String, usize)> = Vec::new();
     let mut current: Option<(u8, String, usize)> = None;
     for (ev, range) in Parser::new_ext(text, Options::ENABLE_TASKLISTS).into_offset_iter() {
         match ev {
@@ -95,14 +49,13 @@ pub fn parse_outline(text: &str) -> Vec<OutlineEntry> {
                 if let Some((l, buf, start)) = current.take() {
                     let title = buf.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !title.is_empty() {
-                        raw.push((l, title, start, range.end));
+                        raw.push((l, title, start));
                     }
                 }
             }
             _ => {}
         }
     }
-    // Line index: byte offset of each line start.
     let mut line_starts: Vec<usize> = vec![0];
     for (i, b) in text.bytes().enumerate() {
         if b == b'\n' {
@@ -113,23 +66,12 @@ pub fn parse_outline(text: &str) -> Vec<OutlineEntry> {
         Ok(l) => l,
         Err(l) => l.saturating_sub(1),
     };
-    raw.iter()
-        .enumerate()
-        .map(|(i, (level, title, start, end))| {
-            let section_end = raw
-                .get(i + 1)
-                .map(|next| next.2)
-                .unwrap_or(text.len());
-            let body = text.get(*end..section_end).unwrap_or("");
-            let mut preview = plain_lines(body);
-            preview.truncate(3);
-            OutlineEntry {
-                level: *level,
-                text: title.clone(),
-                offset: *start,
-                line: line_of(*start),
-                preview,
-            }
+    raw.into_iter()
+        .map(|(level, title, start)| OutlineEntry {
+            level,
+            text: title,
+            offset: start,
+            line: line_of(start),
         })
         .collect()
 }
@@ -142,6 +84,15 @@ mod tests {
     fn no_headings_no_outline() {
         assert!(parse_outline("just text\n\nmore text").is_empty());
         assert!(parse_outline("").is_empty());
+    }
+
+    #[test]
+    fn headings_only_never_first_paragraph() {
+        let out = parse_outline("# Title\n\nFirst paragraph here.\n\n## Next\n\nBody.\n");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].text, "Title");
+        assert_eq!(out[1].text, "Next");
+        assert!(out.iter().all(|e| !e.text.contains("paragraph")));
     }
 
     #[test]
@@ -163,23 +114,14 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].text, out[1].text);
         assert_ne!(out[0].offset, out[1].offset);
-        assert_eq!(out[0].preview, vec!["a".to_string()]);
-        assert_eq!(out[1].preview, vec!["b".to_string()]);
     }
 
     #[test]
-    fn preview_strips_unbalanced_markdown() {
-        let out = parse_outline("# T\n\nFirst **bold para with `code`.\n\n## Next\n\nx\n");
-        assert_eq!(out[0].preview, vec!["First bold para with code.".to_string()]);
-    }
-
-    #[test]
-    fn devanagari_titles_and_preview() {
+    fn devanagari_titles() {
         let out = parse_outline("# शीर्षक\n\nपहिलो लाइन।\n\n## दोस्रो\n\nअर्को।\n");
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].text, "शीर्षक");
         assert_eq!(out[1].level, 2);
-        assert_eq!(out[0].preview, vec!["पहिलो लाइन।".to_string()]);
     }
 
     #[test]
@@ -192,19 +134,11 @@ mod tests {
     }
 
     #[test]
-    fn levels_positions_and_preview_stripping() {
-        let md = "intro\n\n# One\n\n**Bold** start and `code`.\n\n- item one\n- item two\n\n### Three\n\nlast\n\n#### Four ignored\n";
+    fn levels_and_positions() {
+        let md = "intro\n\n# One\n\n**Bold** start.\n\n### Three\n\nlast\n\n#### Four ignored\n";
         let out = parse_outline(md);
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].level, out[0].line), (1, 2));
         assert_eq!(out[1].level, 3);
-        assert_eq!(
-            out[0].preview,
-            vec![
-                "Bold start and code.".to_string(),
-                "item one".to_string(),
-                "item two".to_string(),
-            ]
-        );
     }
 }

@@ -1135,7 +1135,18 @@ impl SutraApp {
                     let mut commit_name: Option<String> = None;
                     let mut cancel = false;
                     if let Some((_, buf)) = &mut self.renaming_column {
+                        // Exactly the column width, clipped to
+                        // it: the rename field must never paint
+                        // over the next column's header (Part B
+                        // item 2).
+                        let clip = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(COL_W, tokens::CONTROL_H),
+                        );
+                        let prev_clip = ui.clip_rect();
+                        ui.set_clip_rect(prev_clip.intersect(clip));
                         let resp = components::text_input(ui, pal, buf, "Column name", COL_W);
+                        ui.set_clip_rect(prev_clip);
                         resp.request_focus();
                         if resp.lost_focus() {
                             if ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -1241,11 +1252,14 @@ impl SutraApp {
                 ui.add_space(tokens::S2);
 
                 // ---- cards in this column's drop zone ----
-                // Header + gaps + quick-add reserve the rest.
+                // Header + gaps + quick-add reserve the rest,
+                // including an 8px gap between the card list
+                // and "Add a card…" so the input never sits
+                // flush over a cut card (Part B item 2).
                 let scroll_max = (avail_h
                     - tokens::CONTROL_H
                     - tokens::CONTROL_H
-                    - 2.0 * tokens::S2)
+                    - 3.0 * tokens::S2)
                     .max(80.0);
                 let mut card_rects: Vec<(String, egui::Rect)> = Vec::new();
                 // Make-room (Phase 5): while a card from another
@@ -1545,7 +1559,7 @@ impl SutraApp {
                                         egui::Sense::hover(),
                                     );
                                 }
-                            });
+                            })
                     },
                 );
                 ui.ctx().data_mut(|d| {
@@ -1626,13 +1640,19 @@ impl SutraApp {
                     }
                 }
 
-                // B3: 8px under the last card. Each card already
-                // adds its trailing S2 gap inside the scroll
-                // area; an empty column's message adds S1, so it
-                // needs one more S1 to reach 8.
-                if cards.is_empty() {
-                    ui.add_space(tokens::S1);
-                }
+                // Fade the cut card at the list's bottom edge
+                // when more cards sit below, so "Add a card…"
+                // never reads as covering the last card.
+                components::scroll_fade_bottom(
+                    ui,
+                    pal.workspace,
+                    zone.inner.inner_rect,
+                    zone.inner.content_size.y,
+                    zone.inner.state.offset.y,
+                );
+                // 8px gap under the card list (empty columns:
+                // message S1 + this S2 ≈ the same rhythm).
+                ui.add_space(tokens::S2);
                 // ---- quick add ----
                 let text = self.new_card_text.entry(col.id.clone()).or_default();
                 let resp = components::text_input(ui, pal, text, "Add a card…", COL_W);

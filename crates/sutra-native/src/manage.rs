@@ -764,6 +764,42 @@ impl SutraApp {
     }
 
     fn manage_pinned_recent(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        // Remove stale entries first (v0.1.7 Part B item 8):
+        // a deleted note must not linger in Recent (or Pinned).
+        // Only when a vault is actually open and scanned, so a
+        // missing vault never wipes the lists.
+        if self.vault.is_some() {
+            fn collect(
+                entries: &[crate::vault::VaultEntry],
+                out: &mut std::collections::HashSet<String>,
+            ) {
+                for e in entries {
+                    match e {
+                        crate::vault::VaultEntry::Note { rel_path, .. } => {
+                            out.insert(rel_path.clone());
+                        }
+                        crate::vault::VaultEntry::Folder { children, .. } => {
+                            collect(children, out)
+                        }
+                    }
+                }
+            }
+            let mut exists = std::collections::HashSet::new();
+            collect(&self.vault_tree, &mut exists);
+            let before_recents = self.recents.len();
+            self.recents.retain(|r| match r.strip_prefix("note:") {
+                Some(rel) => exists.contains(rel),
+                None => true,
+            });
+            if self.recents.len() != before_recents {
+                self.layout_dirty = true;
+            }
+            let before_pinned = self.widgets.pinned.len();
+            self.widgets.pinned.retain(|rel| exists.contains(rel));
+            if self.widgets.pinned.len() != before_pinned {
+                self.widgets_dirty = true;
+            }
+        }
         self.section(ui, pal, "Pinned and Recent");
         if self.widgets.pinned.is_empty() {
             ui.label(RichText::new("Nothing pinned. Right-click a note to pin it.").size(tokens::TYPE_CAPTION.size).color(pal.muted));

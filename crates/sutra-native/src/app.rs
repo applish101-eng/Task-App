@@ -29,6 +29,14 @@ pub const RAIL_W: f32 = 48.0;
 /// Purely a display decision — the saved open/width preferences
 /// are never touched, so widening restores them exactly.
 /// Returns (left_shown, right_shown).
+/// Below this window width the left sidebar auto-collapses
+/// to its rail (v0.1.7 Part B item 4). Derived, not picked:
+/// Kanban must keep two 240px columns + 12px gap inside the
+/// centre margins (2×44), i.e. centre ≥ 580px; with the left
+/// sidebar open (232) and the right railed (48) that needs
+/// 860px of window. At 800px both rails give a 704px centre.
+pub const LEFT_RAIL_BELOW_W: f32 = 860.0;
+
 pub fn effective_panels(
     window_w: f32,
     left_open: bool,
@@ -46,6 +54,12 @@ pub fn effective_panels(
         r = false;
     }
     if centre(l, r) < CENTRE_MIN && l {
+        l = false;
+    }
+    // Narrow window: left rail automatically, whatever the
+    // saved choice is. Display only — `left_open` itself is
+    // never written here, so widening restores it exactly.
+    if window_w < LEFT_RAIL_BELOW_W {
         l = false;
     }
     (l, r)
@@ -97,6 +111,22 @@ mod panel_layout_tests {
         // Right manually closed, left too wide for the window:
         // the left still rails to protect the centre.
         assert_eq!(effective_panels(700.0, true, 340.0, false, 272.0), (false, false));
+    }
+
+    #[test]
+    fn at_800_left_rails_and_kanban_keeps_two_columns() {
+        // 800px: left auto-rails even though it is saved open,
+        // and the centre (704) fits two 240px Kanban columns
+        // plus gap inside the 44px centre margins.
+        let (l, r) = effective_panels(800.0, true, 232.0, true, 288.0);
+        assert_eq!((l, r), (false, false));
+        let centre = 800.0 - 2.0 * RAIL_W;
+        assert!(centre - 2.0 * 44.0 >= 2.0 * 240.0 + 12.0);
+        // Just above the breakpoint the saved layout returns:
+        // left open again (right still railed for centre min).
+        assert_eq!(effective_panels(900.0, true, 232.0, true, 288.0), (true, false));
+        // A saved-closed left stays closed when wide.
+        assert_eq!(effective_panels(800.0, false, 232.0, false, 288.0), (false, false));
     }
 
     #[test]
@@ -5025,21 +5055,27 @@ impl SutraApp {
             ("Ctrl+H", "Home / dashboard"),
             ("Ctrl+K", "Search notes and to-dos"),
             ("Ctrl+N", "New note in the open note's folder"),
+            ("Ctrl+Z", "Undo (editor text, or the last delete/change)"),
+            ("Ctrl+Shift+Z / Ctrl+Y", "Redo in the editor"),
             ("Ctrl+E", "Cycle Source / Split / Rendered"),
             ("Ctrl+Shift+O", "Note outline"),
-            ("Ctrl+B", "Bold (in the editor)"),
+            ("Ctrl+B / Ctrl+I", "Bold / italic (in the editor)"),
             ("Ctrl+Shift+B", "Toggle left sidebar"),
             ("Ctrl+Shift+H", "Hide / show title bar"),
+            ("Click in a note", "Type where you clicked; symbols show on that line"),
+            ("/ in a note", "Insert menu (heading, list, table, image…)"),
+            ("[[ in a note", "Link to a note, or create it"),
+            ("Ctrl+click a link", "Follow it"),
+            ("Ctrl+click a row", "Select more notes / to-dos (All notes, To Do)"),
+            ("↑ / ↓ + Enter", "Move and open (search, All notes, To Do)"),
+            ("Delete", "Delete the selected note / to-do (asks first)"),
+            ("Drag a Kanban card", "Move it; Done column = complete"),
+            ("Tick a to-do", "Moves it to Done; untick returns it"),
+            ("Right-click a to-do", "Open it, duplicate, or delete"),
+            ("Drag in Calendar/Schedule", "Moves the to-do to that day"),
             ("Drag centre top edge", "Move window (title bar hidden)"),
             ("Double-click centre top edge", "Maximise (title bar hidden)"),
             ("Alt+F4", "Close window"),
-            ("Click a block", "Edit it in place; Esc to finish"),
-            ("Drag a Kanban card", "Move it; Done column = complete"),
-            ("Tick a to-do", "Moves it to Done; untick returns it"),
-            ("Right-click a to-do", "Open it, or delete with confirmation"),
-            ("Drag in Calendar/Schedule", "Moves the to-do to that day"),
-            ("↑ / ↓ + Enter", "Move and open in search"),
-            ("Double-click", "Calendar panel title opens Calendar"),
             ("Esc", "Close search / settings / popups"),
         ];
         for (keys, what) in rows {

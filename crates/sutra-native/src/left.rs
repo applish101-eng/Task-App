@@ -208,6 +208,7 @@ fn row_text(
     job.wrap.max_width = avail;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
     let natural_w = ui
         .fonts(|f| f.layout_no_wrap(text.to_string(), tokens::TYPE_UI.font_id(), color))
@@ -612,26 +613,13 @@ impl SutraApp {
                         }
                         ui.add_space(tokens::S3);
                     });
-                if scroll_out.content_size.y > scroll_out.inner_rect.height() + 1.0
-                    && scroll_out.state.offset.y + scroll_out.inner_rect.height()
-                        < scroll_out.content_size.y - 1.0
-                {
-                    // Fade at the bottom edge: more below.
-                    let rect = scroll_out.inner_rect;
-                    let h = tokens::WIDGET_FADE_H.min(rect.height());
-                    for i in 0..6 {
-                        let t = (i + 1) as f32 / 6.0;
-                        let y0 = rect.bottom() - h + h * i as f32 / 6.0;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                egui::pos2(rect.left(), y0),
-                                egui::pos2(rect.right(), y0 + h / 6.0 + 1.0),
-                            ),
-                            0.0,
-                            pal.sidebar.gamma_multiply(t * 0.9),
-                        );
-                    }
-                }
+                crate::components::scroll_fade_bottom(
+                    ui,
+                    pal.sidebar,
+                    scroll_out.inner_rect,
+                    scroll_out.content_size.y,
+                    scroll_out.state.offset.y,
+                );
 
                 // ---- Fixed bottom vault row ----
                 ui.add_space(tokens::S1);

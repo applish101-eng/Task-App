@@ -5051,6 +5051,16 @@ impl SutraApp {
             let texture = resolved
                 .as_ref()
                 .and_then(|rel| self.image_texture(rel, (1360, 720)));
+            // Loading ended with no image (or the link does
+            // not resolve inside the vault at all): the chip
+            // says "Image missing", not "loading or missing"
+            // forever (v0.1.7 Part B item 7).
+            let img_missing = texture.is_none()
+                && !img.dest.contains("://")
+                && match &resolved {
+                    Some(rel) => self.image_missing(rel, (1360, 720)),
+                    None => true,
+                };
             let mut draw_rect: Option<Rect> = None;
             match texture {
                 Some((tex, size)) => {
@@ -5126,14 +5136,16 @@ impl SutraApp {
                     }
                 }
                 None => {
-                    let label = if !img.whole {
-                        format!("{} (missing)", img.caption)
-                    } else if img.dest.contains("://") {
+                    let label = if img.dest.contains("://") {
                         format!("External image: {}", img.caption)
-                    } else if resolved.is_some() {
-                        format!("Image: {} (loading or missing)", img.caption)
+                    } else if img_missing {
+                        if img.caption.trim().is_empty() {
+                            "Image missing".to_string()
+                        } else {
+                            format!("Image missing: {}", img.caption)
+                        }
                     } else {
-                        format!("Image: {}", img.caption)
+                        format!("Loading image: {}", img.caption)
                     };
                     let chip = Rect::from_min_size(
                         row.min + egui::vec2(0.0, tokens::S2),
