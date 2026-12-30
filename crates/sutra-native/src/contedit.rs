@@ -123,14 +123,132 @@ pub struct LinkInfo {
     pub missing: bool,
 }
 
+/// Whole-line image alignment (Obsidian-style parameter
+/// in the alt text: `![caption|center|400](path)`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ImgAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+    Full,
+}
+
+impl ImgAlign {
+    pub fn token(self) -> Option<&'static str> {
+        match self {
+            ImgAlign::Left => None,
+            ImgAlign::Centre => Some("center"),
+            ImgAlign::Right => Some("right"),
+            ImgAlign::Full => Some("full"),
+        }
+    }
+}
+
+/// Split image alt text into (caption, alignment, width):
+/// `caption|center|400`, `caption|400`, `400`, plain
+/// caption. Align/width tokens may appear in any order
+/// after the caption; anything else stays caption text.
+pub fn parse_image_alt(alt: &str) -> (String, ImgAlign, Option<f32>) {
+    let mut caption_parts: Vec<&str> = Vec::new();
+    let mut align = ImgAlign::Left;
+    let mut width = None;
+    for part in alt.split('|') {
+        let t = part.trim();
+        match t.to_ascii_lowercase().as_str() {
+            "left" => align = ImgAlign::Left,
+            "center" | "centre" => align = ImgAlign::Centre,
+            "right" => align = ImgAlign::Right,
+            "full" => align = ImgAlign::Full,
+            _ => {
+                // Width: digits, optionally "400x300" (the
+                // height is derived from the aspect ratio).
+                let w = t
+                    .split(['x', 'X'])
+                    .next()
+                    .and_then(|n| n.parse::<f32>().ok())
+                    .filter(|n| *n >= 16.0 && t.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X'));
+                match w {
+                    Some(n) => width = Some(n),
+                    None => caption_parts.push(part),
+                }
+            }
+        }
+    }
+    (caption_parts.join("|").trim().to_string(), align, width)
+}
+
+/// Serialise image parameters back to alt text. Left is
+/// the default and stays unwritten; Full clears width.
+pub fn format_image_alt(caption: &str, align: ImgAlign, width: Option<f32>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !caption.trim().is_empty() {
+        parts.push(caption.trim().to_string());
+    }
+    if let Some(tok) = align.token() {
+        parts.push(tok.to_string());
+    }
+    if align != ImgAlign::Full {
+        if let Some(w) = width {
+            parts.push(format!("{}", w.round() as i64));
+        }
+    }
+    parts.join("|")
+}
+
+/// Rewrite one image's Markdown in the source, touching
+/// only its own char range — every other line stays
+/// byte-identical. Embeds (`![[path|…]]`) keep embed form;
+/// the parameter order is caption|align|width.
+pub fn rewrite_image(
+    source: &str,
+    img: &ImageInfo,
+    caption: &str,
+    align: ImgAlign,
+    width: Option<f32>,
+    dest: &str,
+) -> String {
+    let alt = format_image_alt(caption, align, width);
+    let replacement = if img.embed {
+        if alt.is_empty() {
+            format!("![[{dest}]]")
+        } else {
+            format!("![[{dest}|{alt}]]")
+        }
+    } else {
+        format!("![{alt}]({dest})")
+    };
+    let chars: Vec<char> = source.chars().collect();
+    let mut out: String = chars[..img.src.start.min(chars.len())].iter().collect();
+    out.push_str(&replacement);
+    out.extend(chars[img.src.end.min(chars.len())..].iter());
+    out
+}
+
+/// A line that is only an image (Markdown or embed form).
+pub fn is_whole_image_line(trimmed: &str) -> bool {
+    let t = trimmed.trim_end();
+    (t.starts_with("![") && t.ends_with(')') && t.contains("]("))
+        || (t.starts_with("![[") && t.ends_with("]]"))
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageInfo {
     pub src_line: usize,
     pub disp_char: usize,
     /// Display char range of the placeholder segment.
     pub disp: Range<usize>,
+    /// Source char range of the whole Markdown image.
+    pub src: Range<usize>,
     pub whole: bool,
+    /// Raw alt text as written (caption + parameters).
     pub alt: String,
+    /// Caption with align/width parameters removed.
+    pub caption: String,
+    pub align: ImgAlign,
+    pub width: Option<f32>,
+    /// `![[path]]` embed form (kept on rewrite).
+    pub embed: bool,
     pub dest: String,
 }
 
@@ -469,6 +587,69 @@ fn scan_inline(
                 continue;
             }
         }
+        // Image embed ![[path]] / ![[path|caption|center|400]]
+        if !sty.code
+            && c == '!'
+            && chars.get(i + 1).map(|x| x.0) == Some('[')
+            && chars.get(i + 2).map(|x| x.0) == Some('[')
+        {
+            let close = chars[i + 3..]
+                .windows(2)
+                .position(|w| w[0].0 == ']' && w[1].0 == ']')
+                .map(|p| i + 3 + p);
+            if let Some(close) = close {
+                let inner: String = chars[i + 3..close].iter().map(|x| x.0).collect();
+                let mut parts = inner.splitn(2, '|');
+                let dest = parts.next().unwrap_or("").trim().to_string();
+                let alt = parts.next().unwrap_or("").to_string();
+                if !dest.is_empty() {
+                    let (caption, align, width) = parse_image_alt(&alt);
+                    let disp_start = b.disp_len();
+                    if !show && !whole_line_image {
+                        b.hide(chars[i].1, chars[close + 1].1 + 1);
+                        let seg_sty =
+                            Sty { placeholder: true, inline_image: true, ..base };
+                        for n in 0..INLINE_IMAGE_CHARS {
+                            let k = (i + n).min(close + 1);
+                            b.rev[chars[k].1] = b.disp_len();
+                            b.emit(
+                                if n == 0 { '■' } else { '\u{a0}' },
+                                chars[k].1,
+                                seg_sty,
+                            );
+                        }
+                    } else if show {
+                        for k in i..close + 2 {
+                            b.emit(chars[k].0, chars[k].1, sym);
+                        }
+                    } else {
+                        // Whole-line: placeholder + caption
+                        // chars under the painted image row.
+                        b.emit('■', chars[i].1, Sty { placeholder: true, ..base });
+                        b.emit(' ', chars[i + 1].1, Sty { placeholder: true, ..base });
+                        for ch in caption.chars() {
+                            b.emit(ch, chars[i + 2].1, Sty { placeholder: true, ..base });
+                        }
+                        b.hide(chars[i + 2].1, chars[close + 1].1 + 1);
+                    }
+                    b.images.push(ImageInfo {
+                        src_line,
+                        disp_char: disp_start,
+                        disp: disp_start..b.disp_len(),
+                        src: chars[i].1..chars[close + 1].1 + 1,
+                        whole: whole_line_image,
+                        alt,
+                        caption,
+                        align,
+                        width,
+                        embed: true,
+                        dest,
+                    });
+                    i = close + 2;
+                    continue;
+                }
+            }
+        }
         // Wikilink [[target]] / [[target|alias]]
         if !sty.code
             && c == '['
@@ -573,12 +754,18 @@ fn scan_inline(
                             b.rev[chars[k].1] = b.disp_len();
                             b.emit(if n == 0 { '■' } else { '\u{a0}' }, chars[k].1, seg_sty);
                         }
+                        let (caption, align, width) = parse_image_alt(&alt);
                         b.images.push(ImageInfo {
                             src_line,
                             disp_char: disp_start,
                             disp: disp_start..b.disp_len(),
+                            src: chars[i].1..chars[paren].1 + 1,
                             whole: false,
                             alt,
+                            caption,
+                            align,
+                            width,
+                            embed: false,
                             dest,
                         });
                         i = paren + 1;
@@ -610,12 +797,18 @@ fn scan_inline(
                         b.hide(chars[close].1, chars[paren].1 + 1);
                     }
                     if is_image {
+                        let (caption, align, width) = parse_image_alt(&alt);
                         b.images.push(ImageInfo {
                             src_line,
                             disp_char: disp_start,
                             disp: disp_start..b.disp_len(),
+                            src: chars[i].1..chars[paren].1 + 1,
                             whole: whole_line_image,
                             alt,
+                            caption,
+                            align,
+                            width,
+                            embed: false,
                             dest,
                         });
                     } else {
@@ -1160,8 +1353,7 @@ fn build_display_inner(
         } else {
             prev_table = false;
             // Whole-line image gets the fixed-height row.
-            let t = trimmed.trim_end();
-            let whole_image = t.starts_with("![") && t.ends_with(')') && t.contains("](");
+            let whole_image = is_whole_image_line(trimmed);
             // Block markers: quote / bullet / checkbox / ordered.
             let rest = &line[indent..];
             let ttext: String = rest.iter().map(|x| x.0).collect();
@@ -1299,8 +1491,7 @@ fn build_display_inner(
             && !trimmed.starts_with("</details>")
             && !text.trim().is_empty()
         {
-            let t = trimmed.trim_end();
-            let whole_image = t.starts_with("![") && t.ends_with(')') && t.contains("](");
+            let whole_image = is_whole_image_line(trimmed);
             if !whole_image {
                 let alt = build_display_inner(
                     text,
@@ -2098,6 +2289,24 @@ struct LinkPrompt {
     focus: bool,
 }
 
+/// Text cursor height for a font size: 1.2x the font,
+/// never the full line/image row height.
+fn cursor_height(font_size: f32) -> f32 {
+    font_size * 1.2
+}
+
+/// In-flight corner drag on a selected whole-line image.
+#[derive(Clone, Copy, Debug)]
+pub struct ImgDrag {
+    pub src_line: usize,
+    /// Width when the drag started (display px).
+    pub start_w: f32,
+    /// Accumulated pointer travel (sign applied by corner).
+    pub acc_x: f32,
+    /// True for right-hand corners (drag right = wider).
+    pub right_side: bool,
+}
+
 pub struct ContState {
     key: String,
     /// Frontmatter + leading-H1 prefix of body_buf (bytes),
@@ -2130,10 +2339,34 @@ pub struct ContState {
     toolbar_latch: Option<(usize, usize)>,
     toolbar_rect: Option<Rect>,
     create_offer: Option<(String, egui::Pos2, Option<Rect>)>,
+    /// Selected whole-line image (source line): corner
+    /// handles + alignment toolbar show for it.
+    img_sel: Option<usize>,
+    img_drag: Option<ImgDrag>,
+    /// Last corner-handle press (line, corner, time) for
+    /// double-click reset; egui's own double-click window
+    /// is tight and the press also moves the text cursor.
+    img_handle_press: Option<(usize, usize, f64)>,
+    img_toolbar_rect: Option<Rect>,
     qa_done: bool,
     ever_focused: bool,
     frame: u64,
     existing_cache: (u64, Arc<HashSet<String>>),
+}
+
+impl ContState {
+    /// Width to render an image at this frame: the drag
+    /// preview while its corner is being dragged, else the
+    /// width written in the Markdown.
+    fn img_preview_w(&self, img: &ImageInfo) -> Option<f32> {
+        if let Some(drag) = &self.img_drag {
+            if drag.src_line == img.src_line {
+                let delta = if drag.right_side { drag.acc_x } else { -drag.acc_x };
+                return Some((drag.start_w + delta).max(40.0));
+            }
+        }
+        img.width
+    }
 }
 
 impl Default for ContState {
@@ -2164,6 +2397,10 @@ impl Default for ContState {
             toolbar_latch: None,
             toolbar_rect: None,
             create_offer: None,
+            img_sel: None,
+            img_drag: None,
+            img_handle_press: None,
+            img_toolbar_rect: None,
             qa_done: false,
             ever_focused: false,
             frame: 0,
@@ -2283,13 +2520,26 @@ fn compose_body(prefix: &str, source: &str) -> String {
     }
 }
 
-/// Whole-line image display geometry: max column width,
-/// natural size never upscaled, height capped, caption
-/// below the image (4px gap + one caption line).
-/// Returns (image width, image height, total row height).
-fn whole_image_geometry(size: [usize; 2], column_w: f32, has_caption: bool) -> (f32, f32, f32) {
+/// Whole-line image display geometry: explicit width
+/// (clamped to the column) or natural size never upscaled
+/// past the column; Full spans the column width; height
+/// capped, proportions always kept; caption below the
+/// image (4px gap + one caption line).
+/// Returns (width, height, total row height, x offset).
+fn whole_image_geometry(
+    size: [usize; 2],
+    column_w: f32,
+    has_caption: bool,
+    width: Option<f32>,
+    align: ImgAlign,
+) -> (f32, f32, f32, f32) {
     let (nw, nh) = (size[0].max(1) as f32, size[1].max(1) as f32);
-    let mut w = nw.min(column_w.max(1.0));
+    let col = column_w.max(1.0);
+    let mut w = match (align, width) {
+        (ImgAlign::Full, _) => col,
+        (_, Some(want)) => want.clamp(40.0, col),
+        (_, None) => nw.min(col),
+    };
     let mut h = nh * w / nw;
     if h > IMAGE_MAX_H {
         h = IMAGE_MAX_H;
@@ -2300,7 +2550,12 @@ fn whole_image_geometry(size: [usize; 2], column_w: f32, has_caption: bool) -> (
     } else {
         0.0
     };
-    (w, h, h + caption)
+    let x = match align {
+        ImgAlign::Centre => ((col - w) / 2.0).max(0.0),
+        ImgAlign::Right => (col - w).max(0.0),
+        ImgAlign::Left | ImgAlign::Full => 0.0,
+    };
+    (w, h, h + caption, x)
 }
 
 fn layout_job(
@@ -2872,6 +3127,8 @@ impl SutraApp {
         typing: bool,
     ) {
         self.cont.toolbar_latch = None;
+        self.cont.img_sel = None;
+        self.cont.img_drag = None;
         if new_source != self.cont.source {
             let before = std::mem::replace(&mut self.cont.source, new_source);
             self.cont_push_undo(before, sel.0, typing);
@@ -3652,10 +3909,12 @@ impl SutraApp {
             if let Some((_, size)) =
                 resolved.and_then(|rel| self.image_texture(&rel, (1360, 720)))
             {
-                let (_, _, total) = whole_image_geometry(
+                let (_, _, total, _) = whole_image_geometry(
                     size,
                     text_w,
-                    !img.alt.trim().is_empty(),
+                    !img.caption.trim().is_empty(),
+                    self.cont.img_preview_w(img),
+                    img.align,
                 );
                 image_boosts.push((img.disp.clone(), total - IMAGE_ROW_H));
             }
@@ -3681,6 +3940,12 @@ impl SutraApp {
                 bottom: 0.0,
             })
             .show(ui, |ui| {
+                // egui paints its cursor at full row height
+                // (image-row tall beside images); hide it and
+                // paint our own 1.5px / 1.2x-font cursor
+                // below. Scoped to this editor ui only.
+                ui.visuals_mut().text_cursor.stroke =
+                    Stroke::new(1.5, egui::Color32::TRANSPARENT);
                 let out = egui::TextEdit::multiline(&mut self.cont.disp_text)
                     .id(editor_id)
                     // Tab/Shift+Tab indent here; without the
@@ -3807,6 +4072,50 @@ impl SutraApp {
                 tokens::TYPE_UI.font_id(),
                 pal.accent,
             );
+        }
+
+        // ---- own text cursor ----
+        // 1.5px wide, 1.2x the font size at the cursor,
+        // centred vertically in the row — correct in
+        // headings, lists, tables, code and beside inline
+        // images (never image-sized). Gentle fade blink;
+        // solid while typing.
+        if ctx.memory(|m| m.focused()) == Some(editor_id) && !self.cont.composing {
+            if let Some(range) = egui::text_edit::TextEditState::load(&ctx, editor_id)
+                .and_then(|st| st.cursor.char_range())
+            {
+                if range.primary.index == range.secondary.index {
+                    let idx = range.primary.index;
+                    if let Some(rect) = char_rect(&galley, galley_pos, idx) {
+                        let styles = &self.cont.disp.styles;
+                        let font_size = styles
+                            .get(idx.min(styles.len().saturating_sub(1)))
+                            .map(|st| style_font(*st).size)
+                            .unwrap_or(tokens::TYPE_BODY.size);
+                        let h = cursor_height(font_size);
+                        let cy = rect.center().y;
+                        let typing = self
+                            .cont
+                            .last_typing_push
+                            .is_some_and(|t| t.elapsed().as_secs_f32() < 0.7);
+                        let alpha = if typing {
+                            1.0
+                        } else {
+                            let t = ctx.input(|i| i.time) as f32;
+                            0.55 + 0.45 * (t * std::f32::consts::TAU / 1.4).cos()
+                        };
+                        let color = pal.text.gamma_multiply(alpha.clamp(0.1, 1.0));
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left(), cy - h / 2.0),
+                                egui::pos2(rect.left(), cy + h / 2.0),
+                            ],
+                            Stroke::new(1.5, color),
+                        );
+                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
         }
 
         // ---- overlays ----
@@ -4399,6 +4708,58 @@ impl SutraApp {
         let clip = ui.clip_rect();
         let pointer = ctx.pointer_latest_pos();
 
+        // ---- trim reserve-boost paint artifacts ----
+        // A line whose raw form wraps taller reserves the
+        // extra height; egui then stretches inline-code
+        // backgrounds and drops link underlines to the
+        // bottom of the tall row. Cover the excess below
+        // the text and repaint the underline under it.
+        {
+            let styles = self.cont.disp.styles.clone();
+            let mut i = 0;
+            while i < styles.len() {
+                let sty = styles[i];
+                if !(sty.code || sty.link || sty.missing) || sty.fence {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i + 1;
+                while j < styles.len() && styles[j] == sty {
+                    j += 1;
+                }
+                if let (Some(a), Some(b)) = (
+                    char_rect(galley, galley_pos, i),
+                    char_rect(galley, galley_pos, j - 1),
+                ) {
+                    if (a.top() - b.top()).abs() < 0.5
+                        && a.height() > tokens::TYPE_BODY.line_height + 4.0
+                        && a.bottom() >= clip.top()
+                        && a.top() <= clip.bottom()
+                    {
+                        let text_bottom = a.top() + 21.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                egui::pos2(a.left() - 2.0, text_bottom),
+                                egui::pos2(b.right() + 2.0, a.bottom() + 6.0),
+                            ),
+                            0.0,
+                            pal.workspace,
+                        );
+                        if sty.link {
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(a.left(), text_bottom - 1.0),
+                                    egui::pos2(b.right(), text_bottom - 1.0),
+                                ],
+                                Stroke::new(1.0, pal.accent),
+                            );
+                        }
+                    }
+                }
+                i = j;
+            }
+        }
+
         // ---- heading/toggle fold chevrons (reserved slot) ----
         let mut fold_toggle: Option<String> = None;
         for h in &self.cont.disp.headings {
@@ -4624,6 +4985,40 @@ impl SutraApp {
         }
 
         // ---- images (whole-line row + inline segment) ----
+        // Whole-line images are selectable: corner handles
+        // resize (proportions kept, max column width, width
+        // shown while dragging, double-click a handle for
+        // original/column width) and an alignment toolbar
+        // on its own line above the image offers
+        // Left/Centre/Right/Full/Replace/Delete.
+        #[derive(Clone, Copy)]
+        enum ImgAction {
+            Select(usize),
+            Resize(usize, f32),
+            ResetWidth(usize),
+            Align(usize, ImgAlign),
+            Replace(usize),
+            Delete(usize),
+        }
+        let mut img_action: Option<ImgAction> = None;
+        let mut selected_draw: Option<Rect> = None;
+        // QA hook: SUTRA_QA_SELECT_IMAGE=1 selects the first
+        // whole-line image once (handles/toolbar proof).
+        if self.cont.img_sel.is_none()
+            && std::env::var("SUTRA_QA_SELECT_IMAGE").as_deref() == Ok("1")
+        {
+            let done_id = egui::Id::new("qa_select_image");
+            if !ctx.data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                ctx.data_mut(|d| d.insert_temp(done_id, true));
+                self.cont.img_sel = self
+                    .cont
+                    .disp
+                    .images
+                    .iter()
+                    .find(|i| i.whole)
+                    .map(|i| i.src_line);
+            }
+        }
         let cursor_line = self.cont.disp.cursor_line;
         for img in &self.cont.disp.images.clone() {
             if img.src_line == cursor_line {
@@ -4656,6 +5051,7 @@ impl SutraApp {
             let texture = resolved
                 .as_ref()
                 .and_then(|rel| self.image_texture(rel, (1360, 720)));
+            let mut draw_rect: Option<Rect> = None;
             match texture {
                 Some((tex, size)) => {
                     // 8px radius via a textured rounded rect.
@@ -4675,24 +5071,34 @@ impl SutraApp {
                     if img.whole {
                         // Own line, max column width, caption
                         // BELOW the image (Part 4).
-                        let (w, h, _) = whole_image_geometry(
+                        let (w, h, _, x_off) = whole_image_geometry(
                             size,
                             text_w,
-                            !img.alt.trim().is_empty(),
+                            !img.caption.trim().is_empty(),
+                            self.cont.img_preview_w(img),
+                            img.align,
                         );
                         let draw = Rect::from_min_size(
-                            row.min,
+                            egui::pos2(row.left() + x_off, row.top()),
                             egui::vec2(w, h),
                         );
                         paint_rounded(ui, draw);
-                        if !img.alt.trim().is_empty() {
+                        draw_rect = Some(draw);
+                        if !img.caption.trim().is_empty() {
+                            // Caption follows the alignment.
+                            let (cx, anchor) = match img.align {
+                                ImgAlign::Centre => {
+                                    (draw.center().x, egui::Align2::CENTER_TOP)
+                                }
+                                ImgAlign::Right => {
+                                    (draw.right(), egui::Align2::RIGHT_TOP)
+                                }
+                                _ => (draw.left(), egui::Align2::LEFT_TOP),
+                            };
                             ui.painter().with_clip_rect(row).text(
-                                egui::pos2(
-                                    row.left(),
-                                    draw.bottom() + tokens::S1,
-                                ),
-                                egui::Align2::LEFT_TOP,
-                                &img.alt,
+                                egui::pos2(cx, draw.bottom() + tokens::S1),
+                                anchor,
+                                &img.caption,
                                 tokens::TYPE_CAPTION.font_id(),
                                 pal.meta,
                             );
@@ -4721,18 +5127,21 @@ impl SutraApp {
                 }
                 None => {
                     let label = if !img.whole {
-                        format!("{} (missing)", img.alt)
+                        format!("{} (missing)", img.caption)
                     } else if img.dest.contains("://") {
-                        format!("External image: {}", img.alt)
+                        format!("External image: {}", img.caption)
                     } else if resolved.is_some() {
-                        format!("Image: {} (loading or missing)", img.alt)
+                        format!("Image: {} (loading or missing)", img.caption)
                     } else {
-                        format!("Image: {}", img.alt)
+                        format!("Image: {}", img.caption)
                     };
                     let chip = Rect::from_min_size(
                         row.min + egui::vec2(0.0, tokens::S2),
                         egui::vec2(row.width().min(420.0), tokens::CONTROL_H),
                     );
+                    if img.whole {
+                        draw_rect = Some(chip);
+                    }
                     ui.painter().rect_filled(chip, tokens::RADIUS_CONTROL, pal.surface);
                     ui.painter().rect_stroke(
                         chip,
@@ -4752,6 +5161,350 @@ impl SutraApp {
                         pal.secondary,
                     );
                 }
+            }
+            // ---- whole-line image selection / handles ----
+            if img.whole {
+                if let Some(draw) = draw_rect {
+                    let selected = self.cont.img_sel == Some(img.src_line);
+                    if selected {
+                        selected_draw = Some(draw);
+                    }
+                    let body = ui.interact(
+                        draw,
+                        egui::Id::new(("cont_img", img.src_line)),
+                        Sense::click(),
+                    );
+                    if body.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    // Select on press, not release: the
+                    // press already moves the TextEdit cursor
+                    // onto the image line, which would swap
+                    // the image for raw Markdown before a
+                    // release-click could fire.
+                    let pressed_here = ctx.input(|i| {
+                        i.pointer.button_pressed(egui::PointerButton::Primary)
+                    }) && pointer.is_some_and(|pos| draw.contains(pos));
+                    // Also when already selected: a press on
+                    // a corner handle must not move the cursor
+                    // onto the image line (raw Markdown would
+                    // replace the image mid-double-click).
+                    if pressed_here || (body.clicked() && !selected) {
+                        img_action = Some(ImgAction::Select(img.src_line));
+                    }
+                    if selected {
+                        ui.painter().rect_stroke(
+                            draw.expand(1.0),
+                            tokens::IMAGE_RADIUS,
+                            Stroke::new(1.5, pal.accent),
+                        );
+                        // Corner handles.
+                        let corners = [
+                            (draw.left_top(), false, egui::CursorIcon::ResizeNwSe),
+                            (draw.right_top(), true, egui::CursorIcon::ResizeNeSw),
+                            (draw.left_bottom(), false, egui::CursorIcon::ResizeNeSw),
+                            (draw.right_bottom(), true, egui::CursorIcon::ResizeNwSe),
+                        ];
+                        for (ci, (corner, right_side, cursor)) in
+                            corners.into_iter().enumerate()
+                        {
+                            let handle = Rect::from_center_size(
+                                corner,
+                                egui::vec2(14.0, 14.0),
+                            );
+                            let resp = ui.interact(
+                                handle,
+                                egui::Id::new(("cont_img_handle", img.src_line, ci)),
+                                Sense::click_and_drag(),
+                            );
+                            if resp.hovered() || resp.dragged() {
+                                ctx.set_cursor_icon(cursor);
+                            }
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(corner, egui::vec2(10.0, 10.0)),
+                                2.0,
+                                pal.elevated,
+                            );
+                            ui.painter().rect_stroke(
+                                Rect::from_center_size(corner, egui::vec2(10.0, 10.0)),
+                                2.0,
+                                Stroke::new(1.5, pal.accent),
+                            );
+                            let pressed_handle = ctx.input(|i| {
+                                i.pointer
+                                    .button_pressed(egui::PointerButton::Primary)
+                            }) && pointer.is_some_and(|pos| handle.contains(pos));
+                            if pressed_handle {
+                                let now = ctx.input(|i| i.time);
+                                let double = matches!(
+                                    self.cont.img_handle_press,
+                                    Some((l, c, t))
+                                        if l == img.src_line && c == ci && now - t < 0.45
+                                );
+                                if double {
+                                    self.cont.img_handle_press = None;
+                                    img_action =
+                                        Some(ImgAction::ResetWidth(img.src_line));
+                                } else {
+                                    self.cont.img_handle_press =
+                                        Some((img.src_line, ci, now));
+                                }
+                            }
+                            if resp.drag_started() {
+                                self.cont.img_drag = Some(ImgDrag {
+                                    src_line: img.src_line,
+                                    start_w: draw.width(),
+                                    acc_x: 0.0,
+                                    right_side,
+                                });
+                            }
+                            if resp.dragged() {
+                                if let Some(drag) = &mut self.cont.img_drag {
+                                    if drag.src_line == img.src_line {
+                                        drag.acc_x += resp.drag_delta().x;
+                                        ctx.request_repaint();
+                                    }
+                                }
+                            }
+                            if resp.drag_stopped() {
+                                if let Some(drag) = self.cont.img_drag.take() {
+                                    let delta = if drag.right_side {
+                                        drag.acc_x
+                                    } else {
+                                        -drag.acc_x
+                                    };
+                                    let new_w =
+                                        (drag.start_w + delta).clamp(40.0, text_w);
+                                    img_action =
+                                        Some(ImgAction::Resize(img.src_line, new_w));
+                                }
+                            }
+                        }
+                        // Width label while dragging.
+                        if let Some(drag) = &self.cont.img_drag {
+                            if drag.src_line == img.src_line {
+                                let delta = if drag.right_side {
+                                    drag.acc_x
+                                } else {
+                                    -drag.acc_x
+                                };
+                                let w = (drag.start_w + delta).clamp(40.0, text_w);
+                                let label = format!("{} px", w.round() as i64);
+                                let pill = Rect::from_center_size(
+                                    egui::pos2(draw.center().x, draw.bottom() - 16.0),
+                                    egui::vec2(72.0, 24.0),
+                                );
+                                ui.painter().rect_filled(
+                                    pill,
+                                    tokens::RADIUS_CONTROL,
+                                    pal.elevated,
+                                );
+                                ui.painter().text(
+                                    pill.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    tokens::TYPE_CAPTION.font_id(),
+                                    pal.text,
+                                );
+                            }
+                        }
+                        // Alignment toolbar on its own line
+                        // above the image (below when there is
+                        // no room above).
+                        let bar_w = 430.0_f32.min(text_w);
+                        let bar_x = draw
+                            .left()
+                            .min(galley_pos.x + text_w - bar_w)
+                            .max(galley_pos.x);
+                        let bar_y = if draw.top() - 44.0 >= clip.top() {
+                            draw.top() - 44.0
+                        } else {
+                            draw.bottom() + tokens::S2
+                        };
+                        let mut toolbar_action: Option<ImgAction> = None;
+                        let rect = popover(
+                            &ctx,
+                            pal,
+                            "lifeos_cont_img_toolbar",
+                            egui::pos2(bar_x, bar_y),
+                            bar_w,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens::S1;
+                                    for (label, align) in [
+                                        ("Left", ImgAlign::Left),
+                                        ("Centre", ImgAlign::Centre),
+                                        ("Right", ImgAlign::Right),
+                                        ("Full", ImgAlign::Full),
+                                    ] {
+                                        if crate::components::chip_button(
+                                            ui,
+                                            pal,
+                                            label,
+                                            img.align == align,
+                                            None,
+                                        )
+                                        .clicked()
+                                        {
+                                            toolbar_action =
+                                                Some(ImgAction::Align(img.src_line, align));
+                                        }
+                                    }
+                                    if crate::components::ghost_button(ui, pal, "Replace")
+                                        .clicked()
+                                    {
+                                        toolbar_action =
+                                            Some(ImgAction::Replace(img.src_line));
+                                    }
+                                    if crate::components::ghost_button(ui, pal, "Delete")
+                                        .clicked()
+                                    {
+                                        toolbar_action =
+                                            Some(ImgAction::Delete(img.src_line));
+                                    }
+                                });
+                            },
+                        );
+                        self.cont.img_toolbar_rect = Some(rect);
+                        if toolbar_action.is_some() {
+                            img_action = toolbar_action;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Image actions (applied after the paint loop).
+        if let Some(action) = img_action {
+            let line = match action {
+                ImgAction::Select(l)
+                | ImgAction::Resize(l, _)
+                | ImgAction::ResetWidth(l)
+                | ImgAction::Align(l, _)
+                | ImgAction::Replace(l)
+                | ImgAction::Delete(l) => l,
+            };
+            if let Some(img) = self
+                .cont
+                .disp
+                .images
+                .iter()
+                .find(|i| i.src_line == line && i.whole)
+                .cloned()
+            {
+                match action {
+                    ImgAction::Select(_) => {
+                        self.cont.img_sel = Some(line);
+                        // Keep the cursor where it was: the
+                        // click selects the image, it does not
+                        // move into its raw Markdown line.
+                        self.cont_rebuild(&ctx, src_primary, src_primary);
+                        ctx.memory_mut(|m| {
+                            m.request_focus(egui::Id::new(EDITOR_ID))
+                        });
+                        return;
+                    }
+                    ImgAction::Resize(_, new_w) => {
+                        let align = if img.align == ImgAlign::Full {
+                            ImgAlign::Left
+                        } else {
+                            img.align
+                        };
+                        let new_source = rewrite_image(
+                            &self.cont.source,
+                            &img,
+                            &img.caption,
+                            align,
+                            Some(new_w),
+                            &img.dest,
+                        );
+                        self.cont_apply(&ctx, new_source, (src_primary, src_primary), false);
+                        self.cont.img_sel = Some(line);
+                        return;
+                    }
+                    ImgAction::ResetWidth(_) => {
+                        let new_source = rewrite_image(
+                            &self.cont.source,
+                            &img,
+                            &img.caption,
+                            img.align,
+                            None,
+                            &img.dest,
+                        );
+                        self.cont_apply(&ctx, new_source, (src_primary, src_primary), false);
+                        self.cont.img_sel = Some(line);
+                        return;
+                    }
+                    ImgAction::Align(_, align) => {
+                        let new_source = rewrite_image(
+                            &self.cont.source,
+                            &img,
+                            &img.caption,
+                            align,
+                            img.width,
+                            &img.dest,
+                        );
+                        self.cont_apply(&ctx, new_source, (src_primary, src_primary), false);
+                        self.cont.img_sel = Some(line);
+                        return;
+                    }
+                    ImgAction::Replace(_) => {
+                        if let Some(dest) = self.cont_pick_image_link() {
+                            let new_source = rewrite_image(
+                                &self.cont.source,
+                                &img,
+                                &img.caption,
+                                img.align,
+                                img.width,
+                                &dest,
+                            );
+                            self.cont_apply(
+                                &ctx,
+                                new_source,
+                                (src_primary, src_primary),
+                                false,
+                            );
+                            self.cont.img_sel = Some(line);
+                        }
+                        return;
+                    }
+                    ImgAction::Delete(_) => {
+                        let chars: Vec<char> = self.cont.source.chars().collect();
+                        let mut end = img.src.end.min(chars.len());
+                        if end < chars.len() && chars[end] == '\n' {
+                            end += 1;
+                        }
+                        let mut new_source: String =
+                            chars[..img.src.start.min(chars.len())].iter().collect();
+                        new_source.extend(chars[end..].iter());
+                        self.cont.img_sel = None;
+                        self.cont_apply(
+                            &ctx,
+                            new_source,
+                            (img.src.start, img.src.start),
+                            false,
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        // Esc or a click outside the selected image and its
+        // toolbar deselects.
+        if self.cont.img_sel.is_some() {
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let clicked_outside = ctx.input(|i| {
+                i.pointer.button_clicked(egui::PointerButton::Primary)
+            }) && pointer.is_some_and(|pos| {
+                !selected_draw.is_some_and(|r| r.expand(8.0).contains(pos))
+                    && !self
+                        .cont
+                        .img_toolbar_rect
+                        .is_some_and(|r| r.contains(pos))
+            });
+            if esc || clicked_outside {
+                self.cont.img_sel = None;
+                self.cont.img_drag = None;
             }
         }
 
@@ -5442,12 +6195,100 @@ mod tests {
         assert_eq!(marker_x, vec![0.0, 24.0, 48.0, 0.0], "{rows:?}");
         // Whole-image geometry: max column width, caption
         // below; small images never upscale; height cap.
-        assert_eq!(whole_image_geometry([1360, 720], 680.0, true), (680.0, 360.0, 380.0));
-        assert_eq!(whole_image_geometry([200, 100], 680.0, false), (200.0, 100.0, 100.0));
-        let (w, h, _) = whole_image_geometry([600, 1200], 680.0, false);
+        assert_eq!(
+            whole_image_geometry([1360, 720], 680.0, true, None, ImgAlign::Left),
+            (680.0, 360.0, 380.0, 0.0)
+        );
+        assert_eq!(
+            whole_image_geometry([200, 100], 680.0, false, None, ImgAlign::Left),
+            (200.0, 100.0, 100.0, 0.0)
+        );
+        let (w, h, _, _) =
+            whole_image_geometry([600, 1200], 680.0, false, None, ImgAlign::Left);
         assert_eq!((w, h), (240.0, 480.0));
+        // Explicit width keeps proportions, clamps to the
+        // column; alignment offsets within the column.
+        assert_eq!(
+            whole_image_geometry([800, 400], 680.0, false, Some(400.0), ImgAlign::Centre),
+            (400.0, 200.0, 200.0, 140.0)
+        );
+        assert_eq!(
+            whole_image_geometry([800, 400], 680.0, false, Some(900.0), ImgAlign::Right),
+            (680.0, 340.0, 340.0, 0.0)
+        );
+        // Full spans the column even for a small image.
+        assert_eq!(
+            whole_image_geometry([200, 100], 680.0, false, None, ImgAlign::Full),
+            (680.0, 340.0, 340.0, 0.0)
+        );
         // Inline image stretches its line to 40px at most.
         assert_eq!(INLINE_IMAGE_H, 40.0);
+        // Cursor is 1.2x the font, never row height.
+        assert!((cursor_height(16.0) - 19.2).abs() < 0.01);
+        assert!((cursor_height(24.0) - 28.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn image_params_embed_and_rewrite() {
+        // Obsidian-style parameters in the alt text.
+        assert_eq!(
+            parse_image_alt("My caption|center|400"),
+            ("My caption".to_string(), ImgAlign::Centre, Some(400.0))
+        );
+        assert_eq!(
+            parse_image_alt("caption|400"),
+            ("caption".to_string(), ImgAlign::Left, Some(400.0))
+        );
+        assert_eq!(
+            parse_image_alt("just a caption"),
+            ("just a caption".to_string(), ImgAlign::Left, None)
+        );
+        assert_eq!(
+            parse_image_alt("right|300x200"),
+            ("".to_string(), ImgAlign::Right, Some(300.0))
+        );
+        assert_eq!(format_image_alt("cap", ImgAlign::Centre, Some(400.0)), "cap|center|400");
+        assert_eq!(format_image_alt("cap", ImgAlign::Left, None), "cap");
+        assert_eq!(format_image_alt("cap", ImgAlign::Full, Some(400.0)), "cap|full");
+
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        // Whole-line Markdown image with parameters.
+        let src = "Before\n\n![Diagram|center|400](assets/d.png)\n\nAfter";
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        assert_eq!(d.images.len(), 1);
+        let img = &d.images[0];
+        assert!(img.whole && !img.embed);
+        assert_eq!(img.caption, "Diagram");
+        assert_eq!(img.align, ImgAlign::Centre);
+        assert_eq!(img.width, Some(400.0));
+        // Rewrite touches only the image line.
+        let out = rewrite_image(src, img, "Diagram", ImgAlign::Right, Some(300.0), "assets/d.png");
+        assert_eq!(out, "Before\n\n![Diagram|right|300](assets/d.png)\n\nAfter");
+        // Double-click reset: width cleared, caption kept.
+        let out = rewrite_image(src, img, "Diagram", ImgAlign::Left, None, "assets/d.png");
+        assert_eq!(out, "Before\n\n![Diagram](assets/d.png)\n\nAfter");
+
+        // Embed form parses and keeps its form on rewrite.
+        let src2 = "Text\n![[assets/cat.png|Cat|center|320]]\nEnd";
+        let d2 = build_display(src2, 0, &opts(&folded, &existing));
+        assert_eq!(d2.images.len(), 1);
+        let img2 = &d2.images[0];
+        assert!(img2.whole && img2.embed);
+        assert_eq!(img2.dest, "assets/cat.png");
+        assert_eq!(img2.caption, "Cat");
+        assert_eq!(img2.width, Some(320.0));
+        let out2 = rewrite_image(src2, img2, "Cat", ImgAlign::Full, None, "assets/cat.png");
+        assert_eq!(out2, "Text\n![[assets/cat.png|Cat|full]]\nEnd");
+        // Plain embed, no parameters.
+        let d3 = build_display("![[assets/cat.png]]", 99, &opts(&folded, &existing));
+        assert_eq!(d3.images.len(), 1);
+        assert_eq!(d3.images[0].caption, "");
+        // Inline embed inside a paragraph.
+        let d4 = build_display("a ![[assets/cat.png|200]] b", 99, &opts(&folded, &existing));
+        assert_eq!(d4.images.len(), 1);
+        assert!(!d4.images[0].whole);
+        assert_eq!(d4.images[0].width, Some(200.0));
     }
 
     #[test]

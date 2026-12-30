@@ -4,6 +4,27 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — v0.1.7 editor: image resize/align, cursor (2026-12-30)
+
+- Whole-line images are selectable: corner handles resize
+  with proportions kept, max column width, width shown
+  while dragging ("300 px"), double-click a handle back
+  to original/column width. Alignment toolbar on its own
+  line above the image: Left / Centre / Right / Full /
+  Replace / Delete; the caption follows the alignment.
+- Saved in Obsidian format `![caption|center|400](path)`;
+  only the image line is rewritten, other lines stay
+  byte-identical. `![[image]]` embeds render too and keep
+  their form (`![[path|caption|right|300]]`).
+- Text cursor is 1.5px wide and 1.2x the font size,
+  centred vertically — in headings, lists, tables, code
+  and beside inline images, never image-row tall. Gentle
+  fade blink, solid while typing.
+- Fixed reserve-height paint artifacts: inline-code
+  backgrounds no longer stretch into tall black blocks
+  and link underlines sit under the link text on lines
+  whose raw form wraps taller.
+
 ## Unreleased — v0.1.7 Part A: calendar fixes (2026-12-30)
 
 - Right Calendar header: month left, arrows + "..." right
