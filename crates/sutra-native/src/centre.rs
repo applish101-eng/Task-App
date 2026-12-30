@@ -1840,6 +1840,7 @@ impl SutraApp {
             self.toggle_task(&id, done);
         }
         for id in opens {
+            self.todo_selected = Some(id.clone());
             self.open_card_detail(&id);
         }
         for (id, title) in deletes {
@@ -2071,8 +2072,86 @@ impl SutraApp {
         let mut opens: Vec<String> = Vec::new();
         let mut deletes: Vec<(String, String)> = Vec::new();
         let mut duplicates: Vec<String> = Vec::new();
+        let mut ctrl_clicks: Vec<String> = Vec::new();
+        let mut bulk_move: Option<String> = None;
+        let mut bulk_delete = false;
+        let mut bulk_clear = false;
         let mut add = false;
         let mut completed_toggled = false;
+
+        // Selection parity with All notes (Part C item 4):
+        // arrows move, Enter opens, Delete asks first,
+        // Ctrl+click multi-selects, Ctrl+A selects visible.
+        // Keys only when no text field/drawer/modal owns them.
+        self.todo_checked.retain(|id| rows.iter().any(|r| &r.id == id));
+        let visible_ids: Vec<String> = [
+            TaskGroup::Overdue,
+            TaskGroup::Today,
+            TaskGroup::Upcoming,
+            TaskGroup::NoDate,
+            TaskGroup::Completed,
+        ]
+        .iter()
+        .filter(|g| {
+            if **g == TaskGroup::Completed {
+                self.task_filter != 1 && completed_open
+            } else {
+                self.task_filter != 2
+            }
+        })
+        .flat_map(|g| {
+            rows.iter()
+                .filter(move |r| r.group == *g)
+                .map(|r| r.id.clone())
+        })
+        .collect();
+        let keys_free = ui.ctx().memory(|m| m.focused().is_none())
+            && self.open_card.is_none()
+            && self.creating_card.is_none()
+            && !self.settings_open
+            && !self.search_open;
+        if keys_free && !visible_ids.is_empty() {
+            let (down, up, enter, delete, select_all) = ui.ctx().input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+                )
+            });
+            if select_all {
+                self.todo_checked = visible_ids.iter().cloned().collect();
+            }
+            let cur = self
+                .todo_selected
+                .as_ref()
+                .and_then(|id| visible_ids.iter().position(|v| v == id));
+            if down || up {
+                let next = match (cur, down) {
+                    (None, _) => 0,
+                    (Some(i), true) => (i + 1).min(visible_ids.len() - 1),
+                    (Some(i), false) => i.saturating_sub(1),
+                };
+                self.todo_selected = Some(visible_ids[next].clone());
+            }
+            if enter {
+                if let Some(id) = self.todo_selected.clone() {
+                    if visible_ids.contains(&id) {
+                        opens.push(id);
+                    }
+                }
+            }
+            if delete {
+                if !self.todo_checked.is_empty() {
+                    bulk_delete = true;
+                } else if let Some(id) = self.todo_selected.clone() {
+                    if let Some(row) = rows.iter().find(|r| r.id == id) {
+                        deletes.push((row.id.clone(), row.title.clone()));
+                    }
+                }
+            }
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -2159,6 +2238,41 @@ impl SutraApp {
                                     add = true;
                                 }
                             });
+                            // Bulk bar for Ctrl+click selection,
+                            // same pattern as All notes.
+                            if !self.todo_checked.is_empty() {
+                                ui.add_space(tokens::S3);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} selected",
+                                            self.todo_checked.len()
+                                        ))
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(pal.text),
+                                    );
+                                    let columns = self.board_columns.clone();
+                                    ui.menu_button("Move to…", |ui| {
+                                        for col in &columns {
+                                            if ui.button(&col.name).clicked() {
+                                                bulk_move = Some(col.id.clone());
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                    if components::ghost_button(ui, &pal, "Delete…")
+                                        .clicked()
+                                    {
+                                        bulk_delete = true;
+                                    }
+                                    if components::ghost_button(ui, &pal, "Clear")
+                                        .clicked()
+                                    {
+                                        bulk_clear = true;
+                                    }
+                                });
+                            }
                             ui.add_space(tokens::S6);
 
                             if rows.is_empty() {
@@ -2316,7 +2430,10 @@ impl SutraApp {
                                     |ui| {
                                 for row in group_rows {
                                     let meta = row.due.as_deref().and_then(due_label);
-                                    let action = components::task_row_due(
+                                    let selected = self.todo_checked.contains(&row.id)
+                                        || self.todo_selected.as_deref()
+                                            == Some(row.id.as_str());
+                                    let action = components::task_row_due_selected(
                                         ui,
                                         &pal,
                                         &row.id,
@@ -2328,11 +2445,14 @@ impl SutraApp {
                                             row.due.as_deref(),
                                             &today_iso,
                                         ),
+                                        selected,
                                     );
                                     if let Some(new_done) = action.toggle {
                                         toggles.push((row.id.clone(), new_done));
                                     }
-                                    if action.open {
+                                    if action.open && action.ctrl {
+                                        ctrl_clicks.push(row.id.clone());
+                                    } else if action.open {
                                         opens.push(row.id.clone());
                                     }
                                     if action.delete {
@@ -2381,6 +2501,37 @@ impl SutraApp {
         }
         for id in duplicates {
             self.duplicate_todo(&id);
+        }
+        for id in ctrl_clicks {
+            if !self.todo_checked.remove(&id) {
+                self.todo_checked.insert(id.clone());
+            }
+            self.todo_selected = Some(id);
+        }
+        if bulk_clear {
+            self.todo_checked.clear();
+        }
+        if let Some(col_id) = bulk_move {
+            let ids: Vec<String> = self.todo_checked.iter().cloned().collect();
+            if let Some(db) = &self.db {
+                for task_id in &ids {
+                    if let Some(card) =
+                        self.board_cards.iter().find(|c| &c.task_id == task_id)
+                    {
+                        let _ = db.move_card(&card.card_id, &col_id, usize::MAX);
+                    }
+                }
+            }
+            self.todo_checked.clear();
+            self.reload_board();
+            self.reload_tasks();
+        }
+        if bulk_delete && !self.todo_checked.is_empty() {
+            self.pending_delete_todos = rows
+                .iter()
+                .filter(|r| self.todo_checked.contains(&r.id))
+                .map(|r| (r.id.clone(), r.title.clone()))
+                .collect();
         }
     }
 }

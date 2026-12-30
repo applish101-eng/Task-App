@@ -388,6 +388,15 @@ impl SutraApp {
                     .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
+                // Mid-glide: full saved width, clipped (no
+                // squeezed titles midway, Part C item 1).
+                let avail = ui.available_width();
+                let layout_w = (self.right_width - 2.0 * tokens::S3).max(avail);
+                if layout_w > avail + 0.5 {
+                    let clip = ui.clip_rect();
+                    ui.set_width(layout_w);
+                    ui.set_clip_rect(clip);
+                }
                 // Icon row (Round 5 B): only the panel
                 // switches (Today / Calendar / To Do / Timer)
                 // and collapse. View navigation lives on the

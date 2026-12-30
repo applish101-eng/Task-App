@@ -218,6 +218,16 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Ease in-out (smoothstep): change is spread evenly across
+/// the whole duration, so a 240ms fold shows distinct
+/// in-between frames at 30fps instead of jumping most of
+/// the way in frame one and crawling after (v0.1.7 Part C
+/// item 1 — cubic-out gave only 1-4 visible steps).
+pub fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Ease-out with a tiny overshoot (peak ≈1.04): only the tick
 /// pop and the kanban card drop settle may use this (§3).
 pub fn ease_out_back(t: f32) -> f32 {
@@ -271,12 +281,14 @@ pub struct TickPhases {
 pub fn tick_phases(t: f32, to_done: bool, mode: AnimMode) -> TickPhases {
     let t = t.clamp(0.0, 1.0);
     let lively = mode.movement();
-    // Draw 0–0.40, strike 0.30–0.60, hold, leave 0.65–0.80,
-    // arrive 0.80–1.00. Subtle switches at the midpoint with
-    // an opacity dip and no height change.
+    // Draw 0–0.35, strike 0.25–0.55, brief hold, leave
+    // 0.55–0.80 (row slides + gap closes), arrive 0.80–1.00.
+    // Each stage spans several 30fps frames so the tick,
+    // strike and move are all seen (Part C item 2). Subtle
+    // switches at the midpoint with an opacity dip.
     let switch_at = if lively { 0.80 } else { 0.50 };
-    let draw_fwd = ease_out((t / 0.40).clamp(0.0, 1.0));
-    let strike_fwd = ease_out(((t - 0.30) / 0.30).clamp(0.0, 1.0));
+    let draw_fwd = ease_in_out((t / 0.35).clamp(0.0, 1.0));
+    let strike_fwd = ease_in_out(((t - 0.25) / 0.30).clamp(0.0, 1.0));
     let (draw, strike) = if to_done {
         (draw_fwd, strike_fwd)
     } else {
@@ -291,13 +303,13 @@ pub fn tick_phases(t: f32, to_done: bool, mode: AnimMode) -> TickPhases {
         1.0
     };
     let (height_frac, opacity, slide_x, glow) = if lively {
-        if t < 0.65 {
+        if t < 0.55 {
             (1.0, 1.0, 0.0, 0.0)
         } else if t < switch_at {
-            let p = ease_out((t - 0.65) / (switch_at - 0.65));
+            let p = ease_in_out((t - 0.55) / (switch_at - 0.55));
             (1.0 - p, 1.0 - 0.6 * p, 24.0 * p, 0.0)
         } else {
-            let p = ease_out((t - switch_at) / (1.0 - switch_at));
+            let p = ease_in_out((t - switch_at) / (1.0 - switch_at));
             (p, 0.4 + 0.6 * p, 0.0, (1.0 - p) * 0.5)
         }
     } else if t < switch_at {
@@ -350,24 +362,37 @@ pub fn delete_phases(t: f32, mode: AnimMode) -> (f32, f32) {
 /// scaled by mode), ease-out. First sight snaps, so things
 /// never animate in merely for appearing. Off = instant.
 pub fn bool_t(ctx: &egui::Context, id: Id, target: bool, secs: f32) -> f32 {
+    bool_t_eased(ctx, id, target, secs, egui::emath::easing::cubic_out)
+}
+
+/// Fold progress: ease in-out so every in-between frame at
+/// 30fps is visibly different (Part C item 1).
+pub fn bool_t_fold(ctx: &egui::Context, id: Id, target: bool, secs: f32) -> f32 {
+    bool_t_eased(ctx, id, target, secs, egui::emath::easing::cubic_in_out)
+}
+
+fn bool_t_eased(
+    ctx: &egui::Context,
+    id: Id,
+    target: bool,
+    secs: f32,
+    easing: fn(f32) -> f32,
+) -> f32 {
     let m = mode(ctx);
     if !m.enabled() {
         // Keep egui's state in step (tiny time = snap) so
         // turning animations back up does not replay stale.
-        let _ = ctx.animate_bool_with_time_and_easing(
-            id,
-            target,
-            0.001,
-            egui::emath::easing::cubic_out,
-        );
+        let _ = ctx.animate_bool_with_time_and_easing(id, target, 0.001, easing);
         return if target { 1.0 } else { 0.0 };
     }
-    ctx.animate_bool_with_time_and_easing(
-        id,
-        target,
-        m.scaled(secs),
-        egui::emath::easing::cubic_out,
-    )
+    let v = ctx.animate_bool_with_time_and_easing(id, target, m.scaled(secs), easing);
+    // Frame pacing: while a fold/hover is mid-flight, keep
+    // repainting every frame so the recording/display never
+    // skips the in-between steps.
+    if v > 0.001 && v < 0.999 {
+        ctx.request_repaint();
+    }
+    v
 }
 
 #[derive(Clone, Copy)]
@@ -379,21 +404,24 @@ struct Glide {
 
 impl Glide {
     fn at(&self, now: f64, secs: f32, overshoot: bool) -> f32 {
-        if let Some(q) = qa_t() {
-            let e = if overshoot {
-                ease_out_back(q)
+        self.at_eased(now, secs, overshoot, false)
+    }
+
+    fn at_eased(&self, now: f64, secs: f32, overshoot: bool, in_out: bool) -> f32 {
+        let ease = |t: f32| {
+            if overshoot {
+                ease_out_back(t)
+            } else if in_out {
+                ease_in_out(t)
             } else {
-                ease_out(q)
-            };
-            return self.from + (self.to - self.from) * e;
+                ease_out(t)
+            }
+        };
+        if let Some(q) = qa_t() {
+            return self.from + (self.to - self.from) * ease(q);
         }
         let t = ((now - self.start) as f32 / secs).clamp(0.0, 1.0);
-        let e = if overshoot {
-            ease_out_back(t)
-        } else {
-            ease_out(t)
-        };
-        self.from + (self.to - self.from) * e
+        self.from + (self.to - self.from) * ease(t)
     }
 }
 
@@ -443,7 +471,7 @@ fn glide_inner(
             };
         } else if (st.to - target).abs() > f32::EPSILON {
             st = Glide {
-                from: st.at(now, scaled, overshoot),
+                from: st.at_eased(now, scaled, overshoot, travel),
                 to: target,
                 start: now,
             };
@@ -454,7 +482,7 @@ fn glide_inner(
     if !m.enabled() {
         return target;
     }
-    let v = state.at(now, scaled, overshoot);
+    let v = state.at_eased(now, scaled, overshoot, travel);
     if qa_t().is_none() && (v - target).abs() > 0.01 {
         ctx.request_repaint();
     }
@@ -748,10 +776,10 @@ pub fn collapse_t(ctx: &egui::Context, id: Id, open: bool) -> f32 {
     if !movement(ctx) {
         // Keep state in step so switching to Lively later
         // does not replay a stale fold.
-        let _ = bool_t(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS);
+        let _ = bool_t_fold(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS);
         return if open { 1.0 } else { 0.0 };
     }
-    bool_t(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS)
+    bool_t_fold(ctx, id.with("collapse"), open, tokens::MOTION_PANEL_SECS)
 }
 
 pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) -> bool {
@@ -759,7 +787,7 @@ pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) 
     if m == AnimMode::Subtle {
         if !open {
             // Keep bool state in step for a later Lively.
-            let _ = bool_t(ui.ctx(), id.with("collapse"), false, tokens::MOTION_PANEL_SECS);
+            let _ = bool_t_fold(ui.ctx(), id.with("collapse"), false, tokens::MOTION_PANEL_SECS);
             return false;
         }
         let e = enter_t(ui.ctx(), id.with("collapse_fade"), tokens::MOTION_PANEL_SECS);
@@ -769,7 +797,7 @@ pub fn collapsible(ui: &mut Ui, id: Id, open: bool, body: impl FnOnce(&mut Ui)) 
         });
         return true;
     }
-    let t = bool_t(ui.ctx(), id.with("collapse"), open, tokens::MOTION_PANEL_SECS);
+    let t = bool_t_fold(ui.ctx(), id.with("collapse"), open, tokens::MOTION_PANEL_SECS);
     if t <= 0.0 {
         return false;
     }
@@ -1132,6 +1160,32 @@ mod tests {
         assert!(ease_out(1.0 / 3.0) > 0.65);
         assert_eq!(ease_out(-1.0), 0.0);
         assert_eq!(ease_out(2.0), 1.0);
+    }
+
+    #[test]
+    fn fold_easing_spreads_change_across_frames() {
+        // At 30fps a 240ms fold samples t = 0, 1/7.2, ...
+        // Every step must move visibly (>2% of the travel),
+        // unlike cubic-out whose last steps are <1%.
+        let steps: Vec<f32> = (0..=7).map(|i| ease_in_out(i as f32 / 7.0)).collect();
+        assert!(steps.windows(2).all(|w| w[1] - w[0] > 0.02), "{steps:?}");
+        assert_eq!(ease_in_out(0.0), 0.0);
+        assert_eq!(ease_in_out(1.0), 1.0);
+        assert!((ease_in_out(0.5) - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn tick_stages_each_span_frames() {
+        // 450ms at 30fps ≈ 13 frames: draw, strike and the
+        // leaving slide must each change across several.
+        let at = |t: f32| tick_phases(t, true, AnimMode::Lively);
+        assert!(at(0.1).draw > 0.0 && at(0.1).draw < 1.0);
+        assert!(at(0.35).draw >= 0.99);
+        assert!(at(0.4).strike > 0.0 && at(0.4).strike < 1.0);
+        assert!(at(0.55).strike >= 0.99);
+        assert!(!at(0.6).switched && at(0.6).height_frac < 1.0);
+        assert!(at(0.6).slide_x > 0.0);
+        assert!(at(0.85).switched && at(0.85).height_frac > 0.0);
     }
 
     #[test]

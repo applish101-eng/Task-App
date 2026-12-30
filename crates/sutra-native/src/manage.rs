@@ -139,6 +139,8 @@ pub struct ManageState {
     pub edit_background: Option<(usize, String)>,
     pub new_background_name: String,
     pub confirm_empty_trash: bool,
+    /// Manage tab: 0 Trash, 1 Lists, 2 Layout, 3 Files and devices.
+    pub manage_tab: u8,
     pub confirm_delete_forever: Option<(String, String, String)>, // (source, id, title)
     pub message: Option<String>,
 }
@@ -306,7 +308,8 @@ impl SutraApp {
                 Ok(copy) => {
                     self.reload_tasks();
                     self.reload_board();
-                    self.push_undo(UndoAction::TrashTodo { id: copy, label: "Duplicated to-do".into() });
+                    let title = self.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()).unwrap_or_default();
+                    self.push_undo(UndoAction::TrashTodo { id: copy, label: format!("Duplicated to-do “{title}”") });
                 }
                 Err(e) => self.status = e.to_string(),
             }
@@ -342,17 +345,82 @@ impl SutraApp {
             ui.add_space(tokens::S2);
             ui.label(RichText::new(msg).size(tokens::TYPE_CAPTION.size).color(pal.accent));
         }
-        self.manage_trash(ui, pal);
-        self.manage_labels(ui, pal, "priority", "Priorities");
-        self.manage_labels(ui, pal, "category", "Event categories");
-        self.manage_presets(ui, pal);
-        self.manage_sidebar(ui, pal);
-        self.manage_panels(ui, pal);
-        self.manage_pinned_recent(ui, pal);
-        self.manage_vaults(ui, pal);
-        self.manage_backgrounds(ui, pal);
-        self.manage_attachments(ui, pal);
-        self.manage_devices(ui, pal);
+        // Split into four tabs instead of one long scroll
+        // (v0.1.7 Part C item 5).
+        ui.add_space(tokens::S3);
+        if let Some(idx) = components::segmented(
+            ui,
+            pal,
+            &["Trash", "Lists", "Layout", "Files and devices"],
+            self.manage.manage_tab as usize,
+        ) {
+            self.manage.manage_tab = idx as u8;
+        }
+        match self.manage.manage_tab {
+            1 => {
+                self.manage_labels(ui, pal, "priority", "Priorities");
+                self.manage_labels(ui, pal, "category", "Event categories");
+                self.manage_presets(ui, pal);
+            }
+            2 => {
+                self.manage_sidebar(ui, pal);
+                self.manage_panels(ui, pal);
+                self.manage_pinned_recent(ui, pal);
+            }
+            3 => {
+                self.manage_vaults(ui, pal);
+                self.manage_backgrounds(ui, pal);
+                self.manage_attachments(ui, pal);
+                self.manage_devices(ui, pal);
+            }
+            _ => {
+                self.manage_trash(ui, pal);
+            }
+        }
+    }
+
+    /// Fixed-width row label so the buttons after it line up
+    /// in a column down the section (Part C item 5). Long
+    /// names truncate with a tooltip.
+    fn row_label(&self, ui: &mut egui::Ui, pal: &Palette, text: &str, color: egui::Color32) {
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(200.0, tokens::CONTROL_H),
+            egui::Sense::hover(),
+        );
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: tokens::TYPE_UI.font_id(),
+                line_height: Some(tokens::TYPE_UI.line_height),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = 200.0 - tokens::S2;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = false;
+        job.wrap.overflow_character = Some('…');
+        let galley = ui.fonts(|f| f.layout_job(job));
+        ui.painter().galley(
+            egui::pos2(rect.left(), rect.center().y - tokens::TYPE_UI.line_height / 2.0),
+            galley,
+            color,
+        );
+        resp.on_hover_text(text);
+        let _ = pal;
+    }
+
+    /// "This device only" mark for things that do not sync
+    /// (Part C item 6).
+    fn device_only(&self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.label(
+            RichText::new("This device only — not synced to other devices.")
+                .size(tokens::TYPE_CAPTION.size)
+                .color(pal.muted),
+        );
+        ui.add_space(tokens::S2);
     }
 
     fn section(&self, ui: &mut egui::Ui, pal: &Palette, title: &str) {
@@ -376,7 +444,7 @@ impl SutraApp {
         for (name, is_folder) in &files {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
-                ui.label(RichText::new(format!("{} {}", if *is_folder { "Folder" } else { "File" }, name)).size(tokens::TYPE_UI.size).color(pal.text));
+                self.row_label(ui, pal, &format!("{} {}", if *is_folder { "Folder" } else { "File" }, name), pal.text);
                 if components::ghost_button(ui, pal, "Restore").clicked() {
                     let result = self.vault.as_ref().map(|v| v.restore_trash(name, ""));
                     match result {
@@ -395,7 +463,7 @@ impl SutraApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let kind_label = if item.kind == "todo" { "To-do" } else { "Event" };
-                ui.label(RichText::new(format!("{kind_label} {}", item.title)).size(tokens::TYPE_UI.size).color(pal.text));
+                self.row_label(ui, pal, &format!("{kind_label} {}", item.title), pal.text);
                 if components::ghost_button(ui, pal, "Restore").clicked() {
                     if let Some(db) = &self.db {
                         let _ = db.restore_trash_db(&item.kind, &item.id);
@@ -458,6 +526,7 @@ impl SutraApp {
 
     fn manage_labels(&mut self, ui: &mut egui::Ui, pal: &Palette, kind: &str, title: &str) {
         self.section(ui, pal, title);
+        self.device_only(ui, pal);
         let labels = self.db.as_ref().and_then(|db| db.list_labels(kind).ok()).unwrap_or_default();
         // + New
         ui.horizontal_wrapped(|ui| {
@@ -521,7 +590,7 @@ impl SutraApp {
                         }
                     }
                 } else {
-                    ui.label(RichText::new(&label.name).size(tokens::TYPE_UI.size).color(pal.text));
+                    self.row_label(ui, pal, &label.name, pal.text);
                     if components::ghost_button(ui, pal, "Edit").clicked() {
                         self.manage.edit_label = Some((label.id.clone(), kind.to_string(), label.name.clone()));
                     }
@@ -550,7 +619,7 @@ impl SutraApp {
                             }
                             self.manage.delete_label = None;
                             self.reload_tasks(); self.reload_board(); self.reload_events();
-                            self.push_undo(UndoAction::RestoreLabel { id: id.clone(), label: format!("Deleted {kind} {name}") });
+                            self.push_undo(UndoAction::RestoreLabel { id: id.clone(), label: format!("Deleted {kind} “{name}”") });
                         }
                     }
                     if components::ghost_button(ui, pal, "Cancel").clicked() {
@@ -563,6 +632,7 @@ impl SutraApp {
 
     fn manage_presets(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Timer presets");
+        self.device_only(ui, pal);
         let presets = self.db.as_ref().and_then(|db| db.list_timer_presets().ok()).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -610,7 +680,7 @@ impl SutraApp {
                         }
                     }
                 } else {
-                    ui.label(RichText::new(format!("{} — {} min", preset.name, preset.minutes)).size(tokens::TYPE_UI.size).color(pal.text));
+                    self.row_label(ui, pal, &format!("{} — {} min", preset.name, preset.minutes), pal.text);
                     if components::ghost_button(ui, pal, "Edit").clicked() {
                         self.manage.edit_preset = Some((preset.id.clone(), preset.name.clone(), preset.minutes.to_string()));
                     }
@@ -628,7 +698,7 @@ impl SutraApp {
                         match db.delete_timer_preset(&preset.id) {
                             Ok(()) => {
                                 self.refresh_timer_presets();
-                                self.push_undo(UndoAction::RestorePreset { id: preset.id.clone(), label: format!("Deleted preset {}", preset.name) });
+                                self.push_undo(UndoAction::RestorePreset { id: preset.id.clone(), label: format!("Deleted preset “{}”", preset.name) });
                             }
                             Err(e) => self.manage_message(e.to_string()),
                         }
@@ -662,7 +732,7 @@ impl SutraApp {
                         }
                     }
                 } else {
-                    ui.label(RichText::new(self.manage.nav_label(id)).size(tokens::TYPE_UI.size).color(if hidden { pal.muted } else { pal.text }));
+                    self.row_label(ui, pal, &self.manage.nav_label(id), if hidden { pal.muted } else { pal.text });
                     if components::ghost_button(ui, pal, "Edit").clicked() {
                         self.manage.edit_nav = Some((id.clone(), self.manage.nav_label(id)));
                     }
@@ -718,7 +788,7 @@ impl SutraApp {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 let shown = self.panel_stack.contains(&kind)
                     || self.panel_detached.iter().any(|(k, _)| *k == kind);
-                ui.label(RichText::new(kind.label()).size(tokens::TYPE_UI.size).color(if shown { pal.text } else { pal.muted }));
+                self.row_label(ui, pal, kind.label(), if shown { pal.text } else { pal.muted });
                 if components::ghost_button(ui, pal, if shown { "Hide" } else { "Show" }).clicked() {
                     let before = self.panel_stack.clone();
                     if shown {
@@ -808,7 +878,7 @@ impl SutraApp {
         for (i, rel) in pinned.iter().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
-                ui.label(RichText::new(format!("Pinned: {rel}")).size(tokens::TYPE_UI.size).color(pal.text));
+                self.row_label(ui, pal, &format!("Pinned: {rel}"), pal.text);
                 if components::icon_button_compact(ui, pal, Icon::ArrowUp, "Move up", false).clicked() && i > 0 {
                     let before = self.widgets.pinned.clone();
                     self.widgets.pinned.swap(i, i - 1);
@@ -825,7 +895,7 @@ impl SutraApp {
                     let before = self.widgets.pinned.clone();
                     self.widgets.pinned.retain(|p| p != rel);
                     self.widgets_dirty = true;
-                    self.push_undo(UndoAction::RestorePinned { pinned: before, label: format!("Unpinned {rel}") });
+                    self.push_undo(UndoAction::RestorePinned { pinned: before, label: format!("Unpinned “{rel}”") });
                 }
             });
         }
@@ -833,7 +903,7 @@ impl SutraApp {
         for key in &recents {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
-                ui.label(RichText::new(format!("Recent: {}", key.trim_start_matches("note:"))).size(tokens::TYPE_UI.size).color(pal.secondary));
+                self.row_label(ui, pal, &format!("Recent: {}", key.trim_start_matches("note:")), pal.secondary);
                 if components::ghost_button(ui, pal, "Remove").clicked() {
                     let before = self.recents.clone();
                     self.recents.retain(|r| r != key);
@@ -940,7 +1010,7 @@ impl SutraApp {
                         }
                     }
                 } else {
-                    ui.label(RichText::new(format!("{} ({})", bg.name, bg.kind)).size(tokens::TYPE_UI.size).color(pal.text));
+                    self.row_label(ui, pal, &format!("{} ({})", bg.name, bg.kind), pal.text);
                     if components::ghost_button(ui, pal, "Edit").clicked() {
                         self.manage.edit_background = Some((i, bg.name.clone()));
                     }
@@ -1008,7 +1078,7 @@ impl SutraApp {
                         }
                     }
                 } else {
-                    ui.label(RichText::new(format!("{rel}{tag}")).size(tokens::TYPE_UI.size).color(pal.text));
+                    self.row_label(ui, pal, &format!("{rel}{tag}"), pal.text);
                     if components::ghost_button(ui, pal, "Rename").clicked() {
                         let stem = rel.rsplit('/').next().unwrap_or(rel)
                             .rsplit_once('.').map(|(s, _)| s.to_string())
@@ -1029,7 +1099,7 @@ impl SutraApp {
                         Ok(()) => {
                             self.rescan_vault();
                             let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
-                            self.push_undo(UndoAction::RestoreTrashFile { name, label: format!("Removed {rel}") });
+                            self.push_undo(UndoAction::RestoreTrashFile { name, label: format!("Removed “{rel}”") });
                         }
                         Err(e) => self.manage_message(e),
                     }
@@ -1067,7 +1137,7 @@ impl SutraApp {
                     }
                 } else {
                     let suffix = if peer.revoked { " (unpaired)" } else { "" };
-                    ui.label(RichText::new(format!("{}{suffix}", peer.display_name)).size(tokens::TYPE_UI.size).color(pal.text));
+                    self.row_label(ui, pal, &format!("{}{suffix}", peer.display_name), pal.text);
                     if components::ghost_button(ui, pal, "Edit").clicked() {
                         self.manage.edit_device = Some((peer.device_id.clone(), peer.display_name.clone()));
                     }
@@ -1077,43 +1147,27 @@ impl SutraApp {
                         let _ = db.unpair_peer(&peer.device_id);
                         self.sync_peers = db.list_peers().unwrap_or_default();
                     }
-                    self.push_undo(UndoAction::RestorePeer { id: peer.device_id.clone(), label: format!("Unpaired {}", peer.display_name) });
+                    self.push_undo(UndoAction::RestorePeer { id: peer.device_id.clone(), label: format!("Unpaired “{}”", peer.display_name) });
                 }
             });
         }
     }
 
-    /// Undo toast (bottom centre): label + Undo + dismiss.
+    /// Undo toast: the one shared wording/look (Part C 3).
     pub fn part6_undo_toast(&mut self, ctx: &egui::Context) {
         let Some((label, when)) = self.manage.undo_toast.clone() else { return };
         if when.elapsed().as_secs() > 8 {
             self.manage.undo_toast = None;
             return;
         }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let pal = self.pal();
-        let mut undo = false;
-        let mut dismiss = false;
-        egui::Area::new(egui::Id::new("part6_undo_toast"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = tokens::S2;
-                            ui.label(RichText::new(&label).size(tokens::TYPE_UI.size).color(pal.text));
-                            if components::secondary_button(ui, &pal, "Undo").clicked() { undo = true; }
-                            if components::icon_button_compact(ui, &pal, Icon::X, "Dismiss", false).clicked() { dismiss = true; }
-                        });
-                    });
-            });
-        if undo {
-            self.undo_last();
-        } else if dismiss {
-            self.manage.undo_toast = None;
+        match components::undo_toast(ctx, &pal, "part6_undo_toast", &label) {
+            Some(components::UndoToastAction::Undo) => { self.undo_last(); }
+            Some(components::UndoToastAction::Dismiss) => {
+                self.manage.undo_toast = None;
+            }
+            None => {}
         }
     }
 }

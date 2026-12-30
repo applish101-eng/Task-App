@@ -2232,7 +2232,7 @@ impl SutraApp {
                         st.message = Some(format!("Duplicated to {copy}"));
                         self.push_undo(crate::manage::UndoAction::TrashDuplicate {
                             rel: copy,
-                            label: format!("Duplicated {rel}"),
+                            label: format!("Duplicated note “{rel}”"),
                         });
                     }
                     Err(e) => st.message = Some(e),

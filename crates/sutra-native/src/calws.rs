@@ -1908,7 +1908,7 @@ impl SutraApp {
             {
                 self.push_undo(crate::manage::UndoAction::RestoreEventTimes {
                     ev: ev.clone(),
-                    label: format!("Resized event {}", ev.title),
+                    label: format!("Resized event “{}”", ev.title),
                 });
                 self.reload_events();
                 self.reload_cal_events(true);
@@ -2406,7 +2406,7 @@ impl SutraApp {
                         ui.add_space(tokens::S2);
                     }
 
-                    ui.label(RichText::new("Category").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
+                    ui.label(RichText::new("Category · This device only").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(tokens::CONTROL_GAP, tokens::CONTROL_GAP);
                         let cats: Vec<(String, String, Option<String>)> = self
@@ -2499,7 +2499,7 @@ impl SutraApp {
                     self.reload_cal_events(true);
                     self.push_undo(crate::manage::UndoAction::TrashEvent {
                         id: copy,
-                        label: "Duplicated event".into(),
+                        label: format!("Duplicated event “{}”", self.ev_title),
                     });
                 }
             }
@@ -2513,7 +2513,7 @@ impl SutraApp {
                     self.push_undo(crate::manage::UndoAction::RestoreTrashDb {
                         kind: "event".into(),
                         id: id.clone(),
-                        label: format!("Deleted event {}", self.ev_title),
+                        label: format!("Deleted event “{}”", self.ev_title),
                     });
                 }
             }

@@ -987,9 +987,15 @@ impl SutraApp {
                     Ok(copy) => {
                         self.reload_board();
                         self.reload_tasks();
+                        let title = self
+                            .tasks
+                            .iter()
+                            .find(|t| t.id == task_id)
+                            .map(|t| t.title.clone())
+                            .unwrap_or_default();
                         self.push_undo(crate::manage::UndoAction::TrashTodo {
                             id: copy,
-                            label: "Duplicated to-do".into(),
+                            label: format!("Duplicated to-do “{title}”"),
                         });
                     }
                     Err(e) => self.status = e.to_string(),
@@ -2236,6 +2242,7 @@ impl SutraApp {
             return;
         };
         self.card_undo_toast = None;
+        self.status = format!("Undid: {}", entry.label);
         let snap = entry.snapshot;
         let existing = entry.task_id.filter(|tid| {
             self.card_of(tid).is_some() || self.tasks.iter().any(|t| &t.id == tid)
@@ -2313,85 +2320,24 @@ impl SutraApp {
         self.reload_tasks();
     }
 
-    /// The Undo toast after a delete: bottom centre (Part A
-    /// A3 — not over the sidebar's vault area), expires on
-    /// its own (the stack entry remains for the drawer Undo).
+    /// The Undo toast after a delete: the one shared
+    /// wording/look (Part C item 3), 8s like everywhere.
     fn undo_toast(&mut self, ctx: &egui::Context) {
         let Some((label, since)) = self.card_undo_toast.clone() else {
             return;
         };
-        if since.elapsed() > std::time::Duration::from_secs(10) {
+        if since.elapsed() > std::time::Duration::from_secs(8) {
             self.card_undo_toast = None;
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let pal = self.pal();
-        let screen = ctx.screen_rect();
-        let mut do_undo = false;
-        let mut dismiss = false;
-        // Toast fades and rises like other popups (§3).
-        let (fade, rise) =
-            crate::motion::popup_t(ctx, egui::Id::new("todo_undo_toast"));
-        // Centre it: label + Undo button + dismiss + gaps and
-        // frame padding, measured so the toast's own centre
-        // sits on the screen centre.
-        let label_w = ctx.fonts(|f| {
-            f.layout_no_wrap(
-                label.clone(),
-                tokens::TYPE_UI.font_id(),
-                pal.text,
-            )
-            .size()
-            .x
-        });
-        let toast_w = label_w
-            + 64.0 // Undo button
-            + tokens::ICON_BTN
-            + 2.0 * tokens::S2
-            + 2.0 * tokens::S3;
-        egui::Area::new(egui::Id::new("todo_undo_toast"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                toast_centre_x(screen, toast_w),
-                screen.bottom() - tokens::S4 - tokens::CONTROL_H
-                    - 2.0 * tokens::S2 + rise,
-            ))
-            .show(ctx, |ui| {
-                ui.set_opacity(fade);
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 24.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = tokens::S2;
-                            ui.label(
-                                RichText::new(&label)
-                                    .size(tokens::TYPE_UI.size)
-                                    .color(pal.text),
-                            );
-                            if components::secondary_button(ui, &pal, "Undo").clicked() {
-                                do_undo = true;
-                            }
-                            if components::icon_button(ui, &pal, Icon::X, "Dismiss")
-                                .clicked()
-                            {
-                                dismiss = true;
-                            }
-                        });
-                    });
-            });
-        if do_undo {
-            self.undo_card_change();
-        } else if dismiss {
-            self.card_undo_toast = None;
+        match components::undo_toast(ctx, &pal, "todo_undo_toast", &label) {
+            Some(components::UndoToastAction::Undo) => self.undo_card_change(),
+            Some(components::UndoToastAction::Dismiss) => {
+                self.card_undo_toast = None;
+            }
+            None => {}
         }
     }
 
@@ -3165,7 +3111,7 @@ impl SutraApp {
                                         );
                                         ui.add_space(tokens::S3);
                                         components::section_label(
-                                            ui, &pal, "Priority",
+                                            ui, &pal, "Priority · This device only",
                                         );
                                         let priority_name =
                                             priority_label(&self.card_priority);
@@ -3321,7 +3267,14 @@ impl SutraApp {
 
 impl SutraApp {
     pub fn todo_delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some((task_id, title)) = self.pending_delete_todo.clone() else {
+        // Bulk delete (To Do multi-select) shares this
+        // confirmation: same wording, count instead of title.
+        let many = self.pending_delete_todos.clone();
+        let (task_id, title) = if !many.is_empty() {
+            (String::new(), format!("{} to-dos", many.len()))
+        } else if let Some(one) = self.pending_delete_todo.clone() {
+            one
+        } else {
             return;
         };
         let pal = self.pal();
@@ -3347,7 +3300,11 @@ impl SutraApp {
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
                 ui.label(
-                    RichText::new("Delete this to-do?")
+                    RichText::new(if many.is_empty() {
+                        "Delete this to-do?".to_string()
+                    } else {
+                        format!("Delete {} to-dos?", many.len())
+                    })
                         .size(tokens::TYPE_H3.size)
                         .strong()
                         .color(pal.text),
@@ -3368,18 +3325,34 @@ impl SutraApp {
                         do_cancel = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::danger_button(ui, &pal, "Delete to-do").clicked() {
+                        if components::danger_button(
+                        ui,
+                        &pal,
+                        if many.is_empty() { "Delete to-do" } else { "Delete to-dos" },
+                    )
+                    .clicked()
+                    {
                             do_delete = true;
                         }
                     });
                 });
             });
         if do_delete {
-            // Same Undo offer as the drawer delete (§2.5).
+            // Same Undo offer as the drawer delete (§2.5);
+            // bulk deletes push one Undo entry per to-do.
             self.pending_delete_todo = None;
-            self.delete_todo_with_undo(&task_id);
+            self.pending_delete_todos.clear();
+            self.todo_checked.clear();
+            if many.is_empty() {
+                self.delete_todo_with_undo(&task_id);
+            } else {
+                for (id, _) in &many {
+                    self.delete_todo_with_undo(id);
+                }
+            }
         } else if do_cancel || !open {
             self.pending_delete_todo = None;
+            self.pending_delete_todos.clear();
         }
     }
 
@@ -3497,7 +3470,7 @@ impl SutraApp {
             self.reload_tasks();
             self.push_undo(crate::manage::UndoAction::RestoreColumn {
                 id: column_id.clone(),
-                label: format!("Deleted column {}", column.name),
+                label: format!("Deleted column “{}”", column.name),
             });
         } else if do_cancel || !open {
             self.pending_delete_column = None;

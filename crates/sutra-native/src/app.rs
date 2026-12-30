@@ -760,6 +760,12 @@ pub struct SutraApp {
     pub full_cal: CalState,
     pub task_filter: u8, // 0 = All, 1 = Active, 2 = Completed
     pub new_task: String,
+    /// To Do page selection (Part C item 4, All-notes parity):
+    /// keyboard-selected row + Ctrl+click multi-select set.
+    pub todo_selected: Option<String>,
+    pub todo_checked: std::collections::HashSet<String>,
+    /// Bulk delete confirmation (id, title) list.
+    pub pending_delete_todos: Vec<(String, String)>,
     pub search_query: String,
     pub search_results: Vec<(String, String, String)>,
     pub search_vault_results: Vec<(String, String)>,
@@ -1020,7 +1026,14 @@ impl SutraApp {
             font_choices: crate::fonts::FontChoices::default(),
             fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
-            manage: crate::manage::ManageState::default(),
+            manage: {
+                // QA hook: SUTRA_MANAGE_TAB=0..3 opens that tab.
+                let mut m = crate::manage::ManageState::default();
+                if let Ok(v) = std::env::var("SUTRA_MANAGE_TAB") {
+                    m.manage_tab = v.parse().unwrap_or(0);
+                }
+                m
+            },
             settings_section: std::env::var("SUTRA_OPEN_SETTINGS")
                 .ok()
                 .and_then(|v| SettingsSection::from_qa(&v))
@@ -1156,6 +1169,9 @@ impl SutraApp {
             full_cal: CalState::current(),
             task_filter: 0,
             new_task: String::new(),
+            todo_selected: None,
+            todo_checked: std::collections::HashSet::new(),
+            pending_delete_todos: Vec::new(),
             // QA hook: SUTRA_OPEN_SEARCH=1, or =<query> to prefill.
             search_query: match std::env::var("SUTRA_OPEN_SEARCH") {
                 Ok(v) if v != "1" => v,

@@ -1098,6 +1098,8 @@ pub struct RowAction {
     pub open: bool,
     pub delete: bool,
     pub duplicate: bool,
+    /// Ctrl/Cmd was held for the click (multi-select).
+    pub ctrl: bool,
 }
 
 /// Task row: ROW_H (32), hover fill fades in (120ms), 16px
@@ -1121,7 +1123,7 @@ pub fn task_row_due(
     meta: Option<&str>,
     due_state: Option<DueState>,
 ) -> RowAction {
-    task_row_impl(ui, pal, id, title, done, meta, due_state, false)
+    task_row_impl(ui, pal, id, title, done, meta, due_state, false, false)
 }
 
 /// Right-panel to-do row (Part A A2): the title gets the full
@@ -1141,7 +1143,24 @@ pub fn task_row_panel(
     date: Option<&str>,
     due_state: Option<DueState>,
 ) -> RowAction {
-    task_row_impl(ui, pal, id, title, done, date, due_state, true)
+    task_row_impl(ui, pal, id, title, done, date, due_state, true, false)
+}
+
+/// Inline to-do row with selection state (To Do page
+/// multi-select, Part C item 4): selected/checked rows get
+/// the warm fill + clay bar, like All notes.
+#[allow(clippy::too_many_arguments)]
+pub fn task_row_due_selected(
+    ui: &mut Ui,
+    pal: &Palette,
+    id: &str,
+    title: &str,
+    done: bool,
+    meta: Option<&str>,
+    due_state: Option<DueState>,
+    selected: bool,
+) -> RowAction {
+    task_row_impl(ui, pal, id, title, done, meta, due_state, false, selected)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1154,6 +1173,7 @@ fn task_row_impl(
     meta: Option<&str>,
     due_state: Option<DueState>,
     panel: bool,
+    selected: bool,
 ) -> RowAction {
     // Row animation state (§3): height fraction, opacity,
     // glow and slide for add/tick/delete; rest otherwise.
@@ -1267,9 +1287,16 @@ fn task_row_impl(
         row_resp.id,
         rect,
         pal,
-        false,
+        selected,
         ui.rect_contains_pointer(rect),
     );
+    if selected {
+        let bar = Rect::from_min_size(
+            egui::pos2(rect.left() + 2.0, rect.center().y - tokens::S2),
+            egui::vec2(2.0, tokens::S4),
+        );
+        ui.painter().rect_filled(bar, 1.0, pal.accent);
+    }
     let title_x = rect.left() + title_offset;
     let title_y = if panel && full_h > tokens::ROW_H {
         rect.top() + tokens::S1
@@ -1391,10 +1418,11 @@ fn task_row_impl(
         return action;
     }
     if row_resp.clicked() {
+        action.ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
         let on_checkbox = row_resp
             .interact_pointer_pos()
             .is_some_and(|pos| hit.contains(pos));
-        if on_checkbox {
+        if on_checkbox && !action.ctrl {
             action.toggle = Some(!done);
         } else {
             action.open = true;
@@ -1540,6 +1568,77 @@ pub fn more_menu_button<R>(
             .data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
     }
     Some(area.inner)
+}
+
+/// What the shared Undo toast asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UndoToastAction {
+    Undo,
+    Dismiss,
+}
+
+/// The one Undo message (v0.1.7 Part C item 3): every
+/// undoable action, everywhere, shows the same toast —
+/// bottom centre, `"{label}"` in the shared wording
+/// (past-tense verb, named things in “quotes”), an Undo
+/// button and a dismiss ×. Callers own expiry (8s) and
+/// what Undo does.
+pub fn undo_toast(
+    ctx: &egui::Context,
+    pal: &Palette,
+    id: &str,
+    label: &str,
+) -> Option<UndoToastAction> {
+    let screen = ctx.screen_rect();
+    let (fade, rise) = motion::popup_t(ctx, egui::Id::new(id));
+    let label_w = ctx.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), tokens::TYPE_UI.font_id(), pal.text)
+            .size()
+            .x
+    });
+    let toast_w = label_w + 64.0 + tokens::ICON_BTN + 2.0 * tokens::S2 + 2.0 * tokens::S3;
+    let x = (screen.center().x - toast_w / 2.0).clamp(
+        screen.left() + tokens::S3,
+        (screen.right() - toast_w - tokens::S3).max(screen.left() + tokens::S3),
+    );
+    let mut action = None;
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(
+            x,
+            screen.bottom() - tokens::S4 - tokens::CONTROL_H - 2.0 * tokens::S2 + rise,
+        ))
+        .show(ctx, |ui| {
+            ui.set_opacity(fade);
+            egui::Frame::none()
+                .fill(pal.elevated)
+                .stroke(Stroke::new(1.0, pal.border))
+                .rounding(tokens::RADIUS_CARD)
+                .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 8.0),
+                    blur: 24.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(110),
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
+                        ui.label(
+                            egui::RichText::new(label)
+                                .size(tokens::TYPE_UI.size)
+                                .color(pal.text),
+                        );
+                        if secondary_button(ui, pal, "Undo").clicked() {
+                            action = Some(UndoToastAction::Undo);
+                        }
+                        if icon_button(ui, pal, Icon::X, "Dismiss").clicked() {
+                            action = Some(UndoToastAction::Dismiss);
+                        }
+                    });
+                });
+        });
+    action
 }
 
 /// Fade at the bottom edge of a scroll area when more

@@ -440,6 +440,17 @@ impl SutraApp {
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
+                // Mid-glide the content keeps its full saved
+                // width and is clipped by the panel edge, so
+                // titles are never squeezed/cut midway through
+                // a fold (Part C item 1).
+                let avail = ui.available_width();
+                let layout_w = (self.left_width - 24.0).max(avail);
+                if layout_w > avail + 0.5 {
+                    let clip = ui.clip_rect();
+                    ui.set_width(layout_w);
+                    ui.set_clip_rect(clip);
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(tokens::S1);
                 let active = self.active_view();
@@ -1115,7 +1126,7 @@ impl SutraApp {
                         self.status = format!("Duplicated to {copy}");
                         self.push_undo(crate::manage::UndoAction::TrashDuplicate {
                             rel: copy,
-                            label: format!("Duplicated {rel}"),
+                            label: format!("Duplicated note “{rel}”"),
                         });
                     }
                     Err(e) => self.status = e,
