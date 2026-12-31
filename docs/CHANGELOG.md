@@ -4,7 +4,42 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
-## Unreleased — Polish Part 5: All notes, two views (2026-12-31)
+## 0.1.8 — Polish Parts 1–7 + Graph (2026-12-31)
+
+Version bumped to 0.1.8 locally; not pushed, tagged or
+released until the owner says "release". Parts 1, 5 and
+Graph are detailed in the sections below.
+
+- **Part 2 — outline timing:** the note outline opens only
+  when the pointer is on the dashes themselves (their own
+  bounds + 8px), after a 150ms rest; closes ~300ms after
+  leaving; the gap to the popup still counts once open.
+  Hovering below the dashes no longer opens it.
+- **Part 3 — themed popups and menus:** Settings, drawers,
+  menus, search, pickers and confirmations follow the
+  chosen background — frosted from the already blurred
+  background image plus a theme tint (plain colour themes
+  get a tinted surface), soft border, shadow, 12px radius,
+  dim behind dialogs, text at 4.5:1, no live blur per
+  frame. Menus have an icon on every item, grouped with
+  dividers (open/pin; edit/move/duplicate; destructive
+  last in warning colour), no box around each item.
+- **Part 4 — vault bar:** bottom-left is one 40px row,
+  8px padding, 28px icons.
+- **Part 6 — right column:** Calendar "Full" shows only
+  the AD day under each BS number ("16", not "16/12") in
+  44px rows so numbers and today's box never touch; the
+  selected-day date line under the grid is removed. Panel
+  headers lose the "..." menu and "Close panel" — one
+  fixed-box icon instead: expand detaches, compress docks
+  back, with a tooltip; panels show/hide from top icons.
+- **Part 7 — skill:** ui-ux-master gains a "Layout
+  stability" section (no layout shift; reserve space;
+  colour-only hover/focus; fixed-box chevrons; frame-by-
+  frame fold/hover/menu checks) plus the themed-popup and
+  grouped-menu rules; lifeos-ui-master updated to match.
+
+### Polish Part 5 (in 0.1.8): All notes, two views (2026-12-31)
 
 - All notes gets a pill switch at the top left:
   **Folders | All notes**, remembered. The folder chips
@@ -32,7 +67,7 @@ is pushed; see `LifeOS-Update-Setup.md`.
   colour only; cover, pin, date and Clear slots are
   reserved so nothing shifts.
 
-## Unreleased — Graph view (2026-12-31)
+### Graph view (in 0.1.8) (2026-12-31)
 
 - New Graph destination (sidebar, Ctrl+K): one dot per
   note, lines for [[wikilinks]] and Markdown .md links,
@@ -53,7 +88,7 @@ is pushed; see `LifeOS-Update-Setup.md`.
   positions persist per vault in `.lifeos/graph.json`;
   rescans merge by note, so updates never reshuffle.
 
-## Unreleased — Polish Part 1: stable typing, no symbols (2026-12-31)
+### Polish Part 1 (in 0.1.8): stable typing, no symbols (2026-12-31)
 
 - **Bullet-add shake fixed.** Cause: the TextEdit mutated
   its buffer before our layouter ran, so every keystroke
