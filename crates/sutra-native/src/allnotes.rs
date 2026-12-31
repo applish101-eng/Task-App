@@ -1668,13 +1668,6 @@ impl SutraApp {
                         ),
                         egui::vec2(card_w, card_h),
                     );
-                    let menu_rect = Rect::from_min_size(
-                        egui::pos2(
-                            rect.right() - tokens::OBJECT_CARD_PAD - tokens::COMPACT_ICON_BTN,
-                            rect.top() + tokens::OBJECT_CARD_PAD,
-                        ),
-                        egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
-                    );
                     let resp = ui.interact(
                         rect,
                         ui.id().with(("all_notes_card", rel.as_str())),
@@ -1696,63 +1689,31 @@ impl SutraApp {
                     ui.painter().rect_stroke(rect, tokens::RADIUS_CARD, stroke);
 
                     let inner = rect.shrink(tokens::OBJECT_CARD_PAD);
-                    // Header: icon + collection/type label,
-                    // pin mark, ⋮ slot reserved right.
-                    let header = Rect::from_min_size(
-                        inner.min,
-                        egui::vec2(inner.width(), tokens::OBJECT_CARD_HEADER_H),
-                    );
-                    let icon_rect = Rect::from_center_size(
-                        egui::pos2(
-                            header.left() + tokens::ICON_MD / 2.0,
-                            header.center().y,
-                        ),
-                        egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                    );
-                    self.paint_note_icon(ui, icon_rect, rel, pal.secondary);
-                    // Object type label; tags/collection
-                    // live in the pills below, not twice.
-                    let label = "Note";
-                    let label_x = header.left() + tokens::ICON_MD + tokens::S2;
-                    paint_text(
-                        ui,
-                        egui::pos2(
-                            label_x,
-                            header.center().y - tokens::TYPE_C_META.line_height / 2.0,
-                        ),
-                        label,
-                        tokens::TYPE_C_META,
-                        pal.secondary,
-                        pal.accent,
-                        (menu_rect.left() - tokens::S2 - label_x).max(24.0),
-                        1,
-                        "",
-                    );
-                    if pinned.contains(rel) {
-                        let label_w = text_width(ui, label, tokens::TYPE_C_META);
-                        icons::paint(
-                            ui.painter(),
-                            Icon::Pin,
-                            Rect::from_center_size(
-                                egui::pos2(
-                                    label_x + label_w + tokens::S2 + tokens::ICON_SM / 2.0,
-                                    header.center().y,
-                                ),
-                                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
-                            ),
-                            pal.secondary,
-                        );
-                    }
-                    // Cover on top.
+                    // Cover on top; no type-label header row.
                     let cover = Rect::from_min_size(
-                        egui::pos2(inner.left(), header.bottom() + tokens::S2),
+                        inner.min,
                         egui::vec2(inner.width(), tokens::OBJECT_COVER_H),
                     );
                     if !self.paint_note_cover_thumb(ui, cover, rel, pal) {
                         self.paint_object_cover_placeholder(ui, cover, rel, pal);
                     }
-                    // Title below the cover.
+                    // Title row below the cover: title left,
+                    // pin mark and ⋮ reserved right, so the
+                    // title truncates before them and hover
+                    // never shifts anything.
                     let title_y = cover.bottom() + tokens::S2;
+                    let title_cy = title_y + tokens::TYPE_C_BODY.line_height / 2.0;
+                    let menu_rect = Rect::from_center_size(
+                        egui::pos2(
+                            inner.right() - tokens::COMPACT_ICON_BTN / 2.0,
+                            title_cy,
+                        ),
+                        egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
+                    );
+                    let pin_slot_w = tokens::ICON_SM + tokens::S1;
+                    let title_avail =
+                        (inner.width() - tokens::COMPACT_ICON_BTN - tokens::S1 - pin_slot_w)
+                            .max(40.0);
                     let title_w = text_width(ui, &data.name, tokens::TYPE_C_BODY);
                     paint_text(
                         ui,
@@ -1761,12 +1722,26 @@ impl SutraApp {
                         tokens::TYPE_C_BODY,
                         pal.text,
                         pal.accent,
-                        inner.width(),
+                        title_avail,
                         1,
                         &query,
                     );
-                    if title_w > inner.width() {
+                    if title_w > title_avail {
                         resp.clone().on_hover_text(data.name.clone());
+                    }
+                    if pinned.contains(rel) {
+                        icons::paint(
+                            ui.painter(),
+                            Icon::Pin,
+                            Rect::from_center_size(
+                                egui::pos2(
+                                    menu_rect.left() - tokens::S1 - tokens::ICON_SM / 2.0,
+                                    title_cy,
+                                ),
+                                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                            ),
+                            pal.secondary,
+                        );
                     }
                     // Preview (search snippet while
                     // searching), one reserved line.

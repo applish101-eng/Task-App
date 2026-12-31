@@ -166,19 +166,17 @@ pub const COMPACT_ICON_BTN: f32 = 28.0;
 /// cards, cover on top, title/preview/tag pills/meta below.
 /// Cards aim for OBJECT_CARD_TARGET_W; columns follow the
 /// width and cards stretch equally. Height is the sum of
-/// its reserved slots (pad + header + gap + cover + gap +
-/// title + gap + preview 1 line + gap + tag pills + gap +
-/// meta + pad), so nothing shifts when a cover or preview
-/// lands. NOT a Finder/file-manager icon grid.
+/// its reserved slots (pad + cover + gap + title + gap +
+/// preview 1 line + gap + tag pills + gap + meta + pad),
+/// so nothing shifts when a cover or preview lands. No
+/// type-label header row; the ⋮ sits in the title row.
+/// NOT a Finder/file-manager icon grid.
 pub const OBJECT_CARD_TARGET_W: f32 = 176.0;
 pub const OBJECT_CARD_GAP: f32 = S2;
 pub const OBJECT_CARD_PAD: f32 = S2;
-pub const OBJECT_CARD_HEADER_H: f32 = 24.0; // icon+label; ⋮ hit slot stays 28
 pub const OBJECT_COVER_H: f32 = 56.0;
 pub const OBJECT_TAG_PILL_H: f32 = 18.0;
 pub const OBJECT_CARD_H: f32 = OBJECT_CARD_PAD
-    + OBJECT_CARD_HEADER_H
-    + S2
     + OBJECT_COVER_H
     + S2
     + 16.0 // title, TYPE_C_BODY line
@@ -691,7 +689,7 @@ mod tests {
         assert_eq!(OBJECT_CARD_TARGET_W, 176.0);
         assert_eq!(OBJECT_CARD_GAP, 8.0);
         assert_eq!(OBJECT_COVER_H, 56.0);
-        assert_eq!(OBJECT_CARD_H, 194.0);
+        assert_eq!(OBJECT_CARD_H, 162.0);
         assert_eq!(OBJECT_ROW_H, 52.0);
         assert_eq!(TYPE_C_TITLE.size, 20.0);
         assert_eq!(TYPE_C_BODY.size, 13.0);
