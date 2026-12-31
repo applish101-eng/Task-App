@@ -1752,18 +1752,24 @@ impl SutraApp {
                     );
                     let selected = st.selected.as_deref() == Some(rel.as_str());
                     let checked = st.checked.contains(rel);
-                    // Dark card; hover/selection change
-                    // fill/stroke only, never geometry.
-                    ui.painter()
-                        .rect_filled(rect, tokens::RADIUS_CARD, pal.surface);
+                    // Frosted card (submenu subtlety over a
+                    // picture background, tinted surface on
+                    // plain themes); hover/selection change
+                    // stroke colour only, never geometry.
                     let stroke = if selected || checked {
-                        Stroke::new(1.0_f32, pal.accent)
-                    } else if resp.hovered() {
-                        Stroke::new(1.0_f32, pal.secondary)
+                        pal.accent
+                    } else if ui.rect_contains_pointer(rect) {
+                        pal.secondary
                     } else {
-                        Stroke::new(1.0_f32, pal.border)
+                        pal.border
                     };
-                    ui.painter().rect_stroke(rect, tokens::RADIUS_CARD, stroke);
+                    crate::popup::paint_card_surface(
+                        ui,
+                        pal,
+                        rect,
+                        egui::Rounding::same(tokens::RADIUS_CARD),
+                        stroke,
+                    );
 
                     let inner = rect.shrink(tokens::OBJECT_CARD_PAD);
                     // Cover on top; no type-label header row.
@@ -1774,6 +1780,9 @@ impl SutraApp {
                     if !self.paint_note_cover_thumb(ui, cover, rel, pal) {
                         self.paint_object_cover_placeholder(ui, cover, rel, pal);
                     }
+                    // Icon bottom-left of the cover, real
+                    // cover or placeholder alike.
+                    self.paint_object_icon_badge(ui, cover, rel, pal);
                     // Title row below the cover: title left,
                     // pin mark and ⋮ reserved right, so the
                     // title truncates before them and hover
@@ -1867,10 +1876,11 @@ impl SutraApp {
                             egui::pos2(pill_x, pills_y),
                             egui::vec2(w.min(inner.width()), tokens::OBJECT_TAG_PILL_H),
                         );
+                        let pill_colors = tokens::tag_pill(pal.dark);
                         ui.painter().rect_filled(
                             pill,
                             tokens::OBJECT_TAG_PILL_H / 2.0,
-                            pal.faint,
+                            pill_colors.bg,
                         );
                         paint_text(
                             ui,
@@ -1880,7 +1890,7 @@ impl SutraApp {
                             ),
                             tag,
                             tokens::TYPE_C_META,
-                            pal.secondary,
+                            pill_colors.fg,
                             pal.accent,
                             (pill.width() - 2.0 * tokens::S2).max(8.0),
                             1,
@@ -1898,17 +1908,18 @@ impl SutraApp {
                                 egui::pos2(pill_x, pills_y),
                                 egui::vec2(w, tokens::OBJECT_TAG_PILL_H),
                             );
+                            let pill_colors = tokens::tag_pill(pal.dark);
                             ui.painter().rect_filled(
                                 pill,
                                 tokens::OBJECT_TAG_PILL_H / 2.0,
-                                pal.faint,
+                                pill_colors.bg,
                             );
                             ui.painter().text(
                                 pill.center(),
                                 Align2::CENTER_CENTER,
                                 more,
                                 tokens::TYPE_C_META.font_id(),
-                                pal.secondary,
+                                pill_colors.fg,
                             );
                         }
                     }
@@ -2052,12 +2063,12 @@ impl SutraApp {
                             tokens::OBJECT_ROW_ICON_TILE,
                         ),
                     );
-                    ui.painter()
-                        .rect_filled(tile, tokens::RADIUS_CONTROL, pal.surface);
-                    ui.painter().rect_stroke(
+                    crate::popup::paint_card_surface(
+                        ui,
+                        pal,
                         tile,
-                        tokens::RADIUS_CONTROL,
-                        Stroke::new(1.0_f32, pal.border),
+                        egui::Rounding::same(tokens::RADIUS_CONTROL),
+                        pal.border,
                     );
                     self.paint_note_icon(
                         ui,

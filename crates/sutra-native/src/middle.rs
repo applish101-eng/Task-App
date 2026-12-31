@@ -231,9 +231,17 @@ impl SutraApp {
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
+                // Frosted overlay surface (submenu subtlety),
+                // not opaque black over the note/background.
+                crate::popup::paint_card_surface(
+                    ui,
+                    &pal,
+                    rect,
+                    egui::Rounding::ZERO,
+                    pal.border,
+                );
                 egui::Frame::none()
-                    .fill(pal.sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .fill(egui::Color32::TRANSPARENT)
                     .inner_margin(egui::Margin::symmetric(
                         tokens::MIDDLE_PAD,
                         tokens::S3,
@@ -551,6 +559,14 @@ impl SutraApp {
             egui::vec2(ui.available_width(), tokens::MIDDLE_ROW_H),
             Sense::click(),
         );
+        // Hover anywhere on the row area shows the ⋮
+        // (2026-12-31 fix round): pointer-in-rect, not
+        // resp.hovered() — the ⋮/tooltip widgets registered
+        // over the row steal hovered() from the empty parts
+        // of the row, so it only appeared over the title.
+        // Slot is always reserved; nothing shifts.
+        let row_hovered = ui.rect_contains_pointer(rect)
+            || std::env::var("SUTRA_QA_ROW_HOVER").as_deref() == Ok("1");
         // Fill only: selected warm fill + clay bar (shape,
         // not colour alone), hover wash. Geometry fixed.
         if selected {
@@ -562,7 +578,7 @@ impl SutraApp {
             );
             ui.painter().rect_filled(bar, 1.0, pal.accent);
         } else {
-            let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+            let t = crate::motion::hover_t(ui, resp.id, row_hovered);
             if t > 0.0 {
                 ui.painter().rect_filled(
                     rect,
@@ -575,7 +591,7 @@ impl SutraApp {
                 );
             }
         }
-        if resp.hovered() {
+        if row_hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         // Icon slot (note's own icon, Step 3).
@@ -660,7 +676,7 @@ impl SutraApp {
             preview.unwrap_or(""),
             tokens::TYPE_C_META,
             pal.secondary,
-            (rect.right() - tokens::S2 - preview_x).max(24.0),
+            (menu_rect.left() - tokens::S1 - preview_x).max(24.0),
             false,
         );
         if resp.clicked() {
@@ -673,7 +689,7 @@ impl SutraApp {
             menu_rect,
             ("middle", rel.as_str()),
             "More actions",
-            selected || resp.hovered(),
+            selected || row_hovered,
             |ui, pal| {
                 if components::menu_item_c(ui, pal, Icon::Page, "Open")
                     .clicked()

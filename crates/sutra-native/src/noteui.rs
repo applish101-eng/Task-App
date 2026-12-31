@@ -445,14 +445,17 @@ impl SutraApp {
 
     /// Tasteful cover placeholder for an object with no
     /// cover set (Anytype gallery): a warm gradient picked
-    /// deterministically from the object name, with its
-    /// icon centred on it. Never a grey thumbnail box.
+    /// deterministically from the object name. Never a grey
+    /// thumbnail box. The object icon is NOT centred here:
+    /// callers paint `paint_object_icon_badge` at the
+    /// cover's bottom-left, same as over a real cover
+    /// (2026-12-31 fix round).
     pub fn paint_object_cover_placeholder(
         &mut self,
         ui: &egui::Ui,
         rect: Rect,
         rel: &str,
-        pal: &Palette,
+        _pal: &Palette,
     ) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -460,11 +463,44 @@ impl SutraApp {
         let def = &note_meta::GRADIENTS
             [(h.finish() % note_meta::GRADIENTS.len() as u64) as usize];
         self.paint_gradient_rounded(ui, rect, def.name);
-        let icon_rect = Rect::from_center_size(
-            rect.center(),
-            egui::vec2(tokens::S6, tokens::S6),
+    }
+
+    /// Object icon at the cover's bottom-left (2026-12-31
+    /// fix round): one badge language everywhere — card
+    /// cover (OBJECT_ICON_BADGE, inset S2) and note page
+    /// (NOTE_ICON overlapping the cover's bottom edge at
+    /// the title's left edge). Neutral warm-grey badge so
+    /// the icon reads over any cover/background.
+    pub fn paint_object_icon_badge(
+        &mut self,
+        ui: &egui::Ui,
+        cover: Rect,
+        rel: &str,
+        pal: &Palette,
+    ) {
+        let badge = Rect::from_min_size(
+            egui::pos2(
+                cover.left() + tokens::S2,
+                cover.bottom() - tokens::S2 - tokens::OBJECT_ICON_BADGE,
+            ),
+            egui::vec2(tokens::OBJECT_ICON_BADGE, tokens::OBJECT_ICON_BADGE),
         );
-        self.paint_note_icon(ui, icon_rect, rel, pal.text);
+        let pill = tokens::tag_pill(pal.dark);
+        ui.painter()
+            .rect_filled(badge, tokens::RADIUS_CONTROL, pill.bg);
+        ui.painter().rect_stroke(
+            badge,
+            tokens::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, pal.border),
+        );
+        let glyph = Rect::from_center_size(
+            badge.center(),
+            egui::vec2(
+                tokens::OBJECT_ICON_BADGE_GLYPH,
+                tokens::OBJECT_ICON_BADGE_GLYPH,
+            ),
+        );
+        self.paint_note_icon(ui, glyph, rel, pill.fg);
     }
 
     pub fn folder_icon_value(&self, rel: &str) -> Option<String> {
@@ -1197,6 +1233,48 @@ impl SutraApp {
         let hovered = pointer.is_some_and(|p| header_rect.contains(p))
             || std::env::var("SUTRA_HEADER_HOVER").as_deref() == Ok("1");
 
+        // Frosted note surface behind icon/title/description
+        // (2026-12-31 fix round): the submenu's subtle
+        // transparency over a picture background, a tinted
+        // surface on plain themes — never opaque black.
+        // Painted first; cover and icon sit over its top
+        // edge. Title wrap estimate keeps the block under a
+        // wrapped title.
+        {
+            let title_lines = {
+                let w = ui
+                    .fonts(|f| {
+                        f.layout_no_wrap(
+                            self.note_title_buf.clone(),
+                            egui::FontId::new(
+                                tokens::TYPE_TITLE.size,
+                                egui::FontFamily::Name("Title-Bold".into()),
+                            ),
+                            pal.text,
+                        )
+                        .size()
+                        .x
+                    });
+                ((w / width.max(1.0)).ceil() as usize).clamp(1, 4)
+            };
+            let extra = (title_lines - 1) as f32 * tokens::TYPE_TITLE.line_height;
+            let block_top = if has_cover { top + cover_h } else { top };
+            let block = Rect::from_min_max(
+                egui::pos2(left - tokens::S3, block_top),
+                egui::pos2(
+                    left + width + tokens::S3,
+                    top + header_h + extra + tokens::S1,
+                ),
+            );
+            crate::popup::paint_card_surface(
+                ui,
+                pal,
+                block,
+                egui::Rounding::same(tokens::RADIUS_CARD),
+                pal.border,
+            );
+        }
+
         // No extra top space: the reserved add-row is the
         // first thing in the header when there is no cover,
         // fully inside the scroll area.
@@ -1385,20 +1463,19 @@ impl SutraApp {
                 Sense::click(),
             );
             if has_cover {
-                // Canvas-colour backing so the icon reads
-                // over any cover.
-                ui.painter().rect_filled(
+                // Frosted backing (same subtle surface as
+                // the cards) so the icon reads over any
+                // cover — bottom-left, overlapping the
+                // cover's bottom edge, like the card badge.
+                crate::popup::paint_card_surface(
+                    ui,
+                    pal,
                     icon_rect.expand(tokens::S1),
-                    tokens::RADIUS_CARD,
-                    pal.workspace,
+                    egui::Rounding::same(tokens::RADIUS_CARD),
+                    if resp.hovered() { pal.secondary } else { pal.border },
                 );
             }
             if resp.hovered() {
-                ui.painter().rect_filled(
-                    icon_rect.expand(tokens::S1),
-                    tokens::RADIUS_CARD,
-                    pal.hover,
-                );
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             self.paint_icon_value(
@@ -1577,6 +1654,33 @@ impl SutraApp {
         // ---- description (one line, frontmatter) ----
         if has_desc {
             ui.add_space(tokens::S1);
+            // Per-object cover/background on the description
+            // area (2026-12-31 fix round): the note's own
+            // cover shows through a contrast scrim behind
+            // the description text; no cover = the frosted
+            // block alone. Text switches to primary on the
+            // scrim so it stays ≥4.5:1 over any cover pixel.
+            let desc_top = ui.cursor().top();
+            if cover.is_some() {
+                let strip = Rect::from_min_size(
+                    egui::pos2(left - tokens::S2, desc_top - tokens::S1),
+                    egui::vec2(
+                        width + 2.0 * tokens::S2,
+                        tokens::TYPE_UI.line_height + 2.0 * tokens::S1,
+                    ),
+                );
+                if self.paint_note_cover_thumb(ui, strip, rel, pal) {
+                    ui.painter().rect_filled(
+                        strip,
+                        tokens::RADIUS_CONTROL,
+                        if pal.dark {
+                            egui::Color32::from_black_alpha(165)
+                        } else {
+                            egui::Color32::from_white_alpha(185)
+                        },
+                    );
+                }
+            }
             let desc_resp = ui
                 .allocate_ui_with_layout(
                     egui::vec2(width, tokens::TYPE_UI.line_height),
@@ -1588,7 +1692,7 @@ impl SutraApp {
                                     tokens::TYPE_UI.size,
                                     egui::FontFamily::Name("Paragraph".into()),
                                 ))
-                                .text_color(pal.secondary)
+                                .text_color(if cover.is_some() { pal.text } else { pal.secondary })
                                 .margin(egui::Margin::ZERO)
                                 .frame(false)
                                 .hint_text("Add a description…")

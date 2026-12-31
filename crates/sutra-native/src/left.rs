@@ -155,7 +155,14 @@ fn row_shell(
         );
         ui.painter().rect_filled(bar, 1.0, pal.accent);
     } else {
-        let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+        // Pointer anywhere on the row, not only the text:
+        // resp.hovered() loses to the ⋮/tooltip widgets
+        // registered over the row (2026-12-31 fix round).
+        let t = crate::motion::hover_t(
+            ui,
+            resp.id,
+            ui.rect_contains_pointer(rect),
+        );
         if t > 0.0 {
             ui.painter().rect_filled(
                 rect,
@@ -164,7 +171,7 @@ fn row_shell(
             );
         }
     }
-    if resp.hovered() {
+    if ui.rect_contains_pointer(rect) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (rect, resp)
@@ -192,7 +199,7 @@ fn row_text(
 ) {
     let text_x = rect.left() + tokens::S8;
     let avail = (rect.right() - text_x - tokens::COMPACT_ICON_BTN - tokens::S1).max(20.0); // ⋮ slot reserved
-    let color = if active || resp.hovered() {
+    let color = if active || ui.rect_contains_pointer(rect) {
         pal.text
     } else {
         pal.secondary
@@ -292,7 +299,9 @@ fn note_row(
     resp.context_menu(|ui| {
         note_menu_items(ui, pal, &rel_owned, is_pinned, &folders_owned, it);
     });
-    // Row ⋮ (Pass 2): reserved slot, glyph on hover/active.
+    // Row ⋮ (Pass 2): reserved slot, glyph on hover
+    // anywhere on the row area / active. QA hook
+    // SUTRA_QA_ROW_HOVER=1 forces the glyph for screenshots.
     let menu_rect = Rect::from_min_size(
         egui::pos2(rect.right() - tokens::COMPACT_ICON_BTN, rect.top()),
         egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
@@ -303,7 +312,9 @@ fn note_row(
         menu_rect,
         ("sidebar_note", rel),
         "Note actions",
-        active || resp.hovered(),
+        active
+            || ui.rect_contains_pointer(rect)
+            || std::env::var("SUTRA_QA_ROW_HOVER").as_deref() == Ok("1"),
         |ui, pal| note_menu_items(ui, pal, &rel_owned, is_pinned, &folders_owned, it),
     );
 }
