@@ -40,17 +40,21 @@ pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
 /// Row background with the shared hover fade: active fill wins,
 /// otherwise transparent fades to the hover fill (100ms).
 fn paint_row_bg(ui: &Ui, id: egui::Id, rect: Rect, pal: &Palette, active: bool, hovered: bool) {
+    paint_row_bg_r(ui, id, rect, pal, active, hovered, tokens::RADIUS_CONTROL)
+}
+
+fn paint_row_bg_r(ui: &Ui, id: egui::Id, rect: Rect, pal: &Palette, active: bool, hovered: bool, radius: f32) {
     if active {
         // Selected row: raised warm fill + cream text (Claude
         // style), never a colour block.
         ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+            .rect_filled(rect, radius, pal.accent_bg);
     } else {
         let t = motion::hover_t(ui, id, hovered);
         if t > 0.0 {
             ui.painter().rect_filled(
                 rect,
-                tokens::RADIUS_CONTROL,
+                radius,
                 motion::lerp(Color32::TRANSPARENT, pal.hover, t),
             );
         }
@@ -86,6 +90,22 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
     resp
 }
 
+/// Corner radius for a square icon button: compact 28px
+/// buttons get radius 6, the 32px system keeps 8.
+fn btn_radius(size: f32) -> f32 {
+    if size <= tokens::COMPACT_ICON_BTN {
+        tokens::COMPACT_RADIUS
+    } else {
+        tokens::RADIUS_CONTROL
+    }
+}
+
+/// Compact icon button: 28x28, radius 6, 16px icon
+/// (Folders / All notes / right column only).
+pub fn icon_button_c(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
+    icon_button_active_sized(ui, pal, icon, tooltip, false, tokens::COMPACT_ICON_BTN)
+}
+
 /// Small square icon button (32×32) with a visible hover fill
 /// that fades in, and a press shade.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
@@ -96,8 +116,17 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Res
 /// progress `t` (0 shut .. 1 open) in step with the height
 /// glide (Round 5 Part A).
 pub fn fold_button(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str) -> Response {
+    fold_button_sized(ui, pal, t, tooltip, tokens::ICON_BTN)
+}
+
+/// Compact fold chevron: 28x28, radius 6 (right column).
+pub fn fold_button_compact(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str) -> Response {
+    fold_button_sized(ui, pal, t, tooltip, tokens::COMPACT_ICON_BTN)
+}
+
+fn fold_button_sized(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str, size: f32) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN), Sense::click());
+        ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
     let (fill, press) = motion::state_fill_press(
         ui,
         resp.id,
@@ -110,7 +139,7 @@ pub fn fold_button(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str) -> Respons
     let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
     motion::translate(ui, egui::vec2(0.0, dy), |ui| {
         if fill.a() > 0 {
-            ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+            ui.painter().rect_filled(rect, btn_radius(size), fill);
         }
         let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
         icons::chevron_rot(
@@ -179,7 +208,7 @@ fn icon_button_active_sized(
     let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
     motion::translate(ui, egui::vec2(0.0, dy), |ui| {
         if fill.a() > 0 {
-            ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, fill);
+            ui.painter().rect_filled(rect, btn_radius(size), fill);
         }
         let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
         icons::paint(
@@ -220,7 +249,18 @@ struct ButtonTone {
 }
 
 fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>) -> Response {
-    painted_button_capped(ui, label, tone, width, f32::INFINITY)
+    painted_button_capped(ui, label, tone, width, f32::INFINITY, false)
+}
+
+/// Compact-density button: 28 high, 12px text, 8 side
+/// padding, radius 6. Same tones as the 32px family.
+fn painted_button_compact(
+    ui: &mut Ui,
+    label: &str,
+    tone: ButtonTone,
+    width: Option<f32>,
+) -> Response {
+    painted_button_capped(ui, label, tone, width, f32::INFINITY, true)
 }
 
 /// `painted_button` with a hard outer-width cap: a long label
@@ -232,19 +272,36 @@ fn painted_button_capped(
     tone: ButtonTone,
     width: Option<f32>,
     max_w: f32,
+    compact: bool,
 ) -> Response {
-    let font = tokens::TYPE_UI.font_id();
+    let (font, line_h, pad_x, height, radius) = if compact {
+        (
+            tokens::TYPE_C_CONTROL.font_id(),
+            tokens::TYPE_C_CONTROL.line_height,
+            tokens::COMPACT_PAD_X,
+            tokens::COMPACT_CONTROL_H,
+            tokens::COMPACT_RADIUS,
+        )
+    } else {
+        (
+            tokens::TYPE_UI.font_id(),
+            tokens::TYPE_UI.line_height,
+            tokens::CONTROL_PAD_X,
+            tokens::CONTROL_H,
+            tokens::RADIUS_CONTROL,
+        )
+    };
     let w = match width {
         Some(w) => w,
         None => {
             ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), tone.text))
                 .size()
                 .x
-                + 2.0 * tokens::CONTROL_PAD_X
+                + 2.0 * pad_x
         }
     }
     .min(max_w);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, tokens::CONTROL_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), Sense::click());
     let (fill, press) = motion::state_fill_press(
         ui,
         resp.id,
@@ -261,14 +318,14 @@ fn painted_button_capped(
     if fill.a() > 0 {
         p.rect_filled(
             rect.translate(egui::vec2(0.0, press_dy)),
-            tokens::RADIUS_CONTROL,
+            radius,
             fill,
         );
     }
     if let Some(s) = tone.stroke {
         p.rect_stroke(
             rect.translate(egui::vec2(0.0, press_dy)),
-            tokens::RADIUS_CONTROL,
+            radius,
             s,
         );
     }
@@ -287,7 +344,7 @@ fn painted_button_capped(
         0.0,
         egui::TextFormat {
             font_id: font,
-            line_height: Some(tokens::TYPE_UI.line_height),
+            line_height: Some(line_h),
             color: text_color,
             ..Default::default()
         },
@@ -390,6 +447,43 @@ pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) ->
     )
 }
 
+// Compact-density button family (28/12/8/radius 6), used
+// only on Folders / All notes / the right column.
+pub fn primary_button_c(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    painted_button_compact(ui, label, primary_tone(pal), None)
+}
+pub fn primary_button_c_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) -> Response {
+    painted_button_compact(ui, label, primary_tone(pal), Some(width))
+}
+pub fn secondary_button_c(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    painted_button_compact(ui, label, secondary_tone(pal), None)
+}
+pub fn secondary_button_c_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let w = ui.available_width();
+    painted_button_compact(ui, label, secondary_tone(pal), Some(w))
+}
+fn ghost_tone(pal: &Palette) -> ButtonTone {
+    ButtonTone {
+        base: Color32::TRANSPARENT,
+        hover: pal.hover,
+        press: pal.accent_bg,
+        stroke: None,
+        text: pal.secondary,
+        hover_text: Some(pal.text),
+    }
+}
+pub fn ghost_button_c(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    painted_button_compact(ui, label, ghost_tone(pal), None)
+}
+pub fn ghost_button_c_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) -> Response {
+    painted_button_compact(ui, label, ghost_tone(pal), Some(width))
+}
+pub fn danger_button_c(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
+    let mut tone = secondary_tone(pal);
+    tone.text = pal.error;
+    painted_button_compact(ui, label, tone, None)
+}
+
 /// Focus Timer progress (Part 5): a calm thin bar — quiet
 /// track, clay fill for the elapsed fraction. No round
 /// play button; Start/Pause + Reset beside the time are
@@ -466,7 +560,7 @@ pub fn chip_button_capped(
             hover_text: Some(pal.text),
         }
     };
-    painted_button_capped(ui, label, tone, None, max_w)
+    painted_button_capped(ui, label, tone, None, max_w, false)
 }
 
 /// Filter chip (All notes folder chips, Part 2): CHIP_H
@@ -645,11 +739,12 @@ struct MenuRowOpts {
     checked: Option<bool>,
     enabled: bool,
     submenu: bool,
+    compact: bool,
 }
 
 impl Default for MenuRowOpts {
     fn default() -> Self {
-        MenuRowOpts { danger: false, checked: None, enabled: true, submenu: false }
+        MenuRowOpts { danger: false, checked: None, enabled: true, submenu: false, compact: false }
     }
 }
 
@@ -679,7 +774,21 @@ fn menu_row(
     label: &str,
     opts: MenuRowOpts,
 ) -> (MenuResponse, Rect) {
-    let font = tokens::TYPE_UI.font_id();
+    let (font, line_h, row_h, radius) = if opts.compact {
+        (
+            tokens::TYPE_C_CONTROL.font_id(),
+            tokens::TYPE_C_CONTROL.line_height,
+            tokens::COMPACT_ROW_H,
+            tokens::COMPACT_RADIUS,
+        )
+    } else {
+        (
+            tokens::TYPE_UI.font_id(),
+            tokens::TYPE_UI.line_height,
+            tokens::ROW_H,
+            tokens::RADIUS_CONTROL,
+        )
+    };
     let label_w = ui
         .fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), pal.text))
         .size()
@@ -702,18 +811,18 @@ fn menu_row(
         avail.max(desired_w)
     };
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width, tokens::ROW_H),
+        egui::vec2(width, row_h),
         if opts.enabled { Sense::click() } else { Sense::hover() },
     );
     let (hover_fill, selected_fill) = menu_fills(ui, pal);
     let selected = opts.checked == Some(true);
     if selected {
-        ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, selected_fill);
+        ui.painter().rect_filled(rect, radius, selected_fill);
     } else if opts.enabled && resp.hovered() {
         let t = motion::hover_t(ui, resp.id, true);
         ui.painter().rect_filled(
             rect,
-            tokens::RADIUS_CONTROL,
+            radius,
             motion::lerp(Color32::TRANSPARENT, hover_fill, t),
         );
     } else {
@@ -723,7 +832,7 @@ fn menu_row(
         // Focus ring inside the reserved row: colour only.
         ui.painter().rect_stroke(
             rect.shrink(1.0),
-            tokens::RADIUS_CONTROL,
+            radius,
             Stroke::new(1.5, pal.accent),
         );
     }
@@ -737,9 +846,10 @@ fn menu_row(
     }
     .gamma_multiply(dim);
     let icon_color = if opts.danger { pal.error } else { pal.secondary }.gamma_multiply(dim);
+    let icon_sz = if opts.compact { crate::icons::ICON_SM } else { ICON_MD };
     let icon_rect = Rect::from_center_size(
         egui::pos2(rect.left() + tokens::S2 + ICON_MD / 2.0, rect.center().y),
-        egui::vec2(ICON_MD, ICON_MD),
+        egui::vec2(icon_sz, icon_sz),
     );
     icons::paint(ui.painter(), icon, icon_rect, icon_color);
     let label_x = rect.left() + tokens::S2 + ICON_MD + tokens::S2;
@@ -749,7 +859,7 @@ fn menu_row(
         0.0,
         egui::TextFormat {
             font_id: font,
-            line_height: Some(tokens::TYPE_UI.line_height),
+            line_height: Some(line_h),
             color: text_color,
             ..Default::default()
         },
@@ -829,6 +939,39 @@ pub fn check_menu_button(
     .0
 }
 
+// Compact menu rows (28 high, 12px, 14px icon) for the
+// in-scope screens' menus.
+pub fn menu_item_c(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str) -> MenuResponse {
+    menu_row(ui, pal, icon, label, MenuRowOpts { compact: true, ..Default::default() }).0
+}
+pub fn menu_item_c_danger(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str) -> MenuResponse {
+    menu_row(
+        ui,
+        pal,
+        icon,
+        label,
+        MenuRowOpts { danger: true, compact: true, ..Default::default() },
+    )
+    .0
+}
+pub fn check_menu_button_c(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    checked: bool,
+    label: &str,
+    enabled: bool,
+) -> MenuResponse {
+    menu_row(
+        ui,
+        pal,
+        icon,
+        label,
+        MenuRowOpts { checked: Some(checked), enabled, compact: true, ..Default::default() },
+    )
+    .0
+}
+
 /// Divider between menu groups: a soft line in a fixed slot.
 pub fn menu_divider(ui: &mut Ui, pal: &Palette) {
     // Same hug rule as menu rows in a free Area.
@@ -860,6 +1003,28 @@ pub fn submenu_item<R>(
     label: &str,
     body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> Option<R> {
+    submenu_item_impl(ui, pal, icon, label, false, body)
+}
+
+/// Compact submenu row (28 high) for in-scope menus.
+pub fn submenu_item_c<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    submenu_item_impl(ui, pal, icon, label, true, body)
+}
+
+fn submenu_item_impl<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    compact: bool,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
     #[derive(Clone, Default)]
     struct SubState {
         open: Option<egui::Id>,
@@ -886,7 +1051,7 @@ pub fn submenu_item<R>(
         pal,
         icon,
         label,
-        MenuRowOpts { submenu: true, ..Default::default() },
+        MenuRowOpts { submenu: true, compact, ..Default::default() },
     );
     let row_id = ui.id().with(("submenu", label));
     let pointer = ui.ctx().pointer_latest_pos();
@@ -979,6 +1144,18 @@ pub fn text_input(
 
 /// `text_input` with a caller font (the hex field is mono).
 /// Same box, padding and centring either way.
+/// Compact input: 28 high, 12px text, 8 side padding,
+/// radius 6 (search / quick-add on in-scope screens).
+pub fn text_input_c(
+    ui: &mut Ui,
+    pal: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
+    text_input_impl(ui, pal, text, hint, width, tokens::TYPE_C_CONTROL.font_id(), true)
+}
+
 pub fn text_input_font(
     ui: &mut Ui,
     pal: &Palette,
@@ -987,20 +1164,37 @@ pub fn text_input_font(
     width: f32,
     font: FontId,
 ) -> Response {
+    text_input_impl(ui, pal, text, hint, width, font, false)
+}
+
+fn text_input_impl(
+    ui: &mut Ui,
+    pal: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    font: FontId,
+    compact: bool,
+) -> Response {
+    let (pad_x, height, radius) = if compact {
+        (tokens::COMPACT_PAD_X, tokens::COMPACT_CONTROL_H, tokens::COMPACT_RADIUS)
+    } else {
+        (tokens::CONTROL_PAD_X, tokens::CONTROL_H, tokens::RADIUS_CONTROL)
+    };
     let width = if width.is_finite() {
         width
     } else {
         ui.available_width()
     };
-    let inner_w = (width - 2.0 * tokens::CONTROL_PAD_X).max(0.0);
+    let inner_w = (width - 2.0 * pad_x).max(0.0);
     let out = egui::Frame::none()
         .fill(pal.well)
         .stroke(Stroke::new(1.0, pal.border))
-        .rounding(tokens::RADIUS_CONTROL)
-        .inner_margin(egui::Margin::symmetric(tokens::CONTROL_PAD_X, 0.0))
+        .rounding(radius)
+        .inner_margin(egui::Margin::symmetric(pad_x, 0.0))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(inner_w, tokens::CONTROL_H),
+                egui::vec2(inner_w, height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -1018,7 +1212,7 @@ pub fn text_input_font(
     if out.inner.has_focus() {
         ui.painter().rect_stroke(
             out.response.rect,
-            tokens::RADIUS_CONTROL,
+            radius,
             Stroke::new(2.0, pal.accent),
         );
     }
@@ -1042,6 +1236,35 @@ pub fn dropdown<R>(
     width: f32,
     body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> Option<R> {
+    dropdown_impl(ui, pal, id_salt, shown, width, false, body)
+}
+
+/// Compact dropdown: 28 high, 12px, 8 padding, radius 6.
+pub fn dropdown_c<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    id_salt: impl std::hash::Hash,
+    shown: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    dropdown_impl(ui, pal, id_salt, shown, width, true, body)
+}
+
+fn dropdown_impl<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    id_salt: impl std::hash::Hash,
+    shown: &str,
+    width: f32,
+    compact: bool,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    let (height, pad_x, radius, ty) = if compact {
+        (tokens::COMPACT_CONTROL_H, tokens::COMPACT_PAD_X, tokens::COMPACT_RADIUS, tokens::TYPE_C_CONTROL)
+    } else {
+        (tokens::CONTROL_H, tokens::CONTROL_PAD_X, tokens::RADIUS_CONTROL, tokens::TYPE_UI)
+    };
     let id = ui.id().with(("lifeos_dropdown", id_salt));
     let open_key = egui::Id::new("lifeos_dropdown_open");
     let size_key = id.with("popup_size");
@@ -1049,7 +1272,7 @@ pub fn dropdown<R>(
         ui.ctx().data(|d| d.get_temp(open_key)).unwrap_or(None);
     let is_open = open_id == Some(id);
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(width, tokens::CONTROL_H), Sense::click());
+        ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let fill = if is_open {
         pal.accent_bg
     } else {
@@ -1061,14 +1284,14 @@ pub fn dropdown<R>(
     };
     ui.painter().rect(
         rect,
-        tokens::RADIUS_CONTROL,
+        radius,
         fill,
         Stroke::new(1.0, pal.border),
     );
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
-            tokens::RADIUS_CONTROL,
+            radius,
             Stroke::new(1.5, pal.accent),
         );
     }
@@ -1078,20 +1301,20 @@ pub fn dropdown<R>(
         shown,
         0.0,
         egui::TextFormat {
-            font_id: tokens::TYPE_UI.font_id(),
-            line_height: Some(tokens::TYPE_UI.line_height),
+            font_id: ty.font_id(),
+            line_height: Some(ty.line_height),
             color: pal.text,
             ..Default::default()
         },
     );
     job.wrap.max_width =
-        (rect.width() - tokens::CONTROL_PAD_X - chevron_slot - tokens::S2).max(12.0);
+        (rect.width() - pad_x - chevron_slot - tokens::S2).max(12.0);
     job.wrap.max_rows = 1;
     job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
     ui.painter().galley(
         egui::pos2(
-            rect.left() + tokens::CONTROL_PAD_X,
+            rect.left() + pad_x,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
@@ -1205,6 +1428,23 @@ pub fn popup_menu_button<R>(
         .x;
     let width = label_w + 2.0 * tokens::CONTROL_PAD_X + tokens::S2 + crate::icons::ICON_SM;
     dropdown(ui, pal, ("popup_menu", label), label, width, body)
+}
+
+/// Compact popup-menu button (28 high, 12px).
+pub fn popup_menu_button_c<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    let label_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(label.to_string(), tokens::TYPE_C_CONTROL.font_id(), pal.text)
+        })
+        .size()
+        .x;
+    let width = label_w + 2.0 * tokens::COMPACT_PAD_X + tokens::S2 + crate::icons::ICON_SM;
+    dropdown_c(ui, pal, ("popup_menu_c", label), label, width, body)
 }
 
 /// Paint the shared checkbox box (16 visual, RADIUS_CHIP) at
@@ -1706,12 +1946,20 @@ fn task_row_impl(
         None => (1.0, 1.0, 0.0, 0.0, None),
     };
     let deleting = matches!(anim, Some((motion::RowAnimKind::Delete, _)));
+    // Panel rows are compact density (right column): 28px
+    // single-line row, 13px title, 11px meta, radius 6.
+    // Inline centre rows keep the 32px system this round.
+    let (ty, row_h, radius, meta_size) = if panel {
+        (tokens::TYPE_C_BODY, tokens::COMPACT_ROW_H, tokens::COMPACT_RADIUS, tokens::TYPE_C_META.size)
+    } else {
+        (tokens::TYPE_UI, tokens::ROW_H, tokens::RADIUS_CONTROL, tokens::TYPE_CAPTION.size)
+    };
     // Meta width first (measure only): in the inline row the
     // title truncates before it; in the panel row the badge
     // moves under the title, so it reserves no title width.
     let mut meta_w = 0.0;
     if let Some(m) = meta {
-        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+        let font = FontId::proportional(meta_size);
         let text_w = ui
             .fonts(|f| f.layout_no_wrap(m.to_string(), font, pal.text))
             .size()
@@ -1752,8 +2000,8 @@ fn task_row_impl(
         title,
         0.0,
         egui::TextFormat {
-            font_id: tokens::TYPE_UI.font_id(),
-            line_height: Some(tokens::TYPE_UI.line_height),
+            font_id: ty.font_id(),
+            line_height: Some(ty.line_height),
             color: title_color,
             ..Default::default()
         },
@@ -1768,7 +2016,7 @@ fn task_row_impl(
             .iter()
             .any(|row| row.glyphs.iter().any(|g| g.chr == '…'));
     let title_lines = galley.rows.len().max(1);
-    let title_h = title_lines as f32 * tokens::TYPE_UI.line_height;
+    let title_h = title_lines as f32 * ty.line_height;
     // Panel rows grow for a second title line and/or the date
     // line under it; inline rows stay ROW_H.
     let full_h = if panel && (title_lines > 1 || meta.is_some()) {
@@ -1780,7 +2028,7 @@ fn task_row_impl(
                 0.0
             }
     } else {
-        tokens::ROW_H
+        row_h
     };
     let (alloc_rect, row_resp) = ui.allocate_exact_size(
         egui::vec2(row_w, full_h * height_frac),
@@ -1811,17 +2059,18 @@ fn task_row_impl(
     if glow > 0.0 {
         ui.painter().rect_filled(
             alloc_rect,
-            tokens::RADIUS_CONTROL,
+            radius,
             motion::lerp(Color32::TRANSPARENT, pal.accent, glow * 0.30),
         );
     }
-    paint_row_bg(
+    paint_row_bg_r(
         ui,
         row_resp.id,
         bg_rect,
         pal,
         selected,
         ui.rect_contains_pointer(rect),
+        radius,
     );
     if selected {
         let bar = Rect::from_min_size(
@@ -1831,7 +2080,7 @@ fn task_row_impl(
         ui.painter().rect_filled(bar, 1.0, pal.accent);
     }
     let title_x = rect.left() + title_offset;
-    let title_y = if panel && full_h > tokens::ROW_H {
+    let title_y = if panel && full_h > row_h {
         rect.top() + tokens::S1
     } else {
         rect.center().y - galley.size().y / 2.0
@@ -1841,7 +2090,7 @@ fn task_row_impl(
     // size — not the row/line-box centre, which sat ~2px
     // below the words (descender space under the baseline).
     let optical_y = galley_baseline(&galley)
-        .map(|b| title_y + b - optical_centre_above_baseline(tokens::TYPE_UI.size))
+        .map(|b| title_y + b - optical_centre_above_baseline(ty.size))
         .unwrap_or(rect.center().y);
     let cb_center = egui::pos2(
         rect.left()
@@ -1850,7 +2099,7 @@ fn task_row_impl(
         optical_y,
     );
     let hit = Rect::from_center_size(
-        egui::pos2(cb_center.x, rect.top() + tokens::ROW_H / 2.0),
+        egui::pos2(cb_center.x, rect.top() + row_h / 2.0),
         egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
     );
     // No second overlapping interact for the checkbox: two
@@ -1877,7 +2126,7 @@ fn task_row_impl(
     // the title's optical line. Panel (A2): its own line
     // under the title, aligned with the title's left edge.
     if let Some(m) = meta {
-        let font = FontId::proportional(tokens::TYPE_CAPTION.size);
+        let font = FontId::proportional(meta_size);
         if let Some(state) = due_state {
             let badge = tokens::due_badge(state, pal.dark);
             let badge_rect = if panel {
@@ -1965,17 +2214,25 @@ fn task_row_impl(
         }
     }
     row_resp.context_menu(|ui| {
-        if menu_item(ui, pal, Icon::ListTodo, "Open").clicked() {
+        let (item, danger): (
+            fn(&mut Ui, &Palette, Icon, &str) -> MenuResponse,
+            fn(&mut Ui, &Palette, Icon, &str) -> MenuResponse,
+        ) = if panel {
+            (menu_item_c, menu_item_c_danger)
+        } else {
+            (menu_item, menu_item_danger)
+        };
+        if item(ui, pal, Icon::ListTodo, "Open").clicked() {
             action.open = true;
             ui.close_menu();
         }
         menu_divider(ui, pal);
-        if menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
+        if item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
             action.duplicate = true;
             ui.close_menu();
         }
         menu_divider(ui, pal);
-        if menu_item_danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
+        if danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
             action.delete = true;
             ui.close_menu();
         }
@@ -2006,13 +2263,15 @@ pub fn menu_pos(button: Rect, menu_size: egui::Vec2, screen: Rect) -> egui::Pos2
     egui::pos2(x, y)
 }
 
-/// The "..." overflow menu button (Part A A2): a 32×32 icon
-/// button that opens a click menu, for icon rows too narrow
-/// to show every action on one line. Menu items are the
-/// caller's `ui.button(...)` rows, like context menus.
-/// Own popup (not egui's menu) so the menu always stays
-/// inside the window: right-aligned to the button, opening
-/// upward near the bottom edge, clamped on every side.
+/// The vertical "..." (⋮) overflow menu button: 28x28,
+/// radius 6, Lucide ellipsis-vertical 16px — the one menu
+/// button on Folders / All notes (header, grid cells, list
+/// and table rows). Its only callers are those screens, so
+/// the compact form is the shared form; other screens adopt
+/// it in a later round after approval. Own popup (not
+/// egui's menu) so the menu opens beside the button and
+/// always stays inside the window: right-aligned to the
+/// button, opening upward near the bottom edge, clamped.
 pub fn more_menu_button<R>(
     ui: &mut Ui,
     pal: &Palette,
@@ -2020,9 +2279,39 @@ pub fn more_menu_button<R>(
     body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> Option<R> {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
+        egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
         Sense::click(),
     );
+    more_menu_popup(ui, pal, rect, &resp, tooltip, true, body)
+}
+
+/// Same ⋮ menu anchored to a caller-reserved rect (grid
+/// cell corner, row end). The slot is always reserved so
+/// nothing shifts; `paint` controls whether the glyph/fill
+/// show this frame (hover/selected/open), the hit area and
+/// popup work either way.
+pub fn more_menu_button_at<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    rect: Rect,
+    id_salt: impl std::hash::Hash,
+    tooltip: &str,
+    paint: bool,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    let resp = ui.interact(rect, ui.id().with(("more_menu_at", id_salt)), Sense::click());
+    more_menu_popup(ui, pal, rect, &resp, tooltip, paint, body)
+}
+
+fn more_menu_popup<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    rect: Rect,
+    resp: &Response,
+    tooltip: &str,
+    paint: bool,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
     let open_key = egui::Id::new("lifeos_more_menu_open");
     let size_key = resp.id.with("menu_size");
     let mut open_id: Option<egui::Id> =
@@ -2030,16 +2319,17 @@ pub fn more_menu_button<R>(
     let is_open = open_id == Some(resp.id);
     if resp.hovered() || is_open {
         ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+            .rect_filled(rect, tokens::COMPACT_RADIUS, pal.hover);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "…",
-        egui::FontId::proportional(tokens::TYPE_H3.size),
-        pal.secondary,
-    );
+    if paint || is_open {
+        icons::paint(
+            ui.painter(),
+            Icon::MoreVertical,
+            Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD)),
+            if resp.hovered() || is_open { pal.text } else { pal.secondary },
+        );
+    }
     resp.clone().on_hover_text(tooltip);
     if resp.clicked() {
         open_id = if is_open { None } else { Some(resp.id) };
@@ -2229,7 +2519,12 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
 /// same toolbar row. Width is the caller's available width.
 /// Returns the clicked index.
 pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
-    segmented_sized(ui, pal, labels, selected, ui.available_width(), tokens::RADIUS_CONTROL)
+    segmented_sized(ui, pal, labels, selected, ui.available_width(), tokens::RADIUS_CONTROL, false)
+}
+
+/// Compact segmented control: 28 outer, 12px labels.
+pub fn segmented_c(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
+    segmented_sized(ui, pal, labels, selected, ui.available_width(), tokens::COMPACT_RADIUS, true)
 }
 
 /// Pill switch (Polish Part 5: Folders | All notes): the
@@ -2242,7 +2537,19 @@ pub fn pill_switch(
     selected: usize,
     width: f32,
 ) -> Option<usize> {
-    segmented_sized(ui, pal, labels, selected, width, tokens::CONTROL_H / 2.0)
+    segmented_sized(ui, pal, labels, selected, width, tokens::CONTROL_H / 2.0, false)
+}
+
+/// Compact pill switch (Folders | All notes): 28 high,
+/// 12px labels, fully round ends.
+pub fn pill_switch_c(
+    ui: &mut Ui,
+    pal: &Palette,
+    labels: &[&str],
+    selected: usize,
+    width: f32,
+) -> Option<usize> {
+    segmented_sized(ui, pal, labels, selected, width, tokens::COMPACT_CONTROL_H / 2.0, true)
 }
 
 fn segmented_sized(
@@ -2252,9 +2559,19 @@ fn segmented_sized(
     selected: usize,
     width: f32,
     radius: f32,
+    compact: bool,
 ) -> Option<usize> {
+    let (height, seg_h, font) = if compact {
+        (
+            tokens::COMPACT_CONTROL_H,
+            tokens::COMPACT_CONTROL_H - 2.0 * tokens::SEGMENT_PAD,
+            tokens::TYPE_C_CONTROL.font_id(),
+        )
+    } else {
+        (tokens::CONTROL_H, tokens::SEGMENT_H, tokens::TYPE_UI.font_id())
+    };
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width, tokens::CONTROL_H),
+        egui::vec2(width, height),
         Sense::click(),
     );
     ui.painter().rect_filled(rect, radius, pal.faint);
@@ -2270,7 +2587,7 @@ fn segmented_sized(
     );
     let hl = Rect::from_min_size(
         rect.min + egui::vec2(seg_w * anim + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
-        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, seg_h),
     );
     // Press darkens the highlight while held (80ms).
     let seg_press = motion::press_t(ui, resp.id, resp.is_pointer_button_down_on());
@@ -2290,7 +2607,7 @@ fn segmented_sized(
     for (i, label) in labels.iter().enumerate() {
         let seg = Rect::from_min_size(
             rect.min + egui::vec2(seg_w * i as f32 + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
-            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, seg_h),
         );
         let hovered = pointer.is_some_and(|pos| seg.contains(pos)) && i != selected;
         if hovered {
@@ -2307,7 +2624,7 @@ fn segmented_sized(
             seg.center(),
             Align2::CENTER_CENTER,
             label,
-            tokens::TYPE_UI.font_id(),
+            font.clone(),
             if i == selected { pal.text } else { pal.muted },
         );
         if resp.clicked() {
@@ -2335,13 +2652,39 @@ pub fn icon_segmented(
     items: &[(Icon, &str)],
     selected: usize,
 ) -> Option<usize> {
-    let seg_w = tokens::CONTROL_H;
+    icon_segmented_impl(ui, pal, items, selected, false)
+}
+
+/// Compact icon segmented (Grid/List/Table): 28px segments,
+/// radius 6, 16px icons.
+pub fn icon_segmented_c(
+    ui: &mut Ui,
+    pal: &Palette,
+    items: &[(Icon, &str)],
+    selected: usize,
+) -> Option<usize> {
+    icon_segmented_impl(ui, pal, items, selected, true)
+}
+
+fn icon_segmented_impl(
+    ui: &mut Ui,
+    pal: &Palette,
+    items: &[(Icon, &str)],
+    selected: usize,
+    compact: bool,
+) -> Option<usize> {
+    let (seg_w, radius) = if compact {
+        (tokens::COMPACT_CONTROL_H, tokens::COMPACT_RADIUS)
+    } else {
+        (tokens::CONTROL_H, tokens::RADIUS_CONTROL)
+    };
+    let seg_h = seg_w - 2.0 * tokens::SEGMENT_PAD;
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(seg_w * items.len() as f32, tokens::CONTROL_H),
+        egui::vec2(seg_w * items.len() as f32, seg_w),
         Sense::click(),
     );
     ui.painter()
-        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
+        .rect_filled(rect, radius, pal.faint);
     let anim = motion::glide_travel(
         ui.ctx(),
         resp.id.with("icon_segment"),
@@ -2350,17 +2693,17 @@ pub fn icon_segmented(
     );
     let hl = Rect::from_min_size(
         rect.min + egui::vec2(seg_w * anim + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
-        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, seg_h),
     );
     let seg_press = motion::press_t(ui, resp.id, resp.is_pointer_button_down_on());
     ui.painter().rect_filled(
         hl,
-        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        (radius - tokens::SEGMENT_PAD).max(0.0),
         motion::lerp(pal.elevated, pal.accent_bg, seg_press),
     );
     ui.painter().rect_stroke(
         hl,
-        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        (radius - tokens::SEGMENT_PAD).max(0.0),
         Stroke::new(1.0, pal.border),
     );
     let pointer = resp.hover_pos();
@@ -2368,14 +2711,14 @@ pub fn icon_segmented(
     for (i, (icon, tip)) in items.iter().enumerate() {
         let seg = Rect::from_min_size(
             rect.min + egui::vec2(seg_w * i as f32 + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
-            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, seg_h),
         );
         let hovered = pointer.is_some_and(|pos| seg.contains(pos));
         if hovered && i != selected {
             let t = motion::hover_t(ui, resp.id.with(("icon_seg_hover", i)), true);
             ui.painter().rect_filled(
                 seg,
-                tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+                (radius - tokens::SEGMENT_PAD).max(0.0),
                 motion::lerp(Color32::TRANSPARENT, pal.hover, t),
             );
         } else {

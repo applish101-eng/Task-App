@@ -411,7 +411,7 @@ impl SutraApp {
         };
         match cover.as_deref().and_then(note_meta::parse_cover) {
             Some(CoverValue::Color(color)) => {
-                ui.painter().rect_filled(rect, tokens::RADIUS_CARD, color);
+                ui.painter().rect_filled(rect, tokens::COMPACT_RADIUS, color);
                 true
             }
             Some(CoverValue::Gradient { name, .. }) => {
@@ -429,12 +429,12 @@ impl SutraApp {
                             &tex,
                             size,
                             cover_y.unwrap_or(0.5),
-                            tokens::RADIUS_CARD,
+                            tokens::COMPACT_RADIUS,
                         );
                         true
                     }
                     None => {
-                        ui.painter().rect_filled(rect, tokens::RADIUS_CARD, pal.faint);
+                        ui.painter().rect_filled(rect, tokens::COMPACT_RADIUS, pal.faint);
                         true
                     }
                 }

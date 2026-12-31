@@ -36,15 +36,15 @@ pub const S8: f32 = 32.0; // major page break
 /// Page margin, left and right equal, never below this. The
 /// Settings centre-margin slider may widen it, never narrow it
 /// under the floor on the Folders page.
-pub const PAGE_MARGIN_MIN: f32 = S8;
+pub const PAGE_MARGIN_MIN: f32 = S5; // compact density: 20
 /// Page top margin.
-pub const PAGE_TOP: f32 = S6;
+pub const PAGE_TOP: f32 = S3; // compact: 12
 /// Header block (title row + breadcrumb/count row) to toolbar.
-pub const HEADER_TOOLBAR_GAP: f32 = S4;
+pub const HEADER_TOOLBAR_GAP: f32 = S2; // compact: 8
 /// Toolbar to content (cards / rows).
-pub const TOOLBAR_CONTENT_GAP: f32 = S4;
+pub const TOOLBAR_CONTENT_GAP: f32 = S2; // compact: 8
 /// Between cards, both ways.
-pub const CARD_GAP: f32 = S3;
+pub const CARD_GAP: f32 = S2; // compact grid gap: 8
 /// Card padding on every side.
 pub const CARD_PAD: f32 = S3;
 /// Card: image area to title.
@@ -62,7 +62,7 @@ pub const CARD_GLYPH: f32 = 40.0;
 pub const CARD_TARGET_W: f32 = 196.0;
 /// Right panel padding: one left edge for panel headers, the
 /// "For <date>" line, checkboxes and the timer.
-pub const PANEL_PAD: f32 = S4;
+pub const PANEL_PAD: f32 = S3; // compact: one left edge at 12
 /// Scrollbar clear space beside the cards, and the gutter the
 /// scroll area extends into the page margin to hold it: the
 /// bar itself plus S2 clear of the card edge.
@@ -70,20 +70,20 @@ pub const SCROLLBAR_CLEAR: f32 = S2;
 pub const SCROLLBAR_W: f32 = S2;
 pub const SCROLL_GUTTER: f32 = SCROLLBAR_CLEAR + SCROLLBAR_W;
 /// Folders header pill (Folders | All notes) width.
-pub const PILL_SWITCH_W: f32 = 208.0;
+pub const PILL_SWITCH_W: f32 = 128.0; // compact pill
 /// Toolbar sort dropdown width; search takes what remains so
 /// the row ends exactly on the cards' right edge.
-pub const SORT_W: f32 = 192.0;
+pub const SORT_W: f32 = 140.0; // compact sort dropdown
 /// Search Clear slot, reserved while the query is empty so the
 /// first keystroke never shrinks the search box.
-pub const SEARCH_CLEAR_W: f32 = 72.0;
+pub const SEARCH_CLEAR_W: f32 = 56.0;
 /// Narrowest search box before the toolbar wraps to two rows.
-pub const SEARCH_MIN_W: f32 = 300.0;
+pub const SEARCH_MIN_W: f32 = 110.0; // below this the header wraps
 /// Breadcrumb segment label cap; longer names truncate with a
 /// tooltip (the only text tooltip on the page besides icons).
-pub const BREADCRUMB_LABEL_MAX_W: f32 = 220.0;
+pub const BREADCRUMB_LABEL_MAX_W: f32 = 120.0;
 /// List-row meta (count · date) slot on the right.
-pub const LIST_META_W: f32 = 160.0;
+pub const LIST_META_W: f32 = 140.0;
 /// Checkbox visual size (skill §4); hit area is HIT_MIN.
 pub const CHECKBOX: f32 = S4;
 /// Accent bar beside a banner / selected row.
@@ -148,6 +148,32 @@ pub const OUTLINE_TRIGGER_PAD: f32 = S2;
 pub const HIT_MIN: f32 = 28.0;
 /// Left sidebar bottom-row icon buttons (see HIT_MIN).
 pub const SIDEBAR_ICON_BTN: f32 = HIT_MIN;
+
+// ---------------------------------------------------------------------------
+// Compact density (2026-12-31, Folders / All notes / right column
+// ONLY — other screens keep the 32px system above until waa
+// approves rolling it out). Controls 28 high, 12px text, 8 side
+// padding, radius 6; rows/menus 28; icons 14-16; page title 20,
+// body 13, meta 11; page margin 20, top 12, gaps 8, sections 12.
+// Note text is untouched (TYPE_BODY stays as it was).
+// ---------------------------------------------------------------------------
+pub const COMPACT_CONTROL_H: f32 = 28.0;
+pub const COMPACT_PAD_X: f32 = S2;
+pub const COMPACT_RADIUS: f32 = 6.0;
+pub const COMPACT_ROW_H: f32 = 28.0;
+pub const COMPACT_ICON_BTN: f32 = 28.0;
+/// Finder grid cell (Folders / All notes Grid): fixed cell,
+/// 48px folder/note icon, centred name up to two lines, count
+/// or date in small muted text under it. No card, no border,
+/// no grey thumbnail box.
+pub const GRID_CELL_W: f32 = 112.0;
+pub const GRID_CELL_H: f32 = 100.0;
+pub const GRID_GAP: f32 = S2;
+pub const GRID_ICON: f32 = 48.0;
+/// Right column: panel headers and To Do rows are one compact
+/// row; calendar day rows are 30 with the dot inside the cell.
+pub const PANEL_HEADER_H: f32 = COMPACT_CONTROL_H;
+pub const CAL_ROW_H: f32 = 30.0;
 
 // ---------------------------------------------------------------------------
 // Motion (Round 3 §3, skill §10): visible, ease-out, tiny
@@ -267,7 +293,7 @@ pub const RIGHT_PANEL_DEFAULT: f32 = 288.0;
 /// pinned at the bottom. Gap between zones, and the smallest
 /// middle viewport worth keeping before the calendar folds to
 /// one week (panel header + date line + one to-do row).
-pub const RIGHT_ZONE_GAP: f32 = S5;
+pub const RIGHT_ZONE_GAP: f32 = S3; // compact section gap: 12
 pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
 /// Round 6: the right-column calendar is always the full
 /// month — no Week/Month switch, no Today button. The panel
@@ -287,7 +313,7 @@ pub const RIGHT_CAL_SCROLL_BELOW_H: f32 = 640.0;
 /// beside the arrows (long BS range in AD display at 220px),
 /// the range takes its own full-width row and the arrows
 /// drop to a third row — the range is never truncated.
-pub const CAL_HEADER_H: f32 = 2.0 * CONTROL_H + S1;
+pub const CAL_HEADER_H: f32 = 2.0 * COMPACT_CONTROL_H + S1; // 28+4+28=60
 /// Day cell (spacing round): one large number per day in
 /// 36px rows, one dot inside its own cell under the number,
 /// today's box inset so it never crowds the next row.
@@ -297,11 +323,11 @@ pub const CAL_HEADER_H: f32 = 2.0 * CONTROL_H + S1;
 /// never touch; under a tight height budget Full falls
 /// back to the single BS number at 36px rather than
 /// squeezing both lines in.
-pub const CAL_CELL_H: f32 = 36.0;
-pub const CAL_CELL_FULL_H: f32 = 44.0;
-pub const CAL_CELL_MIN_H: f32 = 36.0;
+pub const CAL_CELL_H: f32 = 30.0; // compact calendar row
+pub const CAL_CELL_FULL_H: f32 = 40.0; // Full exception: two numbers need 40
+pub const CAL_CELL_MIN_H: f32 = 30.0;
 /// Today's filled box inset inside its cell, every side.
-pub const CAL_TODAY_INSET: f32 = S1;
+pub const CAL_TODAY_INSET: f32 = 2.0; // compact 30px rows
 /// Marked-day dot radius; the dot sits inside its own cell.
 pub const CAL_DOT_R: f32 = 2.0;
 /// Timer Reset button width beside Start/Pause.
@@ -323,7 +349,7 @@ pub const RIGHT_TODO_ROWS_FLOOR: usize = 1;
 /// shared ROW_H; a second title line adds one UI line plus
 /// the S1 top/bottom padding; a date badge on its own line
 /// under the title adds BADGE_H + S1.
-pub const PANEL_TODO_ROW_2LINE_H: f32 = 2.0 * S1 + 2.0 * TYPE_UI.line_height;
+pub const PANEL_TODO_ROW_2LINE_H: f32 = 2.0 * S1 + 2.0 * TYPE_C_BODY.line_height; // 40
 /// Under this panel width the timer wraps Start/Reset below
 /// the time instead of sharing its row (Part 5: large time
 /// + Start + Reset need ~224px of content; content is the
@@ -401,6 +427,12 @@ pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(13.0, 16.0);
 pub const TYPE_CAL_SECONDARY: TypeRole = TypeRole::new(11.0, 13.0);
 /// Focus Timer large time (Round 6).
 pub const TYPE_TIMER: TypeRole = TypeRole::new(28.0, 32.0);
+/// Compact-density type (in-scope screens only).
+pub const TYPE_C_TITLE: TypeRole = TypeRole::new(20.0, 24.0); // page/panel title, bold
+pub const TYPE_C_BODY: TypeRole = TypeRole::new(13.0, 16.0); // names, rows
+pub const TYPE_C_CONTROL: TypeRole = TypeRole::new(12.0, 16.0); // buttons/inputs/menus
+pub const TYPE_C_META: TypeRole = TypeRole::new(11.0, 14.0); // counts, dates
+pub const TYPE_C_TIMER: TypeRole = TypeRole::new(20.0, 24.0); // timer time, bold
 
 // ---------------------------------------------------------------------------
 // Colour (skill §6, dark). Light/Glass palettes stay in theme.rs;
@@ -621,19 +653,33 @@ mod tests {
     #[test]
     fn spacing_round_fixed_values() {
         // Prompt §2, exactly.
-        assert_eq!(PAGE_MARGIN_MIN, 32.0);
-        assert_eq!(PAGE_TOP, 24.0);
-        assert_eq!(HEADER_TOOLBAR_GAP, 16.0);
-        assert_eq!(TOOLBAR_CONTENT_GAP, 16.0);
-        assert_eq!(CARD_GAP, 12.0);
+        // Compact density values (Folders/All notes/right).
+        assert_eq!(PAGE_MARGIN_MIN, 20.0);
+        assert_eq!(PAGE_TOP, 12.0);
+        assert_eq!(HEADER_TOOLBAR_GAP, 8.0);
+        assert_eq!(TOOLBAR_CONTENT_GAP, 8.0);
+        assert_eq!(CARD_GAP, 8.0);
+        assert_eq!(COMPACT_CONTROL_H, 28.0);
+        assert_eq!(COMPACT_PAD_X, 8.0);
+        assert_eq!(COMPACT_RADIUS, 6.0);
+        assert_eq!(COMPACT_ROW_H, 28.0);
+        assert_eq!(GRID_CELL_W, 112.0);
+        assert_eq!(GRID_CELL_H, 100.0);
+        assert_eq!(GRID_GAP, 8.0);
+        assert_eq!(GRID_ICON, 48.0);
+        assert_eq!(TYPE_C_TITLE.size, 20.0);
+        assert_eq!(TYPE_C_BODY.size, 13.0);
+        assert_eq!(TYPE_C_CONTROL.size, 12.0);
+        assert_eq!(TYPE_C_META.size, 11.0);
         assert_eq!(CARD_PAD, 12.0);
         assert_eq!(CARD_IMAGE_TITLE_GAP, 12.0);
         assert_eq!(CARD_TITLE_META_GAP, 4.0);
         assert_eq!(CONTROL_H, 32.0);
         assert_eq!(CONTROL_GAP, 8.0);
         assert_eq!(ROW_H, 32.0);
-        assert_eq!(PANEL_PAD, 16.0);
-        assert_eq!(CAL_CELL_H, 36.0);
+        assert_eq!(PANEL_PAD, 12.0);
+        assert_eq!(CAL_CELL_H, 30.0);
+        assert_eq!(PANEL_HEADER_H, 28.0);
         assert_eq!(SCROLLBAR_CLEAR, 8.0);
         // Card height is the sum of its parts, ~140px.
         assert_eq!(

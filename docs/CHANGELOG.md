@@ -4,6 +4,39 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Compact density: Folders / All notes / right column (2026-12-31)
+
+Layout only, no new features, and only those screens — the
+rest of the app keeps the 32px control system until this is
+approved. Not pushed, tagged or released.
+
+- **Density:** controls/buttons/search/dropdowns 28px high,
+  12px text, 8px side padding, radius 6; list/menu/to-do
+  rows 28px; icons 14–16px; page title 20, body 13, meta
+  11; page margin 20, top 12, gaps 8, sections 12. Note
+  text is unchanged.
+- **Folders / All notes:** big cards, borders and grey
+  thumbnail boxes are gone. Grid is Finder cells 112×100
+  with 8px gaps, as many per row as fit: 48px folder/note
+  icon (custom emoji/folder icons at 48 too), name centred
+  under it on up to two lines (tooltip only when cut),
+  count/date small and muted below; hover faint fill,
+  selected stronger fill; click selects, double-click or
+  Enter opens. One 28px header toolbar row — pill,
+  breadcrumb, search, sort, view, New folder, New note, ⋮
+  menu — wrapping to two tidy rows when narrow; the count
+  sits in small muted text below the items. List/Table
+  rows are 28px with 16px icons.
+- **Menu button:** vertical ⋮, one shared 28×28 button in
+  the header, grid cells and rows, opening beside the
+  button inside the window; same menu as right-click.
+- **Right column:** panel headers 28px, To Do rows 28px,
+  calendar rows 30px with the dot inside the cell (Full
+  display keeps 40px two-number rows), one left edge at
+  12px padding. More to-do rows fit at 768px than before.
+- **Layout debug:** Ctrl+Shift+D still outlines the boxes
+  with pixel labels.
+
 ## Unreleased — Spacing round: Folders + right column (2026-12-31)
 
 Layout only, no new features. Fixed spacing values live in

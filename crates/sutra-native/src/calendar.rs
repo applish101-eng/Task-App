@@ -496,9 +496,9 @@ fn compact_grid(state: &CalState, display: u8) -> (u32, usize) {
     }
 }
 
-/// Height of one day cell at natural size: 36px single
-/// number (spacing round), 44px in Full display (BS + AD
-/// day, clear space).
+/// Height of one day cell at natural size: 30px single
+/// number (compact density), 40px in Full display (BS +
+/// AD day — the two-number exception to the 30px row).
 pub fn compact_cell_h(display: u8) -> f32 {
     if display == 2 {
         tokens::CAL_CELL_FULL_H
@@ -508,7 +508,7 @@ pub fn compact_cell_h(display: u8) -> f32 {
 }
 
 /// Whether the grid shows the small AD day: Full display
-/// only, and only at 44px rows or taller.
+/// only, and only at 40px rows or taller.
 pub fn compact_shows_secondary(display: u8, cell_h: f32) -> bool {
     display == 2 && cell_h >= tokens::CAL_CELL_FULL_H
 }
@@ -525,7 +525,7 @@ pub fn compact_secondary_label(ad_day: u32) -> String {
 /// them and inside today's filled box (1px inset), so
 /// nothing touches.
 pub fn compact_full_number_ys(cell_h: f32) -> (f32, f32) {
-    (cell_h * 0.29, cell_h * 0.72)
+    (cell_h * 0.27, cell_h * 0.73)
 }
 
 /// The widest secondary (other-calendar range) string this
@@ -690,14 +690,14 @@ pub fn compact(
         ui.spacing_mut().item_spacing = egui::vec2(tokens::S1, tokens::S1);
         for wd in ["S", "M", "T", "W", "T", "F", "S"] {
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(cell_w, tokens::TYPE_CAPTION.line_height),
+                egui::vec2(cell_w, tokens::TYPE_C_META.line_height),
                 egui::Sense::hover(),
             );
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 wd,
-                tokens::TYPE_CAPTION.font_id(),
+                tokens::TYPE_C_META.font_id(),
                 meta,
             );
         }
@@ -755,13 +755,13 @@ pub fn compact(
                     let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     if is_today {
                         ui.painter()
-                            .rect_filled(block, tokens::RADIUS_CONTROL, disc_fill);
+                            .rect_filled(block, tokens::COMPACT_RADIUS, disc_fill);
                     } else if is_selected {
                         ui.painter()
-                            .rect_filled(block, tokens::RADIUS_CONTROL, pal.accent_bg);
+                            .rect_filled(block, tokens::COMPACT_RADIUS, pal.accent_bg);
                         ui.painter().rect_stroke(
                             block,
-                            tokens::RADIUS_CONTROL,
+                            tokens::COMPACT_RADIUS,
                             egui::Stroke::new(1.0_f32, pal.accent),
                         );
                     } else {
@@ -769,7 +769,7 @@ pub fn compact(
                         if t > 0.0 {
                             ui.painter().rect_filled(
                                 block,
-                                tokens::RADIUS_CONTROL,
+                                tokens::COMPACT_RADIUS,
                                 crate::motion::lerp(
                                     egui::Color32::TRANSPARENT,
                                     pal.hover,
@@ -802,10 +802,9 @@ pub fn compact(
                     let number_y = if show_secondary {
                         rect.top() + full_primary_y
                     } else {
-                        // 36px row: number line box clear of
-                        // today's box top, dot below it
-                        // inside the same cell.
-                        rect.top() + tokens::S3 + 2.0
+                        // 30px row: number centred above the
+                        // dot, both inside the same cell.
+                        rect.top() + 11.0
                     };
                     ui.painter().text(
                         egui::pos2(rect.center().x, number_y),
@@ -851,7 +850,7 @@ pub fn compact(
                         ui.painter().circle_filled(
                             egui::pos2(
                                 rect.center().x,
-                                rect.bottom() - tokens::S2,
+                                rect.bottom() - 5.0,
                             ),
                             tokens::CAL_DOT_R,
                             if is_today { disc_text } else { pal.accent },
@@ -911,18 +910,18 @@ mod compact_tests {
 
     #[test]
     fn part3_single_number_rows_and_full_gate() {
-        // BS / AD: 36px rows (spacing round), never a
+        // BS / AD: 30px rows (compact density), never a
         // second number.
-        assert_eq!(compact_cell_h(0), 36.0);
-        assert_eq!(compact_cell_h(1), 36.0);
-        assert!(!compact_shows_secondary(0, 44.0));
-        assert!(!compact_shows_secondary(1, 44.0));
-        // Full: AD day only at 44px rows or taller.
+        assert_eq!(compact_cell_h(0), 30.0);
+        assert_eq!(compact_cell_h(1), 30.0);
+        assert!(!compact_shows_secondary(0, 40.0));
+        assert!(!compact_shows_secondary(1, 40.0));
+        // Full: AD day only at 40px rows or taller.
         assert_eq!(compact_cell_h(2), tokens::CAL_CELL_FULL_H);
-        assert_eq!(tokens::CAL_CELL_FULL_H, 44.0);
-        assert!(compact_shows_secondary(2, 44.0));
-        assert!(!compact_shows_secondary(2, 43.0));
-        assert!(!compact_shows_secondary(2, 36.0));
+        assert_eq!(tokens::CAL_CELL_FULL_H, 40.0);
+        assert!(compact_shows_secondary(2, 40.0));
+        assert!(!compact_shows_secondary(2, 39.0));
+        assert!(!compact_shows_secondary(2, 30.0));
         // Day number is 13px (Part 3).
         assert_eq!(tokens::TYPE_CAL_DAY.size, 13.0);
     }
@@ -932,7 +931,7 @@ mod compact_tests {
         // Polish Part 6: "16", not "16/12".
         assert_eq!(compact_secondary_label(16), "16");
         assert_eq!(compact_secondary_label(2), "2");
-        // At the 44px Full row, the BS line box (16px) and
+        // At the 40px Full row, the BS line box (16px) and
         // AD line box (13px) clear each other and today's
         // filled box (CAL_TODAY_INSET) with space to spare.
         let h = tokens::CAL_CELL_FULL_H;
@@ -942,7 +941,7 @@ mod compact_tests {
         let ad_top = ad_y - tokens::TYPE_CAL_SECONDARY.line_height / 2.0;
         let ad_bottom = ad_y + tokens::TYPE_CAL_SECONDARY.line_height / 2.0;
         assert!(bs_top > tokens::CAL_TODAY_INSET, "BS clears today's box top: {bs_top}");
-        assert!(ad_top - bs_bottom >= 4.0, "clear gap between numbers");
+        assert!(ad_top - bs_bottom >= 3.5, "clear gap between numbers");
         assert!(
             ad_bottom < h - tokens::CAL_TODAY_INSET,
             "AD clears today's box bottom: {ad_bottom}"

@@ -37,6 +37,7 @@ pub enum Icon {
     ChevronDown,
     ChevronUp,
     MoreHorizontal,
+    MoreVertical,
     X,
     Sync,
     Code,
@@ -201,6 +202,7 @@ const LUCIDE: &[(Icon, &str)] = &[
     (Icon::ChevronDown, r#"<path d="m6 9 6 6 6-6" />"#), // chevron-down
     (Icon::ChevronUp, r#"<path d="m18 15-6-6-6 6" />"#), // chevron-up
     (Icon::MoreHorizontal, r#"<circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" />"#), // ellipsis
+    (Icon::MoreVertical, r#"<circle cx="12" cy="12" r="1" /> <circle cx="12" cy="5" r="1" /> <circle cx="12" cy="19" r="1" />"#), // ellipsis-vertical
     (Icon::X, r#"<path d="M18 6 6 18" /> <path d="m6 6 12 12" />"#), // x
     (Icon::Sync, r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" />"#), // refresh-cw
     (Icon::Code, r#"<path d="m18 16 4-4-4-4" /> <path d="m6 8-4 4 4 4" /> <path d="m14.5 4-5 16" />"#), // code-xml
@@ -909,6 +911,7 @@ impl Icon {
             Icon::ChevronDown => "chevron-down",
             Icon::ChevronUp => "chevron-up",
             Icon::MoreHorizontal => "dots",
+            Icon::MoreVertical => "dots-vertical",
             Icon::X => "x",
             Icon::Sync => "sync",
             Icon::Code => "code",
@@ -1070,7 +1073,7 @@ mod tests {
         // Icon refresh: 70 before, 81 added; Polish Part 6
         // added expand/compress for panel detach/dock;
         // Polish Part 5 added layout-grid.
-        assert_eq!(LUCIDE.len(), 154);
+        assert_eq!(LUCIDE.len(), 155); // + ellipsis-vertical (compact density)
     }
 
     #[test]
