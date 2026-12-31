@@ -2,11 +2,14 @@
 //! screen uses these — no screen invents its own button, input,
 //! dropdown, row or tab styling (Final Phase 5).
 //!
-//! The one button system: every button, input and dropdown is
-//! CONTROL_H (32) high with CONTROL_PAD_X (12) side padding,
-//! RADIUS_CONTROL (8) corners and TYPE_UI (13) text. Icon-only
-//! buttons are ICON_BTN (32×32) with a visible hover fill.
-//! Segmented controls are 32 outside with 28 equal-width
+//! The one button system (compact, app-wide since overhaul
+//! Pass 2): every button, input and dropdown is CONTROL_H
+//! (28) high with CONTROL_PAD_X (8) side padding,
+//! RADIUS_CONTROL (6) corners and TYPE_C_CONTROL (12) text.
+//! Icon-only buttons are ICON_BTN (28×28) with a visible
+//! hover fill; the vertical ⋮ (more_menu_button) is the one
+//! menu button everywhere. Segmented controls are 28 outside
+//! with 24 equal-width
 //! segments. Controls in a row share one height and centre
 //! line with CONTROL_GAP (8) gaps — callers put them in a
 //! centre-aligned row and set item_spacing.x to the gap token.
@@ -284,8 +287,8 @@ fn painted_button_capped(
         )
     } else {
         (
-            tokens::TYPE_UI.font_id(),
-            tokens::TYPE_UI.line_height,
+            tokens::TYPE_C_CONTROL.font_id(),
+            tokens::TYPE_C_CONTROL.line_height,
             tokens::CONTROL_PAD_X,
             tokens::CONTROL_H,
             tokens::RADIUS_CONTROL,
@@ -783,8 +786,8 @@ fn menu_row(
         )
     } else {
         (
-            tokens::TYPE_UI.font_id(),
-            tokens::TYPE_UI.line_height,
+            tokens::TYPE_C_CONTROL.font_id(),
+            tokens::TYPE_C_CONTROL.line_height,
             tokens::ROW_H,
             tokens::RADIUS_CONTROL,
         )
@@ -846,7 +849,7 @@ fn menu_row(
     }
     .gamma_multiply(dim);
     let icon_color = if opts.danger { pal.error } else { pal.secondary }.gamma_multiply(dim);
-    let icon_sz = if opts.compact { crate::icons::ICON_SM } else { ICON_MD };
+    let icon_sz = crate::icons::ICON_SM; // 14px menu icons (Pass 2)
     let icon_rect = Rect::from_center_size(
         egui::pos2(rect.left() + tokens::S2 + ICON_MD / 2.0, rect.center().y),
         egui::vec2(icon_sz, icon_sz),
@@ -1139,7 +1142,7 @@ pub fn text_input(
     hint: &str,
     width: f32,
 ) -> Response {
-    text_input_font(ui, pal, text, hint, width, tokens::TYPE_UI.font_id())
+    text_input_font(ui, pal, text, hint, width, tokens::TYPE_C_CONTROL.font_id())
 }
 
 /// `text_input` with a caller font (the hex field is mono).
@@ -1263,7 +1266,7 @@ fn dropdown_impl<R>(
     let (height, pad_x, radius, ty) = if compact {
         (tokens::COMPACT_CONTROL_H, tokens::COMPACT_PAD_X, tokens::COMPACT_RADIUS, tokens::TYPE_C_CONTROL)
     } else {
-        (tokens::CONTROL_H, tokens::CONTROL_PAD_X, tokens::RADIUS_CONTROL, tokens::TYPE_UI)
+        (tokens::CONTROL_H, tokens::CONTROL_PAD_X, tokens::RADIUS_CONTROL, tokens::TYPE_C_CONTROL)
     };
     let id = ui.id().with(("lifeos_dropdown", id_salt));
     let open_key = egui::Id::new("lifeos_dropdown_open");
@@ -1422,7 +1425,7 @@ pub fn popup_menu_button<R>(
 ) -> Option<R> {
     let label_w = ui
         .fonts(|f| {
-            f.layout_no_wrap(label.to_string(), tokens::TYPE_UI.font_id(), pal.text)
+            f.layout_no_wrap(label.to_string(), tokens::TYPE_C_CONTROL.font_id(), pal.text)
         })
         .size()
         .x;
@@ -1946,9 +1949,8 @@ fn task_row_impl(
         None => (1.0, 1.0, 0.0, 0.0, None),
     };
     let deleting = matches!(anim, Some((motion::RowAnimKind::Delete, _)));
-    // Panel rows are compact density (right column): 28px
-    // single-line row, 13px title, 11px meta, radius 6.
-    // Inline centre rows keep the 32px system this round.
+    // Compact density everywhere (Pass 2): 28px single-line
+    // row, 13px title, 11px meta, radius 6, reserved ⋮ slot.
     let (ty, row_h, radius, meta_size) = if panel {
         (tokens::TYPE_C_BODY, tokens::COMPACT_ROW_H, tokens::COMPACT_RADIUS, tokens::TYPE_C_META.size)
     } else {
@@ -1987,12 +1989,15 @@ fn task_row_impl(
     } else {
         tokens::S2 + tokens::CHECKBOX + tokens::S2
     };
+    // Reserved ⋮ slot at the row end (Pass 2): always held,
+    // glyph shows on hover/selection — nothing shifts.
+    let menu_slot = tokens::COMPACT_ICON_BTN + tokens::S1;
     let reserve = if panel {
-        tokens::S2
+        menu_slot
     } else if meta.is_some() {
-        meta_w + 2.0 * tokens::S2
+        meta_w + tokens::S2 + menu_slot
     } else {
-        tokens::S2
+        menu_slot
     };
     let wrap_w = (row_w - title_offset - reserve).max(40.0);
     let mut job = egui::text::LayoutJob::default();
@@ -2137,7 +2142,7 @@ fn task_row_impl(
             } else {
                 Rect::from_min_size(
                     egui::pos2(
-                        rect.right() - tokens::S2 - meta_w,
+                        rect.right() - menu_slot - meta_w,
                         optical_y - tokens::BADGE_H / 2.0,
                     ),
                     egui::vec2(meta_w, tokens::BADGE_H),
@@ -2157,7 +2162,7 @@ fn task_row_impl(
             );
         } else {
             ui.painter().text(
-                egui::pos2(rect.right() - tokens::S2, optical_y),
+                egui::pos2(rect.right() - menu_slot, optical_y),
                 Align2::RIGHT_CENTER,
                 m,
                 font,
@@ -2202,12 +2207,21 @@ fn task_row_impl(
         // A fading ghost: visible, not interactive.
         return action;
     }
+    let menu_rect = Rect::from_min_size(
+        egui::pos2(
+            rect.right() - tokens::COMPACT_ICON_BTN,
+            rect.top() + (row_h - tokens::COMPACT_ICON_BTN) / 2.0,
+        ),
+        egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
+    );
     if row_resp.clicked() {
         action.ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        let on_checkbox = row_resp
-            .interact_pointer_pos()
-            .is_some_and(|pos| hit.contains(pos));
-        if on_checkbox && !action.ctrl {
+        let pos = row_resp.interact_pointer_pos();
+        let on_checkbox = pos.is_some_and(|pos| hit.contains(pos));
+        let on_menu = pos.is_some_and(|pos| menu_rect.contains(pos));
+        if on_menu {
+            // The ⋮ button owns this click.
+        } else if on_checkbox && !action.ctrl {
             action.toggle = Some(!done);
         } else {
             action.open = true;
@@ -2235,6 +2249,21 @@ fn task_row_impl(
         if danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
             action.delete = true;
             ui.close_menu();
+        }
+    });
+    // Visible ⋮ (Pass 2): same grouped menu as right-click.
+    let show_glyph = selected || ui.rect_contains_pointer(rect);
+    more_menu_button_at(ui, pal, menu_rect, ("task_row", id), "More actions", show_glyph, |ui, pal| {
+        if menu_item_c(ui, pal, Icon::ListTodo, "Open").clicked() {
+            action.open = true;
+        }
+        menu_divider(ui, pal);
+        if menu_item_c(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
+            action.duplicate = true;
+        }
+        menu_divider(ui, pal);
+        if menu_item_c_danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
+            action.delete = true;
         }
     });
     action
@@ -2265,10 +2294,8 @@ pub fn menu_pos(button: Rect, menu_size: egui::Vec2, screen: Rect) -> egui::Pos2
 
 /// The vertical "..." (⋮) overflow menu button: 28x28,
 /// radius 6, Lucide ellipsis-vertical 16px — the one menu
-/// button on Folders / All notes (header, grid cells, list
-/// and table rows). Its only callers are those screens, so
-/// the compact form is the shared form; other screens adopt
-/// it in a later round after approval. Own popup (not
+/// button everywhere (headers, cards, rows, panels; overhaul
+/// Pass 2 — no horizontal "..." anywhere). Own popup (not
 /// egui's menu) so the menu opens beside the button and
 /// always stays inside the window: right-aligned to the
 /// button, opening upward near the bottom edge, clamped.
@@ -2568,7 +2595,7 @@ fn segmented_sized(
             tokens::TYPE_C_CONTROL.font_id(),
         )
     } else {
-        (tokens::CONTROL_H, tokens::SEGMENT_H, tokens::TYPE_UI.font_id())
+        (tokens::CONTROL_H, tokens::SEGMENT_H, tokens::TYPE_C_CONTROL.font_id())
     };
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(width, height),

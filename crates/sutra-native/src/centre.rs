@@ -136,7 +136,7 @@ pub(crate) fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count:
     ui.add_space(tokens::S2);
 }
 
-/// Page title at the TYPE_TITLE role (28/36), one left edge,
+/// Page title at the TYPE_TITLE role (20/24), one left edge,
 /// truncated to `width`.
 pub(crate) fn page_title(ui: &mut egui::Ui, pal: &Palette, text: &str, width: f32) {
     let mut job = egui::text::LayoutJob::default();
@@ -431,7 +431,7 @@ impl SutraApp {
             .frame(egui::Frame::none().fill(pal.workspace))
             .show(ctx, |ui| {
                 if let Some(err) = &self.db_error {
-                    ui.add_space(16.0);
+                    ui.add_space(tokens::S4);
                     ui.heading("Database problem");
                     ui.label(err.clone());
                     ui.label("Your data has not been touched. Fix the problem and restart LifeOS.");
@@ -468,7 +468,9 @@ impl SutraApp {
                 }
 
                 // ---- active view ----
-                // Centre margin (Settings slider, default 44 px).
+                // Centre margin: compact 20px page margin for
+                // app views (Pass 2); note/page keep the
+                // Settings slider (reading column centred).
                 // Switch view (§3): content fades in and rises
                 // 8px over 220ms. Home staggers its sections
                 // instead (home_view), so it is not double-faded.
@@ -500,13 +502,11 @@ impl SutraApp {
                 } else {
                     crate::motion::view_t(ui.ctx(), &view_key)
                 };
-                // Compact density: All notes uses a
-                // fixed 20px page margin; other views keep
-                // the Settings centre-margin slider.
-                let centre_margin = if view == TabView::AllNotes {
-                    tokens::PAGE_MARGIN_MIN
-                } else {
-                    self.centre_margin
+                let centre_margin = match view {
+                    TabView::Note(_) | TabView::Page(_) => {
+                        self.centre_margin.max(tokens::PAGE_MARGIN_MIN)
+                    }
+                    _ => tokens::PAGE_MARGIN_MIN,
                 };
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(centre_margin, 0.0))
@@ -1482,7 +1482,7 @@ impl SutraApp {
             // No header row: view choice lives in Settings
             // (Default editor view); Ctrl+E cycles per page.
             ui.add_space(tokens::S4);
-            // Title at TYPE_TITLE (28/36), zero margin: same left
+            // Title at TYPE_TITLE (20/24), zero margin: same left
             // edge as the body below (gutter indent in Rendered).
             let title_indent = if mode == EditorMode::Rendered {
                 tokens::BLOCK_FOLD_SLOT
@@ -1759,7 +1759,7 @@ impl SutraApp {
                     })
                     .show(ui, |ui| {
                         components::canvas(ui, LIST_COL_W, |ui| {
-                            ui.add_space(tokens::S4);
+                            ui.add_space(tokens::PAGE_TOP);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = tokens::S3;
                                 page_title(ui, &pal, "To Do", 120.0);
@@ -1780,7 +1780,7 @@ impl SutraApp {
                                     },
                                 );
                             });
-                            ui.add_space(tokens::S4);
+                            ui.add_space(tokens::S2);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(280.0, tokens::CONTROL_H),
                                 egui::Layout::left_to_right(egui::Align::TOP),
@@ -1795,7 +1795,7 @@ impl SutraApp {
                                     }
                                 },
                             );
-                            ui.add_space(tokens::S4);
+                            ui.add_space(tokens::S2);
                             // Input at control height with the
                             // placeholder vertically centred (the
                             // shared text_input).
@@ -1805,13 +1805,13 @@ impl SutraApp {
                                     .fonts(|f| {
                                         f.layout_no_wrap(
                                             "Add to-do".to_string(),
-                                            tokens::TYPE_UI.font_id(),
+                                            tokens::TYPE_C_CONTROL.font_id(),
                                             pal.text,
                                         )
                                         .size()
                                         .x
                                     })
-                                    + 2.0 * tokens::S3;
+                                    + 2.0 * tokens::CONTROL_PAD_X;
                                 let input_w =
                                     (ui.available_width() - btn_w - tokens::S2).max(120.0);
                                 let resp = components::text_input(
@@ -1889,7 +1889,7 @@ impl SutraApp {
                                 }
                                 },
                             );
-                            ui.add_space(tokens::S6);
+                            ui.add_space(tokens::S3);
 
                             if rows.is_empty() {
                                 ui.horizontal(|ui| {
@@ -1925,7 +1925,7 @@ impl SutraApp {
                                     continue;
                                 }
                                 if !first_group {
-                                    ui.add_space(tokens::S5);
+                                    ui.add_space(tokens::S3);
                                 }
                                 first_group = false;
                                 if group == TaskGroup::Completed {

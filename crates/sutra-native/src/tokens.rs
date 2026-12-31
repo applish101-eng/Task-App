@@ -52,8 +52,8 @@ pub const CARD_IMAGE_TITLE_GAP: f32 = S3;
 /// Card: title to its one meta line.
 pub const CARD_TITLE_META_GAP: f32 = S1;
 /// Card height: pad + image + gap + title + gap + meta + pad
-/// = 12 + 64 + 12 + 20 + 4 + 16 + 12 = 140.
-pub const CARD_H: f32 = 140.0;
+/// = 12 + 64 + 12 + 16 + 4 + 14 + 12 = 134 (compact type).
+pub const CARD_H: f32 = 134.0;
 /// Card image/cover/icon area height (see CARD_H sum).
 pub const CARD_IMAGE_H: f32 = 64.0;
 /// Folder/note glyph centred in the card image area.
@@ -104,25 +104,28 @@ pub const TABLE_NAME_MIN_W: f32 = 120.0;
 // ---------------------------------------------------------------------------
 
 pub const RADIUS_CHIP: f32 = 4.0;
-pub const RADIUS_CONTROL: f32 = 8.0; // controls and rows
+pub const RADIUS_CONTROL: f32 = 6.0; // controls and rows (compact, app-wide Pass 2)
 pub const RADIUS_CARD: f32 = 12.0; // cards, popovers, modals
 
-/// The one control height (Final Phase 5): every button, input
-/// and dropdown is this tall, with CONTROL_PAD_X side padding,
-/// RADIUS_CONTROL corners and TYPE_UI text. Screens may not
+/// The one control height (compact density, app-wide since
+/// overhaul Pass 2): every button, input and dropdown is this
+/// tall, with CONTROL_PAD_X side padding, RADIUS_CONTROL
+/// corners and TYPE_C_CONTROL (12px) text. Screens may not
 /// invent their own control metrics — components.rs owns them.
-pub const CONTROL_H: f32 = 32.0;
+/// The *_c component variants are the same metrics, kept as
+/// aliases so compact-first screens did not churn.
+pub const CONTROL_H: f32 = 28.0;
 /// Side padding inside every button/input/dropdown.
-pub const CONTROL_PAD_X: f32 = S3;
+pub const CONTROL_PAD_X: f32 = S2;
 /// Gap between controls sharing a row (one centre line).
 pub const CONTROL_GAP: f32 = S2;
 /// Icon-only buttons are this square, with a visible hover fill.
 pub const ICON_BTN: f32 = CONTROL_H;
 /// Segmented control: CONTROL_H outside, segments this tall
 /// (2px track padding above and below), equal widths.
-pub const SEGMENT_H: f32 = 28.0;
+pub const SEGMENT_H: f32 = 24.0; // 28 outer, 2px track pad
 pub const SEGMENT_PAD: f32 = 2.0;
-pub const ROW_H: f32 = 32.0;
+pub const ROW_H: f32 = 28.0; // compact rows app-wide (Pass 2)
 pub const CHIP_H: f32 = 24.0;
 /// Count/due badge pill (Final Phase 2): 20 high, 6 side padding.
 /// 6 is off the spacing scale by explicit spec, like the 18 tab gap.
@@ -150,12 +153,14 @@ pub const HIT_MIN: f32 = 28.0;
 pub const SIDEBAR_ICON_BTN: f32 = HIT_MIN;
 
 // ---------------------------------------------------------------------------
-// Compact density (2026-12-31, Folders / All notes / right column
-// ONLY — other screens keep the 32px system above until waa
-// approves rolling it out). Controls 28 high, 12px text, 8 side
-// padding, radius 6; rows/menus 28; icons 14-16; page title 20,
-// body 13, meta 11; page margin 20, top 12, gaps 8, sections 12.
-// Note text is untouched (TYPE_BODY stays as it was).
+// Compact density (2026-12-31; app-wide since overhaul Pass 2:
+// Home/To Do/Kanban/Schedule/Calendar/All notes/note/Graph/
+// search/settings/drawers/menus/sidebar). Controls 28 high,
+// 12px control text, 8 side padding, radius 6; rows/menus 28;
+// icons 14-16; page title 20, body 13, meta 11; page margin 20,
+// top 12, gaps 8, sections 12. Note text stays 15 (TYPE_BODY).
+// COMPACT_* == the base CONTROL_*/ROW_H values above; both
+// names read from here so no screen hand-types spacing.
 // ---------------------------------------------------------------------------
 pub const COMPACT_CONTROL_H: f32 = 28.0;
 pub const COMPACT_PAD_X: f32 = S2;
@@ -209,7 +214,7 @@ pub const MIDDLE_PAD: f32 = S3;
 pub const HOME_HERO_H: f32 = 168.0;
 pub const HOME_COLLECTION_CARD_H: f32 = OBJECT_CARD_H + S8;
 pub const HOME_WIDGET_CARD_H: f32 = 132.0;
-pub const HOME_SECTION_GAP: f32 = S8;
+pub const HOME_SECTION_GAP: f32 = S3; // sections 12 (Pass 2)
 
 // ---------------------------------------------------------------------------
 // Motion (Round 3 §3, skill §10): visible, ease-out, tiny
@@ -264,7 +269,7 @@ pub const LEFT_PANEL_DEFAULT: f32 = 232.0;
 /// to first row. A section grows to 280px of rows then scrolls
 /// inside; tree indent 16px per level.
 pub const SECTION_LABEL_H: f32 = HIT_MIN;
-pub const SECTION_GAP: f32 = S4;
+pub const SECTION_GAP: f32 = S3; // sections 12 (Pass 2)
 pub const WIDGET_MAX_BODY_H: f32 = 280.0;
 pub const WIDGET_INDENT: f32 = S4;
 pub const WIDGET_FADE_H: f32 = S5;
@@ -272,7 +277,7 @@ pub const WIDGET_FADE_H: f32 = S5;
 /// caption-height line tighter than the shared row; Detailed
 /// rows carry name + first line + edited date (two text
 /// lines plus padding). Link is header-only.
-pub const WIDGET_ROW_H: f32 = 30.0;
+pub const WIDGET_ROW_H: f32 = ROW_H; // 28 (Pass 2)
 pub const WIDGET_COMPACT_ROW_H: f32 = S6;
 pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
 /// Pinned bottom vault bar in the left sidebar (Polish
@@ -281,7 +286,7 @@ pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
 /// left, gear + collapse right; the switcher opens above
 /// it. The sidebar frame's 8px bottom margin is the padding
 /// under the row; nothing else stacks below the hairline.
-pub const VAULT_ROW_H: f32 = 40.0;
+pub const VAULT_ROW_H: f32 = 36.0; // 28 buttons + S1 pad (Pass 2)
 pub const VAULT_ROW_PAD: f32 = S2;
 /// Note page header (Part C Step 3): centred column, cover
 /// 200 high, 56px icon overlapping the cover's bottom edge.
@@ -298,7 +303,7 @@ pub const DOC_HEADING_GAP: f32 = S8;
 pub const DOC_BOTTOM_PAD: f32 = 48.0;
 pub const TABLE_CELL_PAD_X: f32 = S3;
 pub const TABLE_CELL_PAD_Y: f32 = S2;
-pub const IMAGE_RADIUS: f32 = RADIUS_CONTROL;
+pub const IMAGE_RADIUS: f32 = S2; // document images keep 8
 /// Block-controls gutter (Part C Step 4): two 28px hit
 /// targets (+ and drag handle) with a 4px gap, reserved at
 /// the note column's left so hover controls never move text.
@@ -369,7 +374,7 @@ pub const CAL_DOT_R: f32 = 2.0;
 /// Timer Reset button width beside Start/Pause.
 pub const TIMER_RESET_W: f32 = 52.0;
 /// Calendar month title size step above TYPE_H3.
-pub const TYPE_CAL_TITLE: f32 = 18.0;
+pub const TYPE_CAL_TITLE: f32 = 16.0;
 /// Narrowest label/button slot before truncation.
 pub const MIN_LABEL_W: f32 = 40.0;
 /// Focus Timer progress bar (Part 5): a calm thin bar
@@ -400,13 +405,12 @@ pub const SETTINGS_W: f32 = 720.0;
 pub const SETTINGS_H: f32 = 560.0;
 pub const SETTINGS_NAV_W: f32 = 160.0;
 /// Date-picker popover (§2.5, v0.1.7 item 2): seven day
-/// columns, one large number per day in 32px rows like the
+/// columns, one large number per day in 28px rows like the
 /// right panel; the selected BS + AD date sits under the grid.
 pub const PICKER_W: f32 = 308.0;
 pub const PICKER_CELL_W: f32 = 40.0;
-/// Date-picker rows keep 32px this round; only the right
-/// column's calendar moved to 36px rows (spacing round).
-pub const PICKER_CELL_H: f32 = 32.0;
+/// Date-picker rows are compact 28px (Pass 2).
+pub const PICKER_CELL_H: f32 = 28.0; // compact rows (Pass 2)
 /// Divider drag hit area, centred on the panel edge.
 pub const DIVIDER_HIT: f32 = S2;
 /// Dragging this far below the minimum collapses the panel.
@@ -447,14 +451,14 @@ impl TypeRole {
     }
 }
 
-pub const TYPE_TITLE: TypeRole = TypeRole::new(28.0, 36.0); // page title, bold
+pub const TYPE_TITLE: TypeRole = TypeRole::new(20.0, 24.0); // page title, bold (compact)
 pub const TYPE_H1: TypeRole = TypeRole::new(24.0, 32.0); // bold
 pub const TYPE_H2: TypeRole = TypeRole::new(20.0, 28.0); // bold
 pub const TYPE_H3: TypeRole = TypeRole::new(16.0, 24.0); // bold
-pub const TYPE_BODY: TypeRole = TypeRole::new(16.0, 26.0); // note body
+pub const TYPE_BODY: TypeRole = TypeRole::new(15.0, 24.0); // note body (kept 15)
 pub const TYPE_SOURCE: TypeRole = TypeRole::new(14.0, 22.0); // source and code, mono
-pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 20.0); // chrome text
-pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
+pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 16.0); // chrome/body text
+pub const TYPE_CAPTION: TypeRole = TypeRole::new(11.0, 14.0); // meta, badges
 /// Right-calendar day numbers (Part 3): one 13px number
 /// per day; the small AD day under it shows only in
 /// "Full" display at 44px rows (Polish Part 6).
@@ -462,7 +466,7 @@ pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
 pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(13.0, 16.0);
 pub const TYPE_CAL_SECONDARY: TypeRole = TypeRole::new(11.0, 13.0);
 /// Focus Timer large time (Round 6).
-pub const TYPE_TIMER: TypeRole = TypeRole::new(28.0, 32.0);
+pub const TYPE_TIMER: TypeRole = TypeRole::new(20.0, 24.0);
 /// Compact-density type (in-scope screens only).
 pub const TYPE_C_TITLE: TypeRole = TypeRole::new(20.0, 24.0); // page/panel title, bold
 pub const TYPE_C_BODY: TypeRole = TypeRole::new(13.0, 16.0); // names, rows
@@ -711,14 +715,14 @@ mod tests {
         assert_eq!(CARD_PAD, 12.0);
         assert_eq!(CARD_IMAGE_TITLE_GAP, 12.0);
         assert_eq!(CARD_TITLE_META_GAP, 4.0);
-        assert_eq!(CONTROL_H, 32.0);
+        assert_eq!(CONTROL_H, 28.0); // compact app-wide (Pass 2)
         assert_eq!(CONTROL_GAP, 8.0);
-        assert_eq!(ROW_H, 32.0);
+        assert_eq!(ROW_H, 28.0);
         assert_eq!(PANEL_PAD, 12.0);
         assert_eq!(CAL_CELL_H, 30.0);
         assert_eq!(PANEL_HEADER_H, 28.0);
         assert_eq!(SCROLLBAR_CLEAR, 8.0);
-        // Card height is the sum of its parts, ~140px.
+        // Card height is the sum of its parts, 134px.
         assert_eq!(
             CARD_H,
             CARD_PAD
@@ -729,7 +733,7 @@ mod tests {
                 + TYPE_CAPTION.line_height
                 + CARD_PAD
         );
-        assert_eq!(CARD_H, 140.0);
+        assert_eq!(CARD_H, 134.0);
         // Every gap/padding token sits on the scale.
         for v in [
             PAGE_MARGIN_MIN,
@@ -751,9 +755,9 @@ mod tests {
     }
 
     #[test]
-    fn vault_bar_is_one_40px_row_8px_padding_28px_icons() {
-        // Polish Part 4, exactly as asked.
-        assert_eq!(VAULT_ROW_H, 40.0);
+    fn vault_bar_is_one_36px_row_8px_padding_28px_icons() {
+        // Polish Part 4 row, compact height since Pass 2.
+        assert_eq!(VAULT_ROW_H, 36.0);
         assert_eq!(VAULT_ROW_PAD, 8.0);
         assert_eq!(SIDEBAR_ICON_BTN, 28.0);
         // The 28px buttons centre in the 40px row with room

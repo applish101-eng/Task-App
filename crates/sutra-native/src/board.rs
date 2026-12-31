@@ -19,13 +19,12 @@ use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::tokens::{self, color, DueState};
 
-/// Column width (§2.2: 240-280px, equal width, 12px gaps).
-/// 240 is what fits three full columns at 1365px with the
-/// default panels: 1365 - 232 left - 288 right - 2x44 centre
-/// margin = 757 available; 3x240 + 2x12 gaps = 744 <= 757.
-/// (248 needed 768 and clipped the third column.)
+/// Column width (§2.2: 240-280px, equal width, 8px gaps).
+/// At 1365px with default panels and the compact 20px page
+/// margin: 1365 - 232 - 288 - 2x20 = 805 available;
+/// 3x240 + 2x8 gaps = 736 <= 805 (three full columns).
 pub const COL_W: f32 = 240.0;
-pub const COL_GAP: f32 = tokens::S3;
+pub const COL_GAP: f32 = tokens::S2;
 
 /// How many full columns fit in `available` (§2.2 proof).
 pub fn columns_fit(available: f32, col_w: f32, gap: f32) -> usize {
@@ -42,11 +41,11 @@ mod column_fit_tests {
     #[test]
     fn three_full_columns_at_1365_with_default_panels() {
         assert!((240.0..=280.0).contains(&COL_W));
-        assert_eq!(COL_GAP, 12.0);
-        // 1365 window - 232 left - 288 right (default) - 2x44
-        // centre margin = 757 for the columns.
-        let available = 1365.0 - 232.0 - 288.0 - 2.0 * 44.0;
-        assert_eq!(available, 757.0);
+        assert_eq!(COL_GAP, 8.0);
+        // 1365 window - 232 left - 288 right (default) - 2x20
+        // compact page margin = 805 for the columns.
+        let available = 1365.0 - 232.0 - 288.0 - 2.0 * 20.0;
+        assert_eq!(available, 805.0);
         assert!(3.0 * COL_W + 2.0 * COL_GAP <= available);
         assert_eq!(columns_fit(available, COL_W, COL_GAP), 3);
         // Narrow window: columns scroll instead of shrinking.
@@ -64,7 +63,7 @@ pub const BOARD_TITLE: &str = "Kanban";
 pub const BOARD_VIEW_LABELS: [&str; 3] = ["Kanban", "Schedule", "List"];
 /// Toolbar geometry (§2.2): row 1 title/count left, New card
 /// right; row 2 view switcher left, Search/Priority right,
-/// all 32px high.
+/// all 28px high (compact, Pass 2).
 const SWITCHER_W: f32 = 300.0;
 const SEARCH_W: f32 = 160.0;
 
@@ -229,12 +228,12 @@ pub fn wrap_chip_rows(widths: &[f32], max_w: f32, gap: f32) -> Vec<Vec<usize>> {
 
 /// Outer width of a Kanban card: exactly the column width
 /// (B4). The content width handed to the card face is this
-/// minus the card's s3 padding on both sides.
+/// minus the card's S2 padding on both sides.
 pub fn card_outer_width(column_w: f32) -> f32 {
     column_w
 }
 pub fn card_content_width(column_w: f32) -> f32 {
-    (card_outer_width(column_w) - 2.0 * tokens::S3).max(0.0)
+    (card_outer_width(column_w) - 2.0 * tokens::S2).max(0.0)
 }
 
 #[cfg(test)]
@@ -243,28 +242,30 @@ mod chip_wrap_tests {
 
     #[test]
     fn chips_wrap_instead_of_widening_the_card() {
-        // Urgent + due badge + Notes in a 240 column (216 content):
+        // Urgent + due badge + Notes in a 240 column (224 content):
         // the third chip wraps to its own row.
         let rows = wrap_chip_rows(&[62.0, 118.0, 58.0], card_content_width(COL_W), 8.0);
         assert_eq!(rows, vec![vec![0, 1], vec![2]]);
         // Everything fits: one row.
-        assert_eq!(wrap_chip_rows(&[50.0, 60.0], 216.0, 8.0), vec![vec![0, 1]]);
+        assert_eq!(wrap_chip_rows(&[50.0, 60.0], 224.0, 8.0), vec![vec![0, 1]]);
         // A single over-wide chip is capped to its own row.
-        assert_eq!(wrap_chip_rows(&[400.0, 50.0], 216.0, 8.0), vec![vec![0], vec![1]]);
-        assert!(wrap_chip_rows(&[], 216.0, 8.0).is_empty());
+        assert_eq!(wrap_chip_rows(&[400.0, 50.0], 224.0, 8.0), vec![vec![0], vec![1]]);
+        assert!(wrap_chip_rows(&[], 224.0, 8.0).is_empty());
     }
 
     #[test]
     fn card_is_exactly_the_column_width() {
         assert_eq!(card_outer_width(COL_W), COL_W);
-        assert_eq!(card_content_width(COL_W), COL_W - 24.0);
+        assert_eq!(card_content_width(COL_W), COL_W - 16.0);
     }
 }
 
 /// The scanning face shared by board and schedule cards. `width`
 /// is the content width; the card's outer width is `width` plus
-/// s3 padding on both sides, so callers pass column width minus
-/// 2*s3 and every card spans its column exactly.
+/// S2 padding on both sides, so callers pass column width minus
+/// 2*S2 and every card spans its column exactly. Card style
+/// (Pass 2): title row reserves the ⋮ slot at the right, meta
+/// chips below — same language as All-notes/Home cards.
 #[allow(clippy::too_many_arguments)]
 pub fn task_card_face(
     ui: &mut egui::Ui,
@@ -316,7 +317,7 @@ pub fn task_card_face_lifted(
         ))
         .rounding(tokens::RADIUS_CARD)
         .shadow(shadow)
-        .inner_margin(egui::Margin::same(tokens::S3))
+        .inner_margin(egui::Margin::same(tokens::S2))
         .show(ui, |ui| {
             // Every card spans the column: equal left and right edges,
             // never sized by its own content.
@@ -343,7 +344,7 @@ pub fn task_card_face_lifted(
                     ..Default::default()
                 },
             );
-            job.wrap.max_width = width;
+            job.wrap.max_width = (width - tokens::COMPACT_ICON_BTN - tokens::S1).max(40.0);
             job.wrap.max_rows = 2;
             let galley = ui.fonts(|f| f.layout_job(job));
             let (rect, _) =
@@ -596,7 +597,7 @@ impl SutraApp {
             }
         }
 
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::PAGE_TOP);
         // ---- header (§2.2) ----
         // Row 1: "Kanban" + card count on the left, New card on
         // the right. Row 2 (toolbar below): view switcher left,
@@ -607,7 +608,7 @@ impl SutraApp {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(BOARD_TITLE)
-                        .size(crate::theme::T_TITLE)
+                        .size(tokens::TYPE_TITLE.size)
                         .strong()
                         .color(pal.text),
                 );
@@ -627,11 +628,11 @@ impl SutraApp {
                 }
             });
         });
-        ui.add_space(tokens::S3);
+        ui.add_space(tokens::S2);
 
         // ---- toolbar row 2 (§2.2) ----
         // View switcher left, Search cards / Priority right,
-        // every control 32px high. When the group no longer
+        // every control 28px high (compact). When the group no longer
         // fits beside the switcher it wraps onto a second row,
         // left aligned, in the same reading order.
         let filter_label = match &self.board_priority_filter {
@@ -649,12 +650,12 @@ impl SutraApp {
             ui.fonts(|f| {
                 f.layout_no_wrap(
                     label.to_string(),
-                    tokens::TYPE_UI.font_id(),
+                    tokens::TYPE_C_CONTROL.font_id(),
                     pal.text,
                 )
                 .size()
                 .x
-            }) + 24.0 // button side padding (components::painted_button)
+            }) + 2.0 * tokens::CONTROL_PAD_X
         };
         let group_w = SEARCH_W + text_w(ui, &filter_label) + tokens::S2;
         let mut cycle_priority = false;
@@ -738,7 +739,7 @@ impl SutraApp {
                 self.open_card_create(&col);
             }
         }
-        ui.add_space(tokens::S3);
+        ui.add_space(tokens::S2);
 
         // Switching Kanban/Schedule/List is a view switch
         // (§3): fade + rise 8px, 220ms. Subtle fades only.
@@ -1097,6 +1098,166 @@ impl SutraApp {
         );
     }
 
+/// Column menu items, shared by right-click on the title
+/// and the header ⋮ (Pass 2): grouped, destructive last.
+fn column_menu_items(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    col: &sutra_db::BoardColumn,
+    it: &mut ColIntents,
+) {
+
+// A3: adding a column must not
+// require scrolling to the far end.
+if components::menu_item(ui, pal, Icon::Plus, "Add column")
+    .clicked()
+{
+    it.add_column_menu = true;
+    ui.close_menu();
+}
+components::menu_divider(ui, pal);
+if components::menu_item(ui, pal, Icon::Pencil, "Rename")
+    .clicked()
+{
+    it.rename_start = Some(col.id.clone());
+    ui.close_menu();
+}
+if components::menu_item(ui, pal, Icon::ArrowLeft, "Move left")
+    .clicked()
+{
+    it.move_col = Some((col.id.clone(), -1));
+    ui.close_menu();
+}
+if components::menu_item(ui, pal, Icon::ArrowRight, "Move right")
+    .clicked()
+{
+    it.move_col = Some((col.id.clone(), 1));
+    ui.close_menu();
+}
+components::submenu_item(
+    ui,
+    pal,
+    Icon::Palette,
+    "Colour",
+    |ui, pal| {
+    for choice in crate::manage::COLOUR_CHOICES {
+        if crate::components::check_menu_button(
+            ui,
+            pal,
+            Icon::Palette,
+            col.color.as_deref() == Some(choice),
+            choice,
+            true,
+        )
+        .clicked()
+        {
+            it.recolour_col = Some((col.id.clone(), Some(choice.to_string())));
+            ui.close_menu();
+        }
+    }
+    components::menu_divider(ui, pal);
+    if components::menu_item(
+        ui,
+        pal,
+        Icon::Minus,
+        "Default colour",
+    )
+    .clicked()
+    {
+        it.recolour_col = Some((col.id.clone(), None));
+        ui.close_menu();
+    }
+    },
+);
+if components::menu_item(ui, pal, Icon::Compress, "Collapse")
+    .clicked()
+{
+    it.toggle_collapse = Some(col.id.clone());
+    ui.close_menu();
+}
+components::menu_divider(ui, pal);
+if components::menu_item_danger(
+    ui,
+    pal,
+    Icon::Trash,
+    "Delete column…",
+)
+.clicked()
+{
+    it.delete_col = Some(col.id.clone());
+    ui.close_menu();
+}
+}
+
+/// Card menu items, shared by right-click and the card
+/// title-row ⋮ (Pass 2): open, move/duplicate, delete last.
+fn card_menu_items(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    card: &sutra_db::BoardCard,
+    other_columns: &[(String, String)],
+    it: &mut ColIntents,
+) {
+
+if components::menu_item(
+    ui,
+    pal,
+    Icon::ListTodo,
+    "Open",
+)
+.clicked()
+{
+    it.open_task =
+        Some(card.task_id.clone());
+    ui.close_menu();
+}
+components::menu_divider(ui, pal);
+ui.label(
+    RichText::new("Move to")
+        .size(tokens::TYPE_CAPTION.size)
+        .color(pal.secondary),
+);
+for (cid, cname) in other_columns {
+    if components::menu_item(
+        ui,
+        pal,
+        Icon::Board,
+        cname,
+    )
+    .clicked()
+    {
+        it.menu_move = Some((card.card_id.clone(), cid.clone()));
+        ui.close_menu();
+    }
+}
+if components::menu_item(
+    ui,
+    pal,
+    Icon::CopyPlus,
+    "Duplicate",
+)
+.clicked()
+{
+    it.duplicate_task = Some(card.task_id.clone());
+    ui.close_menu();
+}
+components::menu_divider(ui, pal);
+if components::menu_item_danger(
+    ui,
+    pal,
+    Icon::Trash,
+    "Delete to-do…",
+)
+.clicked()
+{
+    it.delete_task = Some((
+        card.task_id.clone(),
+        card.title.clone(),
+    ));
+    ui.close_menu();
+}
+}
+
     #[allow(clippy::too_many_arguments)]
     fn board_column(
         &mut self,
@@ -1205,90 +1366,14 @@ impl SutraApp {
                                 it.rename_start = Some(col.id.clone());
                             }
                             resp.context_menu(|ui| {
-                                // A3: adding a column must not
-                                // require scrolling to the far end.
-                                if components::menu_item(ui, pal, Icon::Plus, "Add column")
-                                    .clicked()
-                                {
-                                    it.add_column_menu = true;
-                                    ui.close_menu();
-                                }
-                                components::menu_divider(ui, pal);
-                                if components::menu_item(ui, pal, Icon::Pencil, "Rename")
-                                    .clicked()
-                                {
-                                    it.rename_start = Some(col.id.clone());
-                                    ui.close_menu();
-                                }
-                                if components::menu_item(ui, pal, Icon::ArrowLeft, "Move left")
-                                    .clicked()
-                                {
-                                    it.move_col = Some((col.id.clone(), -1));
-                                    ui.close_menu();
-                                }
-                                if components::menu_item(ui, pal, Icon::ArrowRight, "Move right")
-                                    .clicked()
-                                {
-                                    it.move_col = Some((col.id.clone(), 1));
-                                    ui.close_menu();
-                                }
-                                components::submenu_item(
-                                    ui,
-                                    pal,
-                                    Icon::Palette,
-                                    "Colour",
-                                    |ui, pal| {
-                                    for choice in crate::manage::COLOUR_CHOICES {
-                                        if crate::components::check_menu_button(
-                                            ui,
-                                            pal,
-                                            Icon::Palette,
-                                            col.color.as_deref() == Some(choice),
-                                            choice,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            it.recolour_col = Some((col.id.clone(), Some(choice.to_string())));
-                                            ui.close_menu();
-                                        }
-                                    }
-                                    components::menu_divider(ui, pal);
-                                    if components::menu_item(
-                                        ui,
-                                        pal,
-                                        Icon::Minus,
-                                        "Default colour",
-                                    )
-                                    .clicked()
-                                    {
-                                        it.recolour_col = Some((col.id.clone(), None));
-                                        ui.close_menu();
-                                    }
-                                    },
-                                );
-                                if components::menu_item(ui, pal, Icon::Compress, "Collapse")
-                                    .clicked()
-                                {
-                                    it.toggle_collapse = Some(col.id.clone());
-                                    ui.close_menu();
-                                }
-                                components::menu_divider(ui, pal);
-                                if components::menu_item_danger(
-                                    ui,
-                                    pal,
-                                    Icon::Trash,
-                                    "Delete column…",
-                                )
-                                .clicked()
-                                {
-                                    it.delete_col = Some(col.id.clone());
-                                    ui.close_menu();
-                                }
+                                Self::column_menu_items(ui, pal, col, it);
                             });
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    components::more_menu_button(ui, pal, "Column actions", |ui, pal| {
+                                        Self::column_menu_items(ui, pal, col, it);
+                                    });
                                     if components::icon_button(ui, pal, Icon::Plus, "New card in this column").clicked() {
                                         it.create_in = Some(col.id.clone());
                                     }
@@ -1555,68 +1640,58 @@ impl SutraApp {
                                         )
                                     });
                                     card_rects.push((card.card_id.clone(), inner.response.rect));
-                                    if inner.response.clicked() {
+                                    if inner.response.clicked()
+                                        && !inner
+                                            .response
+                                            .interact_pointer_pos()
+                                            .is_some_and(|pos| {
+                                                let r = inner.response.rect;
+                                                egui::Rect::from_min_size(
+                                                    egui::pos2(
+                                                        r.right()
+                                                            - tokens::S1
+                                                            - tokens::COMPACT_ICON_BTN,
+                                                        r.top() + tokens::S1,
+                                                    ),
+                                                    egui::vec2(
+                                                        tokens::COMPACT_ICON_BTN,
+                                                        tokens::COMPACT_ICON_BTN,
+                                                    ),
+                                                )
+                                                .contains(pos)
+                                            })
+                                    {
                                         it.open_task = Some(card.task_id.clone());
                                     }
                                     inner.response.context_menu(|ui| {
-                                        if components::menu_item(
-                                            ui,
-                                            pal,
-                                            Icon::ListTodo,
-                                            "Open",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.open_task =
-                                                Some(card.task_id.clone());
-                                            ui.close_menu();
-                                        }
-                                        components::menu_divider(ui, pal);
-                                        ui.label(
-                                            RichText::new("Move to")
-                                                .size(tokens::TYPE_CAPTION.size)
-                                                .color(pal.secondary),
-                                        );
-                                        for (cid, cname) in &other_columns {
-                                            if components::menu_item(
-                                                ui,
-                                                pal,
-                                                Icon::Board,
-                                                cname,
-                                            )
-                                            .clicked()
-                                            {
-                                                it.menu_move = Some((card.card_id.clone(), cid.clone()));
-                                                ui.close_menu();
-                                            }
-                                        }
-                                        if components::menu_item(
-                                            ui,
-                                            pal,
-                                            Icon::CopyPlus,
-                                            "Duplicate",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.duplicate_task = Some(card.task_id.clone());
-                                            ui.close_menu();
-                                        }
-                                        components::menu_divider(ui, pal);
-                                        if components::menu_item_danger(
-                                            ui,
-                                            pal,
-                                            Icon::Trash,
-                                            "Delete to-do…",
-                                        )
-                                        .clicked()
-                                        {
-                                            it.delete_task = Some((
-                                                card.task_id.clone(),
-                                                card.title.clone(),
-                                            ));
-                                            ui.close_menu();
-                                        }
+                                        Self::card_menu_items(ui, pal, card, &other_columns, it);
                                     });
+                                    // Title-row ⋮ (Pass 2): slot
+                                    // reserved by the card face,
+                                    // glyph on hover.
+                                    let menu_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            inner.response.rect.right()
+                                                - tokens::S1
+                                                - tokens::COMPACT_ICON_BTN,
+                                            inner.response.rect.top() + tokens::S1,
+                                        ),
+                                        egui::vec2(
+                                            tokens::COMPACT_ICON_BTN,
+                                            tokens::COMPACT_ICON_BTN,
+                                        ),
+                                    );
+                                    components::more_menu_button_at(
+                                        ui,
+                                        pal,
+                                        menu_rect,
+                                        ("kanban_card", &card.card_id),
+                                        "Card actions",
+                                        was_hovered,
+                                        |ui, pal| {
+                                            Self::card_menu_items(ui, pal, card, &other_columns, it);
+                                        },
+                                    );
                                     ui.add_space(tokens::S2);
                                 }
                                 // Make-room gap at the end slot.

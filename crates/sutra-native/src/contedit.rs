@@ -7223,12 +7223,12 @@ mod tests {
         // above a heading, 12px below it.
         let (_, rows, _) = layout("Para one\n\nPara two\n\n## Head\n\nBody", 99, 680.0);
         let heights: Vec<f32> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(heights, vec![26.0, 12.0, 26.0, 32.0, 28.0, 12.0, 26.0], "{rows:?}");
+        assert_eq!(heights, vec![24.0, 12.0, 24.0, 32.0, 28.0, 12.0, 24.0], "{rows:?}"); // 15/24 note text
         // Touching blocks get the same space with no
         // blank line; list items stay tight.
         let (_, rows, _) = layout("Para\n## Head\nBody\n- one\n- two\nAfter", 99, 680.0);
         let heights: Vec<f32> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(heights, vec![58.0, 40.0, 38.0, 26.0, 38.0, 26.0], "{rows:?}");
+        assert_eq!(heights, vec![56.0, 40.0, 36.0, 24.0, 36.0, 24.0], "{rows:?}");
         // 24px indent per list level; content starts at
         // (level + 1) * 24 for bullet, number, checkbox.
         let (d, rows, _) = layout("- top\n  - nested\n    1. deep\n- [ ] task", 99, 680.0);
