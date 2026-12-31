@@ -1294,7 +1294,7 @@ impl SutraApp {
                 .color(pal.secondary),
         );
         if let Some(label) = button {
-            ui.add_space(tokens::S4);
+            ui.add_space(tokens::S3);
             if components::primary_button_c(ui, pal, label).clicked() {
                 if searching {
                     st.query.clear();
@@ -2545,7 +2545,7 @@ impl SutraApp {
                 .size(tokens::TYPE_C_BODY.size)
                 .color(pal.secondary),
             );
-            ui.add_space(tokens::S4);
+            ui.add_space(tokens::S3);
             if components::secondary_button_c(ui, pal, "Back to objects").clicked() {
                 st.show_trash = false;
             }
@@ -2782,7 +2782,7 @@ impl SutraApp {
                             .color(pal.secondary),
                     );
                     if has_input {
-                        ui.add_space(tokens::S4);
+                        ui.add_space(tokens::S3);
                         if let Some(Dialog::Rename { buf, .. }) = &mut st.dialog {
                             let resp =
                                 components::text_input_c(ui, pal, buf, "Name", f32::INFINITY);
@@ -2805,7 +2805,7 @@ impl SutraApp {
                                 .color(pal.error),
                         );
                     }
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         if components::secondary_button_c(ui, pal, "Cancel").clicked() {
@@ -2910,7 +2910,7 @@ impl SutraApp {
                                    rels: &[String],
                                    empty: &str,
                                    open_rel: &mut Option<String>| {
-                        ui.add_space(tokens::S4);
+                        ui.add_space(tokens::S3);
                         ui.label(
                             RichText::new(title)
                                 .size(tokens::TYPE_C_BODY.size)
@@ -2958,7 +2958,7 @@ impl SutraApp {
                         "Nothing links here yet.",
                         &mut open_rel,
                     );
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         if components::secondary_button_c(ui, pal, "Close").clicked() {

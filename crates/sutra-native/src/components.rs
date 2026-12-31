@@ -94,7 +94,7 @@ pub fn nav_row(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, active: bool
 }
 
 /// Corner radius for a square icon button: compact 28px
-/// buttons get radius 6, the 32px system keeps 8.
+/// buttons get radius 6 (compact, app-wide).
 fn btn_radius(size: f32) -> f32 {
     if size <= tokens::COMPACT_ICON_BTN {
         tokens::COMPACT_RADIUS
@@ -109,7 +109,7 @@ pub fn icon_button_c(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> R
     icon_button_active_sized(ui, pal, icon, tooltip, false, tokens::COMPACT_ICON_BTN)
 }
 
-/// Small square icon button (32×32) with a visible hover fill
+/// Small square icon button (28×28) with a visible hover fill
 /// that fades in, and a press shade.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon, tooltip: &str) -> Response {
     icon_button_active(ui, pal, icon, tooltip, false)
@@ -173,7 +173,7 @@ pub fn icon_button_active(
 /// Compact icon button (SIDEBAR_ICON_BTN square) for the left
 /// sidebar's top icon row, where seven actions share one row
 /// at the default sidebar width (Round 6 chunk 2). Same
-/// hover/active treatment as the 32px button.
+/// hover/active treatment as the 28px button.
 pub fn icon_button_compact(
     ui: &mut Ui,
     pal: &Palette,
@@ -256,7 +256,7 @@ fn painted_button(ui: &mut Ui, label: &str, tone: ButtonTone, width: Option<f32>
 }
 
 /// Compact-density button: 28 high, 12px text, 8 side
-/// padding, radius 6. Same tones as the 32px family.
+/// padding, radius 6. Same tones as the base family.
 fn painted_button_compact(
     ui: &mut Ui,
     label: &str,
@@ -415,7 +415,7 @@ pub fn secondary_button_wide(ui: &mut Ui, pal: &Palette, label: &str) -> Respons
 }
 
 /// Ghost: no fill at rest, hover fill fades in, text brightens.
-/// For quiet actions that must still be a real 32px button.
+/// For quiet actions that must still be a real 28px button.
 pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     painted_button(
         ui,
@@ -433,7 +433,7 @@ pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
 }
 
 /// Ghost stretched to `width` (timer Reset beside the
-/// primary Start; same 32px control height).
+/// primary Start; same 28px control height).
 pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) -> Response {
     painted_button(
         ui,
@@ -1125,7 +1125,7 @@ pub fn chip_icon_rect(rect: Rect) -> Rect {
     )
 }
 
-/// The one shared single-line input (Final Phase 2): 32 high,
+/// The one shared single-line input: 28 high,
 /// 12 side padding, text and placeholder vertically centred,
 /// visible edge, clay ring on focus (skill §9). Every standard
 /// field uses this — schedule/board quick-add, search cards,
@@ -2670,7 +2670,7 @@ fn segmented_sized(
 
 
 /// Icon segmented control (Polish Part 5 layout switch:
-/// Grid / List / Table): fixed 32px segments on the same
+/// Grid / List / Table): fixed 28px segments on the same
 /// faint track, tooltips name each layout, hover and press
 /// change colour only. Returns the clicked index.
 pub fn icon_segmented(

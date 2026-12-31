@@ -419,13 +419,13 @@ impl SutraApp {
         ui.label(
             RichText::new("This device only — not synced to other devices.")
                 .size(tokens::TYPE_CAPTION.size)
-                .color(pal.muted),
+                .color(pal.secondary),
         );
         ui.add_space(tokens::S2);
     }
 
     fn section(&self, ui: &mut egui::Ui, pal: &Palette, title: &str) {
-        ui.add_space(tokens::S5);
+        ui.add_space(tokens::S3);
         components::section_label(ui, pal, title);
         ui.add_space(tokens::S2);
     }
@@ -439,7 +439,7 @@ impl SutraApp {
             .and_then(|db| db.list_trash_db().ok())
             .unwrap_or_default();
         if files.is_empty() && db_items.is_empty() {
-            ui.label(RichText::new("Trash is empty. Deleted notes, files, to-dos and events land here.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("Trash is empty. Deleted notes, files, to-dos and events land here.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
             return;
         }
         for (name, is_folder) in &files {
@@ -707,7 +707,7 @@ impl SutraApp {
                 }
             });
         }
-        ui.label(RichText::new("The first three presets are the timer's segments, in order.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+        ui.label(RichText::new("The first three presets are the timer's segments, in order.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
     }
 
     fn manage_sidebar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -768,7 +768,7 @@ impl SutraApp {
                 self.manage.nav_labels.clear();
                 self.layout_dirty = true;
             }
-            ui.label(RichText::new("Home always works: Ctrl+H, even hidden or renamed.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("Home always works: Ctrl+H, even hidden or renamed.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
         });
     }
 
@@ -873,7 +873,7 @@ impl SutraApp {
         }
         self.section(ui, pal, "Pinned and Recent");
         if self.widgets.pinned.is_empty() {
-            ui.label(RichText::new("Nothing pinned. Right-click a note to pin it.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("Nothing pinned. Right-click a note to pin it.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
         }
         let pinned = self.widgets.pinned.clone();
         for (i, rel) in pinned.iter().enumerate() {
@@ -923,10 +923,10 @@ impl SutraApp {
 
     fn manage_vaults(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Vaults");
-        ui.label(RichText::new("Rename changes the name in LifeOS only. Remove from list never deletes files. Add with the vault row in the sidebar.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+        ui.label(RichText::new("Rename changes the name in LifeOS only. Remove from list never deletes files. Add with the vault row in the sidebar.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
         let vaults = self.recent_vaults.clone();
         if vaults.is_empty() {
-            ui.label(RichText::new("No vaults yet.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("No vaults yet.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
         }
         for root in &vaults {
             ui.horizontal_wrapped(|ui| {
@@ -1049,16 +1049,16 @@ impl SutraApp {
     fn manage_attachments(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.section(ui, pal, "Images and attachments");
         let Some(vault) = self.vault.clone() else {
-            ui.label(RichText::new("Open a vault to manage its attachments.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("Open a vault to manage its attachments.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
             return;
         };
         let assets = vault.list_assets();
         let unused: HashSet<String> = vault.unused_assets().into_iter().collect();
         if assets.is_empty() {
-            ui.label(RichText::new("No attachments yet. Paste, drop or use /image in a note to add one.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("No attachments yet. Paste, drop or use /image in a note to add one.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
             return;
         }
-        ui.label(RichText::new(format!("{} file(s), {} unused", assets.len(), unused.len())).size(tokens::TYPE_CAPTION.size).color(pal.muted));
+        ui.label(RichText::new(format!("{} file(s), {} unused", assets.len(), unused.len())).size(tokens::TYPE_CAPTION.size).color(pal.secondary));
         for rel in &assets {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -1113,7 +1113,7 @@ impl SutraApp {
         self.section(ui, pal, "Synced devices");
         let peers = self.db.as_ref().and_then(|db| db.list_peers().ok()).unwrap_or_default();
         if peers.is_empty() {
-            ui.label(RichText::new("No paired devices. Pair one in Settings → Sync.").size(tokens::TYPE_CAPTION.size).color(pal.muted));
+            ui.label(RichText::new("No paired devices. Pair one in Settings → Sync.").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
             return;
         }
         for peer in &peers {

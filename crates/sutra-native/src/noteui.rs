@@ -1171,19 +1171,17 @@ impl SutraApp {
         } else {
             0.0
         };
-        // Hover add-actions get a reserved 32px row (skill
+        // Hover add-actions + header ⋮ get a reserved 28px row (skill
         // §9.3): appearing on hover never shifts title/body,
         // and the row is never clipped at the top of the note
         // (v0.1.7 Part B — the old overlay row sat 16px above
         // the scroll area and its text was cut off).
         let show_add_row = !has_icon || !has_cover || !has_desc;
-        let add_row_h = if show_add_row {
-            tokens::CONTROL_H
-        } else {
-            tokens::S3
-        };
+        // Always reserved (Pass 2): the ⋮ lives here even
+        // when every add-action is already present.
+        let add_row_h = tokens::CONTROL_H;
         let desc_h = if has_desc {
-            tokens::TYPE_BODY.line_height + tokens::S1
+            tokens::TYPE_UI.line_height + tokens::S1
         } else {
             0.0
         };
@@ -1482,6 +1480,74 @@ impl SutraApp {
             }
         }
 
+        // Header ⋮ (Pass 2): reserved at the right end of
+        // the add-actions row, glyph on hover, same actions.
+        {
+            let menu_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    add_rect.right() - tokens::COMPACT_ICON_BTN,
+                    add_rect.top(),
+                ),
+                egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
+            );
+            let mut act: Option<&str> = None;
+            components::more_menu_button_at(
+                ui,
+                pal,
+                menu_rect,
+                ("note_header", rel),
+                "Note actions",
+                hovered,
+                |ui, pal| {
+                    if components::menu_item_c(
+                        ui,
+                        pal,
+                        Icon::Sparkles,
+                        if has_icon { "Change icon" } else { "Add icon" },
+                    )
+                    .clicked()
+                    {
+                        act = Some("icon");
+                    }
+                    if components::menu_item_c(
+                        ui,
+                        pal,
+                        Icon::Image,
+                        if has_cover { "Change cover" } else { "Add cover" },
+                    )
+                    .clicked()
+                    {
+                        act = Some("cover");
+                    }
+                    if components::menu_item_c(
+                        ui,
+                        pal,
+                        Icon::Pencil,
+                        if has_desc {
+                            "Edit description"
+                        } else {
+                            "Add description"
+                        },
+                    )
+                    .clicked()
+                    {
+                        act = Some("desc");
+                    }
+                },
+            );
+            match act {
+                Some("icon") => {
+                    self.open_icon_picker(IconTarget::Note(rel.to_string()))
+                }
+                Some("cover") => self.open_cover_picker(rel),
+                Some("desc") => {
+                    self.note_desc_editing = true;
+                    self.note_desc_focus = true;
+                }
+                _ => {}
+            }
+        }
+
         // ---- title (renames the file on commit) ----
         // Long titles wrap to the next line instead of being
         // cut mid-word (v0.1.7 Part B item 1): a multiline
@@ -1513,13 +1579,13 @@ impl SutraApp {
             ui.add_space(tokens::S1);
             let desc_resp = ui
                 .allocate_ui_with_layout(
-                    egui::vec2(width, tokens::TYPE_BODY.line_height),
+                    egui::vec2(width, tokens::TYPE_UI.line_height),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.note_desc_buf)
                                 .font(egui::FontId::new(
-                                    tokens::TYPE_BODY.size,
+                                    tokens::TYPE_UI.size,
                                     egui::FontFamily::Name("Paragraph".into()),
                                 ))
                                 .text_color(pal.secondary)
@@ -1550,7 +1616,7 @@ impl SutraApp {
                 }
             }
         }
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3);
         self.note_header_h = ui.cursor().top() - header_top;
     }
 }

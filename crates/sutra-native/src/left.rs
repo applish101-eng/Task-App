@@ -3,7 +3,7 @@
 //! Calendar, All notes), then Pinned (hidden when empty) and
 //! Recent (last 8 notes, pinned ones not repeated) — only
 //! those two groups scroll. No boxes around sections; rows
-//! are 32px with 16px between groups and one left edge for
+//! are 28px with 12px between groups and one left edge for
 //! icons and text. Fixed at the bottom: vault name, status
 //! dot, Settings, collapse; the vault switcher opens above
 //! that row. The folder widgets and the top icon row are

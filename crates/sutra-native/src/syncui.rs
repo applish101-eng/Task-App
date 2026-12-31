@@ -9,6 +9,7 @@ use sutra_db::now_ms;
 use crate::app::SutraApp;
 use crate::components;
 use crate::icons::Icon;
+use crate::tokens;
 
 fn ago(ts_ms: i64) -> String {
     let secs = (now_ms() - ts_ms).max(0) / 1000;
@@ -99,9 +100,9 @@ impl SutraApp {
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
-                crate::popup::popup_frame(ui, &pal, egui::Margin::same(18.0), |ui, pal| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S5), |ui, pal| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Sync").size(19.0).strong().color(pal.text));
+                    ui.label(RichText::new("Sync").size(tokens::TYPE_TITLE.size).strong().color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::icon_button(ui, &pal, Icon::X, "Close").clicked() {
                             open = false;
@@ -110,10 +111,10 @@ impl SutraApp {
                 });
                 ui.label(
                     RichText::new("Your data syncs directly between your own devices — encrypted, no LifeOS server in between.")
-                        .size(12.0)
+                        .size(tokens::TYPE_CAPTION.size)
                         .color(pal.secondary),
                 );
-                ui.add_space(12.0);
+                ui.add_space(tokens::S3);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     components::section_label(ui, &pal, "Automatic sync");
@@ -148,15 +149,15 @@ impl SutraApp {
                             }
                         }
                     };
-                    ui.label(RichText::new(auto_line).size(12.0).color(pal.secondary));
-                    ui.add_space(12.0);
+                    ui.label(RichText::new(auto_line).size(tokens::TYPE_CAPTION.size).color(pal.secondary));
+                    ui.add_space(tokens::S3);
 
                     components::section_label(ui, &pal, "This device");
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Pairing code").size(13.0).color(pal.text));
+                        ui.label(RichText::new("Pairing code").size(tokens::TYPE_UI.size).color(pal.text));
                         ui.label(
                             RichText::new(&code)
-                                .size(17.0)
+                                .size(tokens::TYPE_H3.size)
                                 .strong()
                                 .monospace()
                                 .color(pal.accent),
@@ -164,13 +165,13 @@ impl SutraApp {
                     });
                     ui.label(
                         RichText::new("On your other device, type this device's address, then enter this code when asked. The code never changes unless this device's identity is reset.")
-                            .size(11.5)
-                            .color(pal.muted),
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.secondary),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(tokens::S3);
 
                     components::section_label(ui, &pal, "Sync with a device");
-                    ui.label(RichText::new("Address (LAN IP, Tailscale IP or name)").size(11.5).color(pal.muted));
+                    ui.label(RichText::new("Address (LAN IP, Tailscale IP or name)").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     components::text_input(
                         ui,
                         &pal,
@@ -178,8 +179,8 @@ impl SutraApp {
                         "e.g. 192.168.1.8 or 100.64.0.2",
                         f32::INFINITY,
                     );
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Pairing code (first time only)").size(11.5).color(pal.muted));
+                    ui.add_space(tokens::S1);
+                    ui.label(RichText::new("Pairing code (first time only)").size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     components::text_input(
                         ui,
                         &pal,
@@ -187,7 +188,7 @@ impl SutraApp {
                         "6-digit code shown on the other device",
                         f32::INFINITY,
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
                     ui.horizontal(|ui| {
                         let btn = components::primary_button(ui, &pal, if self.sync_running { "Syncing…" } else { "Sync now" });
                         if btn.clicked() && !self.sync_running {
@@ -198,17 +199,17 @@ impl SutraApp {
                         }
                     });
                     if !self.sync_status.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(&self.sync_status).size(12.0).color(pal.secondary));
+                        ui.add_space(tokens::S1);
+                        ui.label(RichText::new(&self.sync_status).size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(tokens::S3);
 
                     components::section_label(ui, &pal, "Paired devices");
                     if self.sync_peers.is_empty() {
                         ui.label(
                             RichText::new("No devices paired yet.")
-                                .size(12.0)
-                                .color(pal.muted),
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
                         );
                     }
                     for peer in &self.sync_peers {
@@ -216,7 +217,7 @@ impl SutraApp {
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(format!("{}{}", peer.display_name, if peer.revoked { " (revoked)" } else { "" }))
-                                        .size(13.0)
+                                        .size(tokens::TYPE_UI.size)
                                         .color(pal.text),
                                 );
                                 ui.label(
@@ -224,8 +225,8 @@ impl SutraApp {
                                         Some(ts) => format!("{} · last synced {}", peer.platform, ago(ts)),
                                         None => format!("{} · not synced yet", peer.platform),
                                     })
-                                    .size(11.5)
-                                    .color(pal.muted),
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
                                 );
                             });
                             if !peer.revoked {
@@ -236,27 +237,27 @@ impl SutraApp {
                                 });
                             }
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(tokens::S1);
                     }
 
                     if !self.sync_conflicts.is_empty() {
-                        ui.add_space(12.0);
+                        ui.add_space(tokens::S3);
                         components::section_label(ui, &pal, "Conflicts to resolve");
                         ui.label(
                             RichText::new("Both devices changed the same thing while apart. Nothing was overwritten — pick which version to keep.")
-                                .size(11.5)
-                                .color(pal.muted),
+                                .size(tokens::TYPE_CAPTION.size)
+                                .color(pal.secondary),
                         );
                         for c in &self.sync_conflicts {
-                            ui.add_space(8.0);
+                            ui.add_space(tokens::S2);
                             ui.label(
                                 RichText::new(entity_label(&c.entity_type, c.field.as_deref()))
-                                    .size(13.0)
+                                    .size(tokens::TYPE_UI.size)
                                     .strong()
                                     .color(pal.text),
                             );
-                            ui.label(RichText::new(format!("Mine: {}", side_summary(&c.local_payload_json))).size(12.0).color(pal.secondary));
-                            ui.label(RichText::new(format!("Theirs: {}", side_summary(&c.remote_payload_json))).size(12.0).color(pal.secondary));
+                            ui.label(RichText::new(format!("Mine: {}", side_summary(&c.local_payload_json))).size(tokens::TYPE_CAPTION.size).color(pal.secondary));
+                            ui.label(RichText::new(format!("Theirs: {}", side_summary(&c.remote_payload_json))).size(tokens::TYPE_CAPTION.size).color(pal.secondary));
                             ui.horizontal(|ui| {
                                 if components::secondary_button(ui, &pal, "Keep mine").clicked() {
                                     resolve = Some((c.id.clone(), false));

@@ -3141,11 +3141,11 @@ impl SutraApp {
                 crate::popup::themed_frame(
                     ui,
                     &pal,
-                    egui::Margin::same(tokens::S6),
+                    egui::Margin::same(tokens::S5),
                     egui::Rounding { nw: tokens::RADIUS_CARD, ne: 0.0, sw: tokens::RADIUS_CARD, se: 0.0 },
                     |ui, pal| {
-                        ui.set_width(width - tokens::S6 * 2.0);
-                        ui.set_height(screen.height() - tokens::S6 * 2.0);
+                        ui.set_width(width - tokens::S5 * 2.0);
+                        ui.set_height(screen.height() - tokens::S5 * 2.0);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(if creating {
@@ -3209,7 +3209,7 @@ impl SutraApp {
                                         ) {
                                             self.card_done = !self.card_done;
                                         }
-                                        ui.add_space(tokens::S4);
+                                        ui.add_space(tokens::S3);
 
                                         // Column + priority as
                                         // dropdowns (§2.5).
@@ -3457,7 +3457,7 @@ impl SutraApp {
                     .size(tokens::TYPE_UI.size)
                     .color(pal.secondary),
                 );
-                ui.add_space(tokens::S4);
+                ui.add_space(tokens::S3);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
                     if components::secondary_button(ui, &pal, "Keep").clicked() {

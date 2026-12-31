@@ -55,7 +55,7 @@ pub const S8: f32 = tokens::S8;
 /// T_HEADING predate the token roles and stay until the screens
 /// that use them move to TYPE_H2/TYPE_TITLE in a later chunk.
 pub const T_LABEL: f32 = tokens::TYPE_CAPTION.size;
-pub const T_SMALL: f32 = 11.5;
+pub const T_SMALL: f32 = tokens::TYPE_CAPTION.size; // 11 meta
 pub const T_BODY: f32 = tokens::TYPE_UI.size;
 pub const T_TITLE: f32 = tokens::TYPE_TITLE.size; // 20 compact
 pub const T_HEADING: f32 = tokens::TYPE_H2.size;
@@ -379,7 +379,7 @@ pub fn apply(
     style.text_styles = [
         (TextStyle::Heading, FontId::new(T_HEADING, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(T_BODY, FontFamily::Proportional)),
-        (TextStyle::Button, tokens::TYPE_UI.font_id()),
+        (TextStyle::Button, tokens::TYPE_C_CONTROL.font_id()),
         (TextStyle::Small, FontId::new(T_SMALL, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]

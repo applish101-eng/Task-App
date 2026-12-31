@@ -1040,7 +1040,7 @@ impl SutraApp {
                 _ => EditorMode::Rendered,
             },
             editor_width: 720.0,
-            centre_margin: 44.0,
+            centre_margin: tokens::PAGE_MARGIN_MIN,
             font_choices: crate::fonts::FontChoices::default(),
             fonts_dirty: true,
             settings_open: std::env::var("SUTRA_OPEN_SETTINGS").is_ok(),
@@ -4096,7 +4096,7 @@ impl SutraApp {
                                 .strong()
                                 .color(pal.text),
                         );
-                        ui.add_space(tokens::S4);
+                        ui.add_space(tokens::S3); // sections 12
                         for section in SettingsSection::ALL {
                             let selected = self.settings_section == section;
                             let (rect, resp) = ui.allocate_exact_size(
@@ -4173,7 +4173,7 @@ impl SutraApp {
                                 },
                             );
                         });
-                        ui.add_space(tokens::S4);
+                        ui.add_space(tokens::S3); // sections 12
                         let scroll_h = ui.available_height();
                         egui::ScrollArea::vertical()
                             .max_height(scroll_h)
@@ -4582,7 +4582,7 @@ impl SutraApp {
             pal,
             "Updates come from GitHub Releases. A check sends no vault data, and nothing downloads or installs until you click Update.",
         );
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         let busy = self.update.busy();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -4621,7 +4621,7 @@ impl SutraApp {
         );
 
         if let Some(message) = self.update.message.clone() {
-            ui.add_space(tokens::S4);
+            ui.add_space(tokens::S3); // sections 12
             ui.label(
                 RichText::new(message)
                     .size(tokens::TYPE_CAPTION.size)
@@ -4636,7 +4636,7 @@ impl SutraApp {
         match self.update.phase {
             UpdatePhase::Available | UpdatePhase::Downloading => {
                 if let Some(release) = self.update.available.clone() {
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3); // sections 12
                     ui.label(
                         RichText::new(format!("Version {} is available", release.version))
                             .size(tokens::TYPE_UI.size)
@@ -4651,7 +4651,7 @@ impl SutraApp {
                                 .color(pal.secondary),
                         );
                     }
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3); // sections 12
                     if self.update.phase == UpdatePhase::Downloading {
                         let (done, total) =
                             self.update.progress.unwrap_or((0, Some(release.exe_size)));
@@ -4691,7 +4691,7 @@ impl SutraApp {
                     .ready_version
                     .map(|v| v.to_string())
                     .unwrap_or_default();
-                ui.add_space(tokens::S4);
+                ui.add_space(tokens::S3); // sections 12
                 ui.label(
                     RichText::new(format!(
                         "Version {version} is downloaded and verified."
@@ -4705,7 +4705,7 @@ impl SutraApp {
                     pal,
                     "Restarting saves pending edits and backs up the database first. The previous version is kept beside the new one and restored if the new one fails to start. Your vault and data are not touched.",
                 );
-                ui.add_space(tokens::S4);
+                ui.add_space(tokens::S3); // sections 12
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
                     if components::primary_button(ui, pal, "Restart now").clicked() {
@@ -4731,7 +4731,7 @@ impl SutraApp {
             self.layout_dirty = true;
         }
         settings_helper(ui, pal, "Max width of the note column.");
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         if let Some(m) = settings_slider(
             ui, pal, "Centre margin", self.centre_margin, 0.0, 96.0, 2.0, "px",
         ) {
@@ -4743,7 +4743,7 @@ impl SutraApp {
             pal,
             "Space on the left and right of the centre content. Tabs stay full width.",
         );
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         ui.label(
             RichText::new("Default editor view")
                 .size(tokens::TYPE_UI.size)
@@ -4824,7 +4824,7 @@ impl SutraApp {
                 _ => self.set_appearance(Appearance::Glass),
             }
         }
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         ui.label(
             RichText::new("Animations")
                 .size(tokens::TYPE_UI.size)
@@ -4845,7 +4845,7 @@ impl SutraApp {
             pal,
             "Lively: views rise, rows slide, the tick pops. Subtle: fades only, shorter. Off: every change is instant.",
         );
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         if components::checkbox(ui, pal, self.hide_title_bar, "Hide title bar") {
             let hide = !self.hide_title_bar;
             self.set_hide_title_bar(hide);
@@ -4857,7 +4857,7 @@ impl SutraApp {
         );
 
         // ---- Background (Phase 2): theme / solid / image ----
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::S3); // sections 12
         ui.label(
             RichText::new("Background")
                 .size(tokens::TYPE_UI.size)

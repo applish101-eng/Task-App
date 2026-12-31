@@ -421,7 +421,7 @@ impl SutraApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if visible.is_empty() {
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3);
                     let (title, body) = if searching {
                         (
                             "No notes match".to_string(),

@@ -522,7 +522,7 @@ impl SutraApp {
                             let width = ui.available_width();
                             // ---- hero ----
                             crate::motion::stagger_section(ui, 0, |ui| {
-                                ui.add_space(tokens::S4);
+                                ui.add_space(tokens::PAGE_TOP);
                                 self.home_hero(
                                     ui,
                                     &pal,
@@ -621,7 +621,7 @@ impl SutraApp {
                                     .size(tokens::TYPE_UI.size)
                                     .color(pal.secondary),
                                 );
-                                ui.add_space(tokens::S4);
+                                ui.add_space(tokens::S3);
                                 if cards.is_empty() {
                                     ui.label(
                                         RichText::new(
@@ -756,7 +756,7 @@ impl SutraApp {
                                 // Overdue detail (cap + Show
                                 // all) stays reachable here.
                                 if overdue_total > 0 {
-                                    ui.add_space(tokens::S4);
+                                    ui.add_space(tokens::S3);
                                     group_header(
                                         ui,
                                         &pal,
@@ -816,7 +816,7 @@ impl SutraApp {
                                 if !due_today.is_empty()
                                     || !events_today.is_empty()
                                 {
-                                    ui.add_space(tokens::S4);
+                                    ui.add_space(tokens::S3);
                                     group_header(
                                         ui,
                                         &pal,
@@ -1005,7 +1005,7 @@ impl SutraApp {
                                         it.open_note = Some(rel.clone());
                                     }
                                 }
-                                ui.add_space(tokens::S4);
+                                ui.add_space(tokens::S3);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x =
                                         tokens::S2;

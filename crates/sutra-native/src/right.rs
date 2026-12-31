@@ -94,7 +94,7 @@ struct PanelIntents {
 /// compress docks it back, with a tooltip naming the
 /// action. It replaces the old "..." menu and its "Close
 /// panel" item — panels are shown and hidden from the top
-/// icon row. Same 32px button in the same reserved slot,
+/// icon row. Same 28px button in the same reserved slot,
 /// so swapping expand/compress never shifts the header.
 fn panel_expand_button(
     ui: &mut egui::Ui,
@@ -893,7 +893,7 @@ impl SutraApp {
     }
 
     /// Fold chevron for a panel header's right group. The
-    /// chevron rotates in its fixed 32px box (layout-shift
+    /// chevron rotates in its fixed 28px box (layout-shift
     /// rule); only its glyph moves.
     fn panel_fold_button(
         &self,

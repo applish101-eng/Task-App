@@ -831,7 +831,7 @@ pub fn leading_h1(text: &str) -> Option<String> {
 }
 
 /// Drop a leading H1 block. The note view already shows the file
-/// name as its 28/36 title in every mode; rendering the H1 too
+/// name as its 20/24 title in every mode; rendering the H1 too
 /// gave two titles in a row, and hiding the file name instead
 /// would make the title change text and size between Source and
 /// Rendered. So the H1 is the one that goes (rendered/split only;
