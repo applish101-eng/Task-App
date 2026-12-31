@@ -55,6 +55,8 @@ pub enum Icon {
     // Polish Part 6: panel detach/dock as one icon.
     Expand,
     Compress,
+    // Polish Part 5: All notes Grid layout switch.
+    LayoutGrid,
     ListChecks,
     Grip,
     Sliders,
@@ -218,6 +220,7 @@ const LUCIDE: &[(Icon, &str)] = &[
     // distinct from the plain panel glyphs used for collapse.
     (Icon::Dock, r#"<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" /> <path d="m8 9 3 3-3 3" />"#), // panel-right-close
     (Icon::Expand, r#"<path d="M8 3H5a2 2 0 0 0-2 2v3" /> <path d="M21 8V5a2 2 0 0 0-2-2h-3" /> <path d="M3 16v3a2 2 0 0 0 2 2h3" /> <path d="M16 21h3a2 2 0 0 0 2-2v-3" />"#), // maximize
+    (Icon::LayoutGrid, r#"<rect width="7" height="7" x="3" y="3" rx="1" /> <rect width="7" height="7" x="14" y="3" rx="1" /> <rect width="7" height="7" x="14" y="14" rx="1" /> <rect width="7" height="7" x="3" y="14" rx="1" />"#), // layout-grid
     (Icon::Compress, r#"<path d="M8 3v3a2 2 0 0 1-2 2H3" /> <path d="M21 8h-3a2 2 0 0 1-2-2V3" /> <path d="M3 16h3a2 2 0 0 1 2 2v3" /> <path d="M16 21v-3a2 2 0 0 1 2-2h3" />"#), // minimize
     (Icon::ListChecks, r#"<path d="M13 5h8" /> <path d="M13 12h8" /> <path d="M13 19h8" /> <path d="m3 17 2 2 4-4" /> <path d="m3 7 2 2 4-4" />"#), // list-checks
     (Icon::Grip, r#"<circle cx="9" cy="12" r="1" /> <circle cx="9" cy="5" r="1" /> <circle cx="9" cy="19" r="1" /> <circle cx="15" cy="12" r="1" /> <circle cx="15" cy="5" r="1" /> <circle cx="15" cy="19" r="1" />"#), // grip-vertical
@@ -922,6 +925,7 @@ impl Icon {
             Icon::Detach => "detach",
             Icon::Dock => "dock",
             Icon::Expand => "expand",
+            Icon::LayoutGrid => "layout-grid",
             Icon::Compress => "compress",
             Icon::ListChecks => "list-checks",
             Icon::Grip => "grip",
@@ -1064,8 +1068,9 @@ mod tests {
             assert_eq!(Icon::from_name(icon.name()), Some(*icon));
         }
         // Icon refresh: 70 before, 81 added; Polish Part 6
-        // added expand/compress for panel detach/dock.
-        assert_eq!(LUCIDE.len(), 153);
+        // added expand/compress for panel detach/dock;
+        // Polish Part 5 added layout-grid.
+        assert_eq!(LUCIDE.len(), 154);
     }
 
     #[test]

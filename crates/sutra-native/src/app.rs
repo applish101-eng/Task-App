@@ -1923,7 +1923,28 @@ impl SutraApp {
                 }
                 self.schedule_show_completed =
                     v["schedule_show_completed"].as_bool().unwrap_or(false);
-                // All notes sort choice is remembered (Part 2).
+                // All notes view / layout / sort choices are
+                // remembered (Polish Part 5; sort since Part 2).
+                // QA env hooks win over the saved choice.
+                if std::env::var("SUTRA_QA_ALLNOTES_VIEW").is_err()
+                    && std::env::var("SUTRA_QA_ALLNOTES_FOLDER").is_err()
+                {
+                    if let Some(view) = v["all_notes_view"]
+                        .as_str()
+                        .and_then(crate::allnotes::NotesView::from_name)
+                    {
+                        self.all_notes.view_mode = view;
+                    }
+                }
+                if std::env::var("SUTRA_QA_ALLNOTES_LAYOUT").is_err() {
+                    if let Some(layout) = v["all_notes_layout"]
+                        .as_str()
+                        .and_then(crate::allnotes::NotesLayout::from_name)
+                    {
+                        self.all_notes.layout = layout;
+                    }
+                }
+                if std::env::var("SUTRA_QA_ALLNOTES_SORT").is_err() {
                 if let Some(col) = v["all_notes_sort"]
                     .as_str()
                     .and_then(crate::allnotes::SortCol::from_name)
@@ -1932,6 +1953,7 @@ impl SutraApp {
                 }
                 if let Some(asc) = v["all_notes_sort_asc"].as_bool() {
                     self.all_notes.sort_asc = asc;
+                }
                 }
                 // Part B: automatic update checks, off unless
                 // the user turned them on.
@@ -2162,6 +2184,8 @@ impl SutraApp {
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
             "schedule_show_completed": self.schedule_show_completed,
+            "all_notes_view": self.all_notes.view_mode.name(),
+            "all_notes_layout": self.all_notes.layout.name(),
             "all_notes_sort": self.all_notes.sort_col.name(),
             "all_notes_sort_asc": self.all_notes.sort_asc,
             "updates_auto": self.update_auto,

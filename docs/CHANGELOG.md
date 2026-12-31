@@ -4,6 +4,34 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Polish Part 5: All notes, two views (2026-12-31)
+
+- All notes gets a pill switch at the top left:
+  **Folders | All notes**, remembered. The folder chips
+  are gone.
+- **Folders:** folders are items with recursive note
+  counts; open one to see its subfolders and notes, with
+  a breadcrumb path (and Back) to return. New folder/note,
+  rename, move (menu or drag onto a folder / path
+  segment) and delete all live here; clashes are refused,
+  never overwritten.
+- **All notes:** every note in one place.
+- Both views offer **Grid** (cover or icon, title, first
+  lines), **List** (title, preview, date) and **Table**
+  (name, folder, edited; header sorts). Search and sort
+  (name, edited, created, folder — either direction) sit
+  in one toolbar with the layout switch; view, layout and
+  sort choices are remembered. Search in Folders covers
+  the open folder and its subfolders and can jump to a
+  folder by name.
+- Keyboard arrows (grid-aware), Enter, Delete, Backspace
+  up a folder, Ctrl+click multi-select and drag-to-move
+  keep working in every layout. All layouts are
+  virtualised and previews/covers load only for visible
+  items, so 2,000 notes stay fast. Hover/selection change
+  colour only; cover, pin, date and Clear slots are
+  reserved so nothing shifts.
+
 ## Unreleased — Graph view (2026-12-31)
 
 - New Graph destination (sidebar, Ctrl+K): one dot per

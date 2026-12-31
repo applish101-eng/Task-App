@@ -365,6 +365,84 @@ impl SutraApp {
             .and_then(|e| e.meta.icon.clone())
     }
 
+    /// Preview line for Grid/List cards (Polish Part 5):
+    /// the description when set, else the first body lines.
+    /// Registers background metadata interest for visible
+    /// rows only; None while loading or for an empty note.
+    pub fn note_preview_text(&mut self, rel: &str) -> Option<String> {
+        if self.open_note.as_deref() == Some(rel) {
+            let meta = note_meta::parse_meta(&self.body_buf);
+            return meta
+                .description
+                .filter(|d| !d.trim().is_empty())
+                .or_else(|| note_meta::preview_from_body(&self.body_buf));
+        }
+        self.note_meta_wanted.insert(rel.to_string());
+        let entry = self.note_meta_cache.get(rel)?;
+        entry
+            .meta
+            .description
+            .clone()
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| entry.meta.preview.clone())
+    }
+
+    /// Paint a note's cover into a card thumbnail rect
+    /// (Polish Part 5 Grid). Returns false when the note
+    /// has no cover (or it is still loading) so the caller
+    /// can paint the icon instead; the rect is reserved
+    /// either way, so nothing shifts when it lands.
+    pub fn paint_note_cover_thumb(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        rel: &str,
+        pal: &Palette,
+    ) -> bool {
+        let (cover, cover_y) = if self.open_note.as_deref() == Some(rel) {
+            let meta = note_meta::parse_meta(&self.body_buf);
+            (meta.cover, meta.cover_y)
+        } else {
+            self.note_meta_wanted.insert(rel.to_string());
+            match self.note_meta_cache.get(rel) {
+                Some(entry) => (entry.meta.cover.clone(), entry.meta.cover_y),
+                None => return false,
+            }
+        };
+        match cover.as_deref().and_then(note_meta::parse_cover) {
+            Some(CoverValue::Color(color)) => {
+                ui.painter().rect_filled(rect, tokens::RADIUS_CARD, color);
+                true
+            }
+            Some(CoverValue::Gradient { name, .. }) => {
+                self.paint_gradient_rounded(ui, rect, &name);
+                true
+            }
+            Some(CoverValue::Image(path)) => {
+                let tex = note_meta::resolve_vault_link(Some(rel), &path)
+                    .and_then(|asset| self.image_texture(&asset, (640, 480)));
+                match tex {
+                    Some((tex, size)) => {
+                        paint_texture_cover(
+                            ui.painter(),
+                            rect,
+                            &tex,
+                            size,
+                            cover_y.unwrap_or(0.5),
+                            tokens::RADIUS_CARD,
+                        );
+                        true
+                    }
+                    None => {
+                        ui.painter().rect_filled(rect, tokens::RADIUS_CARD, pal.faint);
+                        true
+                    }
+                }
+            }
+            None => false,
+        }
+    }
+
     pub fn folder_icon_value(&self, rel: &str) -> Option<String> {
         self.widgets.folder_icons.get(rel).cloned()
     }

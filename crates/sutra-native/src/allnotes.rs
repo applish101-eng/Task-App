@@ -1,19 +1,24 @@
-//! All notes page (Part 2): every vault note in one list —
-//! search titles and text (matching line under each result),
-//! folder filter chips from the real folders (subfolders
-//! included, "All" first, wrap + More), sortable columns
-//! (icon+name / folder / last edited, choice remembered),
-//! arrows + Enter, folder management (new / rename / delete),
-//! drag a note onto a chip to move it (never overwrites),
-//! delete to `.trash/`, and a Trash view from "..." (restore,
-//! delete forever with confirmation; Part 6 unifies Trash
-//! app-wide later).
+//! All notes page (Polish Part 5): two views behind one
+//! pill switch — **Folders** (folders as items with note
+//! counts; open one to see its subfolders and notes, with a
+//! breadcrumb path back; new / rename / move / delete here;
+//! this replaces the old folder chips) and **All notes**
+//! (every note in one place). Both offer Grid (cover or
+//! icon, title, first lines), List (title, preview, date)
+//! and Table (name, folder, edited, sortable), with search
+//! and sort (name / edited / created / folder, either
+//! direction) in one toolbar. View, layout and sort choices
+//! are remembered (`ui.layout`). Menus are the themed,
+//! grouped popups from Polish Part 3 (shared components).
 //!
-//! Fast with 2,000 notes: the index (names, folders, mtimes)
+//! Fast with 2,000 notes: the index (names, folders, times)
 //! is built once per vault-tree change, search runs
-//! off-thread debounced, and rows are virtualised — only
-//! visible rows paint (and only they register note-icon
-//! metadata interest).
+//! off-thread debounced, and every layout is virtualised —
+//! only visible items paint (and only they register
+//! note-icon / preview / cover metadata interest).
+//! Hover, focus and selection change colour only; every
+//! slot (cover, pin, chevron, breadcrumb) is reserved in
+//! advance so nothing shifts.
 
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke};
 use std::collections::{HashMap, HashSet};
@@ -32,11 +37,61 @@ use crate::vault::VaultEntry;
 // Pure logic (unit-tested)
 // ---------------------------------------------------------------------------
 
+/// Which of the two views the pill switch shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotesView {
+    Folders,
+    All,
+}
+
+impl NotesView {
+    pub fn name(self) -> &'static str {
+        match self {
+            NotesView::Folders => "folders",
+            NotesView::All => "all",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<NotesView> {
+        match s {
+            "folders" => Some(NotesView::Folders),
+            "all" => Some(NotesView::All),
+            _ => None,
+        }
+    }
+}
+
+/// Grid / List / Table, shared by both views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotesLayout {
+    Grid,
+    List,
+    Table,
+}
+
+impl NotesLayout {
+    pub fn name(self) -> &'static str {
+        match self {
+            NotesLayout::Grid => "grid",
+            NotesLayout::List => "list",
+            NotesLayout::Table => "table",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<NotesLayout> {
+        match s {
+            "grid" => Some(NotesLayout::Grid),
+            "list" => Some(NotesLayout::List),
+            "table" => Some(NotesLayout::Table),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortCol {
     Name,
     Folder,
     Edited,
+    Created,
 }
 
 impl SortCol {
@@ -45,6 +100,7 @@ impl SortCol {
             SortCol::Name => "name",
             SortCol::Folder => "folder",
             SortCol::Edited => "edited",
+            SortCol::Created => "created",
         }
     }
     pub fn from_name(s: &str) -> Option<SortCol> {
@@ -52,8 +108,27 @@ impl SortCol {
             "name" => Some(SortCol::Name),
             "folder" => Some(SortCol::Folder),
             "edited" => Some(SortCol::Edited),
+            "created" => Some(SortCol::Created),
             _ => None,
         }
+    }
+    /// Toolbar label, direction included.
+    pub fn label(self, asc: bool) -> &'static str {
+        match (self, asc) {
+            (SortCol::Name, true) => "Name A–Z",
+            (SortCol::Name, false) => "Name Z–A",
+            (SortCol::Folder, true) => "Folder A–Z",
+            (SortCol::Folder, false) => "Folder Z–A",
+            (SortCol::Edited, true) => "Edited oldest",
+            (SortCol::Edited, false) => "Edited newest",
+            (SortCol::Created, true) => "Created oldest",
+            (SortCol::Created, false) => "Created newest",
+        }
+    }
+    /// Default direction when first picked: names A–Z,
+    /// dates newest first.
+    pub fn default_asc(self) -> bool {
+        matches!(self, SortCol::Name | SortCol::Folder)
     }
 }
 
@@ -65,6 +140,42 @@ pub struct NoteRow {
     pub folder: String,
     /// File mtime, Unix seconds (0 when unknown).
     pub mtime: i64,
+    /// File birth time, Unix seconds (falls back to mtime
+    /// where the filesystem does not report one).
+    pub ctime: i64,
+}
+
+/// One folder as an item in the Folders view.
+#[derive(Clone, Debug)]
+pub struct FolderRow {
+    pub rel: String,
+    pub name: String,
+    /// Parent folder rel, "" for a top-level folder.
+    pub parent: String,
+    /// Notes in this folder and its subfolders.
+    pub count: usize,
+    /// Newest note edit inside (folder mtime when empty).
+    pub mtime: i64,
+    /// Folder birth time (oldest note inside as fallback).
+    pub ctime: i64,
+}
+
+/// One visible item: a folder to open or a note to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Folder(String),
+    Note(String),
+}
+
+impl Item {
+    pub fn rel(&self) -> &str {
+        match self {
+            Item::Folder(rel) | Item::Note(rel) => rel,
+        }
+    }
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Item::Folder(_))
+    }
 }
 
 pub fn stem_of(rel: &str) -> &str {
@@ -78,7 +189,7 @@ pub fn folder_of(rel: &str) -> &str {
     rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
 
-/// Collect note rows (mtimes filled by the caller) and every
+/// Collect note rows (times filled by the caller) and every
 /// folder rel, subfolders included, from the vault tree.
 pub fn collect_index(entries: &[VaultEntry]) -> (Vec<NoteRow>, Vec<String>) {
     fn walk(entries: &[VaultEntry], notes: &mut Vec<NoteRow>, folders: &mut Vec<String>) {
@@ -93,6 +204,7 @@ pub fn collect_index(entries: &[VaultEntry]) -> (Vec<NoteRow>, Vec<String>) {
                     name: name.clone(),
                     folder: folder_of(rel_path).to_string(),
                     mtime: 0,
+                    ctime: 0,
                 }),
             }
         }
@@ -104,9 +216,10 @@ pub fn collect_index(entries: &[VaultEntry]) -> (Vec<NoteRow>, Vec<String>) {
     (notes, folders)
 }
 
-/// Recursive chip counts: a folder chip counts notes in it and
-/// its subfolders (the filter is recursive too, so the count
-/// always matches the list). Root counts root notes only.
+/// Recursive counts: a folder counts notes in it and its
+/// subfolders, so the number on the folder item always
+/// matches what opening it (and its subfolders) holds.
+/// Root ("") counts root notes only.
 pub fn folder_counts(rows: &[NoteRow], folders: &[String]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     counts.insert(String::new(), rows.iter().filter(|r| r.folder.is_empty()).count());
@@ -122,96 +235,126 @@ pub fn folder_counts(rows: &[NoteRow], folders: &[String]) -> HashMap<String, us
     counts
 }
 
-/// Folder filter: None = All, Some("") = vault root only,
-/// Some(folder) = that folder and its subfolders.
-pub fn in_folder(row: &NoteRow, filter: Option<&str>) -> bool {
-    match filter {
-        None => true,
-        Some("") => row.folder.is_empty(),
-        Some(f) => row.folder == f || row.folder.starts_with(&format!("{f}/")),
-    }
+/// Is `folder` the current folder or inside it?
+fn in_subtree(folder: &str, current: &str) -> bool {
+    current.is_empty() || folder == current || folder.starts_with(&format!("{current}/"))
 }
 
-/// Filter + sort row indices. `search` is the off-thread
-/// result set (rel -> matching line); None = no search.
-pub fn view_rows(
+/// The items one view shows, folders first, each group in
+/// the chosen sort order.
+///
+/// - Folders, no search: direct subfolders of `current`
+///   plus the notes directly in `current`.
+/// - Folders, searching: notes matching anywhere under
+///   `current`, plus subfolders under `current` whose name
+///   matches the query (so a folder can be jumped to).
+/// - All notes: every note (search-filtered when searching);
+///   no folder items.
+pub fn view_items(
     rows: &[NoteRow],
-    filter: Option<&str>,
+    folders: &[FolderRow],
+    view: NotesView,
+    current: &str,
     search: Option<&HashMap<String, String>>,
+    query: &str,
     sort: SortCol,
     asc: bool,
-) -> Vec<usize> {
-    let mut idx: Vec<usize> = rows
+) -> Vec<Item> {
+    let searching = search.is_some();
+    let q = query.trim().to_lowercase();
+    let mut folder_items: Vec<&FolderRow> = match view {
+        NotesView::All => Vec::new(),
+        NotesView::Folders if searching => folders
+            .iter()
+            .filter(|f| f.rel != current && in_subtree(&f.rel, current))
+            .filter(|f| !q.is_empty() && f.name.to_lowercase().contains(&q))
+            .collect(),
+        NotesView::Folders => folders
+            .iter()
+            .filter(|f| f.parent == current)
+            .collect(),
+    };
+    let mut note_items: Vec<&NoteRow> = rows
         .iter()
-        .enumerate()
-        .filter(|(_, r)| in_folder(r, filter))
-        .filter(|(_, r)| search.is_none_or(|s| s.contains_key(&r.rel)))
-        .map(|(i, _)| i)
+        .filter(|r| match view {
+            NotesView::All => true,
+            NotesView::Folders if searching => in_subtree(&r.folder, current),
+            NotesView::Folders => r.folder == current,
+        })
+        .filter(|r| search.is_none_or(|s| s.contains_key(&r.rel)))
         .collect();
-    let name_key = |r: &NoteRow| r.name.to_lowercase();
-    idx.sort_by(|&a, &b| {
-        let (ra, rb) = (&rows[a], &rows[b]);
+
+    let cmp = |a_name: &str,
+               a_folder: &str,
+               a_mtime: i64,
+               a_ctime: i64,
+               b_name: &str,
+               b_folder: &str,
+               b_mtime: i64,
+               b_ctime: i64| {
         let ord = match sort {
-            SortCol::Name => name_key(ra)
-                .cmp(&name_key(rb))
-                .then_with(|| ra.folder.to_lowercase().cmp(&rb.folder.to_lowercase())),
-            SortCol::Folder => ra
-                .folder
+            SortCol::Name => a_name
                 .to_lowercase()
-                .cmp(&rb.folder.to_lowercase())
-                .then_with(|| name_key(ra).cmp(&name_key(rb))),
-            SortCol::Edited => ra
-                .mtime
-                .cmp(&rb.mtime)
-                .then_with(|| name_key(ra).cmp(&name_key(rb))),
+                .cmp(&b_name.to_lowercase())
+                .then_with(|| a_folder.to_lowercase().cmp(&b_folder.to_lowercase())),
+            SortCol::Folder => a_folder
+                .to_lowercase()
+                .cmp(&b_folder.to_lowercase())
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase())),
+            SortCol::Edited => a_mtime
+                .cmp(&b_mtime)
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase())),
+            SortCol::Created => a_ctime
+                .cmp(&b_ctime)
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase())),
         };
         if asc { ord } else { ord.reverse() }
+    };
+    folder_items.sort_by(|a, b| {
+        cmp(
+            &a.name, &a.parent, a.mtime, a.ctime, &b.name, &b.parent, b.mtime, b.ctime,
+        )
     });
-    idx
+    note_items.sort_by(|a, b| {
+        cmp(
+            &a.name, &a.folder, a.mtime, a.ctime, &b.name, &b.folder, b.mtime, b.ctime,
+        )
+    });
+    folder_items
+        .into_iter()
+        .map(|f| Item::Folder(f.rel.clone()))
+        .chain(note_items.into_iter().map(|r| Item::Note(r.rel.clone())))
+        .collect()
 }
 
-/// How many chips fit in `max_rows` wrapped rows of `avail`
-/// width, reserving room for the More chip in the last row.
-/// Returns widths.len() when everything fits without More.
-pub fn chips_visible(widths: &[f32], avail: f32, gap: f32, max_rows: usize, more_w: f32) -> usize {
-    let fits = |take: usize, reserve_more: bool| -> bool {
-        let mut rows = 1usize;
-        let mut x = 0.0f32;
-        for (i, w) in widths.iter().take(take).enumerate() {
-            let need = if i == 0 || x == 0.0 { *w } else { gap + w };
-            if x + need > avail && x > 0.0 {
-                rows += 1;
-                x = *w;
-            } else {
-                x += need;
-            }
-            if rows > max_rows {
-                return false;
-            }
-        }
-        if reserve_more {
-            let need = if x == 0.0 { more_w } else { gap + more_w };
-            if x + need > avail {
-                rows += 1;
-            }
-            if rows > max_rows {
-                return false;
-            }
-        }
-        true
-    };
-    if fits(widths.len(), false) {
-        return widths.len();
+/// Breadcrumb segments for `current`: ("", "Vault root")
+/// first, then one (rel, name) per path part.
+pub fn breadcrumb(current: &str) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), "Vault root".to_string())];
+    if current.is_empty() {
+        return out;
     }
-    let mut take = widths.len();
-    while take > 0 && !fits(take, true) {
-        take -= 1;
+    let mut rel = String::new();
+    for part in current.split('/') {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(part);
+        out.push((rel.clone(), part.to_string()));
     }
-    take.max(1)
+    out
+}
+
+/// Grid columns for a content width: cards aim for about
+/// 196px (three across the 800px-window centre), never
+/// fewer than one, gaps included.
+pub fn grid_columns(avail: f32, gap: f32) -> usize {
+    let target = 196.0;
+    (((avail + gap) / (target + gap)).floor() as usize).max(1)
 }
 
 /// Move a selection index by `delta`, clamped (no wrap: the
-/// list ends are ends). None selects the first/last row.
+/// list ends are ends). None selects the first/last item.
 pub fn move_selection(current: Option<usize>, delta: i32, len: usize) -> Option<usize> {
     if len == 0 {
         return None;
@@ -287,7 +430,9 @@ type SearchMsg = (u64, String, Vec<(String, String)>, f64);
 pub struct AllNotesState {
     // Index cache
     rows: Vec<NoteRow>,
+    row_index: HashMap<String, usize>,
     folders: Vec<String>,
+    folder_rows: Vec<FolderRow>,
     counts: HashMap<String, usize>,
     index_fingerprint: u64,
     index_root: Option<std::path::PathBuf>,
@@ -304,22 +449,32 @@ pub struct AllNotesState {
     search_results: Option<HashMap<String, String>>,
     search_ms: Option<f64>,
     search_focused: bool,
-    // Filter / sort / selection
-    folder_filter: Option<String>,
-    chips_expanded: bool,
+    // View / layout / sort (remembered in ui.layout)
+    pub view_mode: NotesView,
+    pub layout: NotesLayout,
     pub sort_col: SortCol,
     pub sort_asc: bool,
-    selected: Option<String>,
-    /// Part 6 multi-select (Ctrl+click): move/delete together.
+    /// Folder open in the Folders view ("" = vault root).
+    current_folder: String,
+    selected: Option<Item>,
+    /// Part 6 multi-select (Ctrl+click notes): move/delete
+    /// together.
     checked: HashSet<String>,
     scroll_to_selected: bool,
     list_offset: f32,
     list_h: f32,
-    view_cache: Vec<usize>,
+    /// Geometry of the last render, for keyboard paging and
+    /// scroll-into-view (grid columns, one row's height).
+    grid_cols: usize,
+    item_row_h: f32,
+    view_cache: Vec<Item>,
     view_dirty: bool,
-    // Drag note -> chip
-    drag_rel: Option<String>,
-    chip_rects: Vec<(Option<String>, Rect)>,
+    // Drag an item onto a folder item / breadcrumb segment
+    drag_item: Option<Item>,
+    /// This frame's drop targets (breadcrumb + folder items).
+    drop_rects: Vec<(String, Rect)>,
+    /// Last frame's, for the drop highlight while drawing.
+    prev_drop_rects: Vec<(String, Rect)>,
     // Trash + dialogs + message
     show_trash: bool,
     dialog: Option<Dialog>,
@@ -333,7 +488,9 @@ impl Default for AllNotesState {
     fn default() -> Self {
         AllNotesState {
             rows: Vec::new(),
+            row_index: HashMap::new(),
             folders: Vec::new(),
+            folder_rows: Vec::new(),
             counts: HashMap::new(),
             index_fingerprint: 0,
             index_root: None,
@@ -349,19 +506,23 @@ impl Default for AllNotesState {
             search_results: None,
             search_ms: None,
             search_focused: false,
-            folder_filter: None,
-            chips_expanded: false,
+            view_mode: NotesView::Folders,
+            layout: NotesLayout::Grid,
             sort_col: SortCol::Name,
             sort_asc: true,
+            current_folder: String::new(),
             selected: None,
             checked: HashSet::new(),
             scroll_to_selected: false,
             list_offset: 0.0,
             list_h: 0.0,
+            grid_cols: 1,
+            item_row_h: tokens::ROW_H,
             view_cache: Vec::new(),
             view_dirty: true,
-            drag_rel: None,
-            chip_rects: Vec::new(),
+            drag_item: None,
+            drop_rects: Vec::new(),
+            prev_drop_rects: Vec::new(),
             show_trash: false,
             dialog: None,
             dialog_focus: false,
@@ -375,19 +536,38 @@ impl Default for AllNotesState {
 impl AllNotesState {
     pub fn new() -> Self {
         let mut st = AllNotesState::default();
-        // QA hooks (dev only): prefill search / Trash / folder
-        // filter / expanded chips for screenshots.
+        // QA hooks (dev only): prefill view / layout / folder
+        // / search / Trash for screenshots.
         if let Ok(q) = std::env::var("SUTRA_QA_ALLNOTES_QUERY") {
             st.query = q;
         }
         if std::env::var("SUTRA_QA_ALLNOTES_TRASH").as_deref() == Ok("1") {
             st.show_trash = true;
         }
-        if let Ok(f) = std::env::var("SUTRA_QA_ALLNOTES_FOLDER") {
-            st.folder_filter = Some(if f == "root" { String::new() } else { f });
+        if let Ok(v) = std::env::var("SUTRA_QA_ALLNOTES_VIEW") {
+            if let Some(view) = NotesView::from_name(&v) {
+                st.view_mode = view;
+            }
         }
-        if std::env::var("SUTRA_QA_ALLNOTES_MORE").as_deref() == Ok("1") {
-            st.chips_expanded = true;
+        if let Ok(v) = std::env::var("SUTRA_QA_ALLNOTES_LAYOUT") {
+            if let Some(layout) = NotesLayout::from_name(&v) {
+                st.layout = layout;
+            }
+        }
+        if let Ok(f) = std::env::var("SUTRA_QA_ALLNOTES_FOLDER") {
+            st.view_mode = NotesView::Folders;
+            st.current_folder = if f == "root" { String::new() } else { f };
+        }
+        if let Ok(v) = std::env::var("SUTRA_QA_ALLNOTES_SORT") {
+            let (name, asc) = match v.rsplit_once(':') {
+                Some((name, "asc")) => (name, true),
+                Some((name, "desc")) => (name, false),
+                _ => (v.as_str(), true),
+            };
+            if let Some(col) = SortCol::from_name(name) {
+                st.sort_col = col;
+                st.sort_asc = asc;
+            }
         }
         st
     }
@@ -395,34 +575,83 @@ impl AllNotesState {
     fn rebuild_index(&mut self, app: &SutraApp) {
         let start = Instant::now();
         let (mut rows, folders) = collect_index(&app.vault_tree);
+        let mut folder_times: HashMap<String, (i64, i64)> = HashMap::new();
         if let Some(vault) = &app.vault {
+            let times = |rel: &str| -> (i64, i64) {
+                let meta = std::fs::metadata(vault.abs_path(rel)).ok();
+                let secs = |t: Option<SystemTime>| {
+                    t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0)
+                };
+                let mtime = secs(meta.as_ref().and_then(|m| m.modified().ok()));
+                let ctime = secs(meta.as_ref().and_then(|m| m.created().ok()));
+                (mtime, if ctime > 0 { ctime } else { mtime })
+            };
             for row in &mut rows {
-                row.mtime = std::fs::metadata(vault.abs_path(&row.rel))
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
+                let (mtime, ctime) = times(&row.rel);
+                row.mtime = mtime;
+                row.ctime = ctime;
+            }
+            for folder in &folders {
+                folder_times.insert(folder.clone(), times(folder));
             }
             self.index_root = Some(vault.root.clone());
         } else {
             self.index_root = None;
         }
         self.counts = folder_counts(&rows, &folders);
+        self.folder_rows = folders
+            .iter()
+            .map(|rel| {
+                let prefix = format!("{rel}/");
+                let inside: Vec<&NoteRow> = rows
+                    .iter()
+                    .filter(|r| r.folder == *rel || r.folder.starts_with(&prefix))
+                    .collect();
+                let (dir_mtime, dir_ctime) =
+                    folder_times.get(rel).copied().unwrap_or((0, 0));
+                FolderRow {
+                    rel: rel.clone(),
+                    name: stem_of(rel).to_string(),
+                    parent: folder_of(rel).to_string(),
+                    count: inside.len(),
+                    mtime: inside
+                        .iter()
+                        .map(|r| r.mtime)
+                        .max()
+                        .unwrap_or(dir_mtime),
+                    ctime: if dir_ctime > 0 {
+                        dir_ctime
+                    } else {
+                        inside.iter().map(|r| r.ctime).min().unwrap_or(0)
+                    },
+                }
+            })
+            .collect();
+        self.row_index = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.rel.clone(), i))
+            .collect();
         self.rows = rows;
         self.folders = folders;
         self.index_stale = false;
         self.view_dirty = true;
         self.index_ms = start.elapsed().as_secs_f64() * 1000.0;
-        // A filter pointing at a folder that is gone (deleted
-        // or renamed elsewhere) falls back to All.
-        if let Some(f) = &self.folder_filter {
-            if !f.is_empty() && !self.folders.iter().any(|x| x == f) {
-                self.folder_filter = None;
-            }
+        // A current folder that is gone (deleted or renamed
+        // elsewhere) falls back to the vault root.
+        if !self.current_folder.is_empty()
+            && !self.folders.iter().any(|x| x == &self.current_folder)
+        {
+            self.current_folder = String::new();
         }
         if let Some(sel) = &self.selected {
-            if !self.rows.iter().any(|r| &r.rel == sel) {
+            let exists = match sel {
+                Item::Folder(rel) => self.folders.iter().any(|x| x == rel),
+                Item::Note(rel) => self.row_index.contains_key(rel),
+            };
+            if !exists {
                 self.selected = None;
             }
         }
@@ -445,6 +674,32 @@ impl AllNotesState {
         }
         h.finish()
     }
+
+    fn refresh_view(&mut self) {
+        if self.view_dirty {
+            self.view_cache = view_items(
+                &self.rows,
+                &self.folder_rows,
+                self.view_mode,
+                &self.current_folder,
+                self.search_results.as_ref(),
+                &self.query,
+                self.sort_col,
+                self.sort_asc,
+            );
+            self.view_dirty = false;
+        }
+    }
+
+    fn open_folder(&mut self, rel: &str) {
+        self.current_folder = rel.to_string();
+        self.selected = None;
+        // Navigating the path is browsing: a search that led
+        // here must not filter the folder just opened.
+        self.query.clear();
+        self.view_dirty = true;
+        self.scroll_to_selected = false;
+    }
 }
 
 #[derive(Default)]
@@ -456,7 +711,7 @@ struct Intents {
     move_many: Option<(Vec<String>, String)>,
     restore_db: Option<(String, String)>,
     new_note: bool,
-    move_note: Option<(String, String)>,
+    move_item: Option<(String, String)>,
     pin_toggle: Option<String>,
     restore_trash: Option<String>,
     change_folder_icon: Option<String>,
@@ -475,7 +730,7 @@ impl SutraApp {
 
         // Index: rebuild on entry, on tree change, after own
         // ops. Entry rescans the vault so notes added or
-        // edited outside LifeOS show with fresh mtimes.
+        // edited outside LifeOS show with fresh times.
         if !st.was_active && self.vault.is_some() {
             self.rescan_vault();
         }
@@ -488,20 +743,50 @@ impl SutraApp {
 
         self.all_notes_poll_search(ui, &mut st);
         self.all_notes_keyboard(ui, &mut st, &mut it);
+        st.refresh_view();
 
         let total = st.rows.len();
         let has_vault = self.vault.is_some();
+        let shown_notes = st
+            .view_cache
+            .iter()
+            .filter(|i| !i.is_folder())
+            .count();
+        let shown_folders = st.view_cache.len() - shown_notes;
+        let searching = st.search_results.is_some();
 
         ui.add_space(tokens::S6);
-        // ---- Title row ----
+        // ---- Title row: pill switch top-left ----
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
-            ui.label(
-                RichText::new(if st.show_trash { "Trash" } else { "All notes" })
-                    .size(tokens::TYPE_TITLE.size)
-                    .strong()
-                    .color(pal.text),
-            );
+            if st.show_trash {
+                ui.label(
+                    RichText::new("Trash")
+                        .size(tokens::TYPE_TITLE.size)
+                        .strong()
+                        .color(pal.text),
+                );
+            } else {
+                let selected = match st.view_mode {
+                    NotesView::Folders => 0,
+                    NotesView::All => 1,
+                };
+                if let Some(picked) =
+                    components::pill_switch(ui, &pal, &["Folders", "All notes"], selected, 208.0)
+                {
+                    let view = if picked == 0 {
+                        NotesView::Folders
+                    } else {
+                        NotesView::All
+                    };
+                    if view != st.view_mode {
+                        st.view_mode = view;
+                        st.selected = None;
+                        st.view_dirty = true;
+                        self.layout_dirty = true; // choice remembered
+                    }
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 if st.show_trash {
@@ -514,41 +799,51 @@ impl SutraApp {
                     it.new_note = true;
                 }
                 if has_vault {
-                    let folder_selected = st
-                        .folder_filter
-                        .as_deref()
-                        .filter(|f| !f.is_empty())
-                        .map(|f| f.to_string());
+                    let current = st.current_folder.clone();
+                    let in_folders = st.view_mode == NotesView::Folders && !st.show_trash;
                     components::more_menu_button(ui, &pal, "More actions", |ui, pal| {
                         if components::menu_item(ui, pal, Icon::FolderPlus, "New folder…")
                             .clicked()
                         {
-                            let parent =
-                                st.folder_filter.clone().unwrap_or_default();
                             st.dialog = Some(Dialog::NewFolder {
-                                parent,
+                                parent: if in_folders {
+                                    current.clone()
+                                } else {
+                                    String::new()
+                                },
                                 buf: String::new(),
                             });
                             st.dialog_focus = true;
                             st.dialog_error = None;
                             ui.close_menu();
                         }
-                        if let Some(folder) = &folder_selected {
+                        if in_folders && !current.is_empty() {
                             if components::menu_item(
                                 ui,
                                 pal,
                                 Icon::Pencil,
-                                "Rename folder…",
+                                "Rename this folder…",
                             )
                             .clicked()
                             {
                                 st.dialog = Some(Dialog::Rename {
-                                    rel: folder.clone(),
+                                    rel: current.clone(),
                                     is_folder: true,
-                                    buf: stem_of(folder).to_string(),
+                                    buf: stem_of(&current).to_string(),
                                 });
                                 st.dialog_focus = true;
                                 st.dialog_error = None;
+                                ui.close_menu();
+                            }
+                            if components::menu_item(
+                                ui,
+                                pal,
+                                Icon::Sparkles,
+                                "Change folder icon",
+                            )
+                            .clicked()
+                            {
+                                it.change_folder_icon = Some(current.clone());
                                 ui.close_menu();
                             }
                         }
@@ -563,18 +858,18 @@ impl SutraApp {
                             it.refresh = true;
                             ui.close_menu();
                         }
-                        if let Some(folder) = &folder_selected {
+                        if in_folders && !current.is_empty() {
                             components::menu_divider(ui, pal);
                             if components::menu_item_danger(
                                 ui,
                                 pal,
                                 Icon::Trash,
-                                "Delete folder…",
+                                "Delete this folder…",
                             )
                             .clicked()
                             {
                                 st.dialog = Some(Dialog::DeleteFolder {
-                                    rel: folder.clone(),
+                                    rel: current.clone(),
                                 });
                                 st.dialog_error = None;
                                 ui.close_menu();
@@ -586,19 +881,6 @@ impl SutraApp {
         });
         ui.add_space(tokens::S1);
         // ---- Count / subtitle ----
-        let shown = if st.view_dirty {
-            st.view_cache = view_rows(
-                &st.rows,
-                st.folder_filter.as_deref(),
-                st.search_results.as_ref(),
-                st.sort_col,
-                st.sort_asc,
-            );
-            st.view_dirty = false;
-            st.view_cache.len()
-        } else {
-            st.view_cache.len()
-        };
         let subtitle = if !has_vault {
             if let Some(path) = &self.vault_missing {
                 format!("Vault folder missing: {path}")
@@ -612,12 +894,40 @@ impl SutraApp {
             } else {
                 format!("{n} deleted items. Restore puts them in the vault root.")
             }
-        } else if shown != total {
-            format!("{shown} of {total} notes")
-        } else if total == 1 {
-            "1 note".to_string()
+        } else if searching {
+            match st.view_mode {
+                NotesView::All => format!("{shown_notes} of {total} notes"),
+                NotesView::Folders if st.current_folder.is_empty() => {
+                    format!("{shown_notes} matching notes in the vault")
+                }
+                NotesView::Folders => format!(
+                    "{shown_notes} matching notes in “{}” and its subfolders",
+                    stem_of(&st.current_folder)
+                ),
+            }
         } else {
-            format!("{total} notes")
+            match st.view_mode {
+                NotesView::All => {
+                    if total == 1 {
+                        "1 note".to_string()
+                    } else {
+                        format!("{total} notes")
+                    }
+                }
+                NotesView::Folders => {
+                    let folders_part = if shown_folders == 1 {
+                        "1 folder".to_string()
+                    } else {
+                        format!("{shown_folders} folders")
+                    };
+                    let notes_part = if shown_notes == 1 {
+                        "1 note".to_string()
+                    } else {
+                        format!("{shown_notes} notes")
+                    };
+                    format!("{folders_part} · {notes_part}")
+                }
+            }
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -683,30 +993,16 @@ impl SutraApp {
             return;
         }
 
-        // ---- Search ----
+        // ---- One toolbar: search + sort + layout ----
         ui.add_space(tokens::S4);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = tokens::S2;
-            let clear_w = if st.query.is_empty() { 0.0 } else { 72.0 + tokens::S2 };
-            let w = (ui.available_width() - clear_w).max(120.0);
-            let resp = components::text_input(
-                ui,
-                &pal,
-                &mut st.query,
-                "Search titles and text…",
-                w,
-            );
-            st.search_focused = resp.has_focus();
-            if !st.query.is_empty()
-                && components::ghost_button(ui, &pal, "Clear").clicked()
-            {
-                st.query.clear();
-            }
-        });
+        self.all_notes_toolbar(ui, &pal, &mut st);
 
-        // ---- Folder chips ----
-        ui.add_space(tokens::S3);
-        self.all_notes_chips(ui, &pal, &mut st, &mut it);
+        // ---- Breadcrumb path (Folders view) ----
+        st.prev_drop_rects = std::mem::take(&mut st.drop_rects);
+        if st.view_mode == NotesView::Folders {
+            ui.add_space(tokens::S2);
+            self.all_notes_breadcrumb(ui, &pal, &mut st);
+        }
 
         // ---- Part 6 multi-select toolbar ----
         if !st.checked.is_empty() {
@@ -736,96 +1032,23 @@ impl SutraApp {
             });
         }
 
-        // ---- Column headers ----
+        // ---- Items / empty states ----
         ui.add_space(tokens::S3);
-        let (name_w, folder_w, edited_w) = column_widths(ui.available_width());
-        self.all_notes_header(ui, &pal, &mut st, name_w, folder_w, edited_w);
-
-        // ---- List / empty states ----
-        if total == 0 {
-            empty_state(
-                ui,
-                &pal,
-                "No notes yet",
-                "Write your first note — it is a plain .md file in your vault.",
-                Some("New note"),
-                &mut it,
-            );
-        } else if shown == 0 {
-            let searching = !st.query.trim().is_empty();
-            let folder = st.folder_filter.clone();
-            if searching {
-                ui.add_space(tokens::S6);
-                ui.label(
-                    RichText::new(format!("No notes match “{}”", st.query.trim()))
-                        .size(tokens::TYPE_H3.size)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.add_space(tokens::S2);
-                ui.label(
-                    RichText::new(if folder.is_some() {
-                        "Try a shorter search, clear it, or show all folders."
-                    } else {
-                        "Try a shorter search, or clear it to see every note."
-                    })
-                    .size(tokens::TYPE_UI.size)
-                    .color(pal.secondary),
-                );
-                ui.add_space(tokens::S4);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
-                    if components::secondary_button(ui, &pal, "Clear search").clicked() {
-                        st.query.clear();
-                    }
-                    if folder.is_some()
-                        && components::ghost_button(ui, &pal, "Show all folders").clicked()
-                    {
-                        st.folder_filter = None;
-                        st.view_dirty = true;
-                    }
-                });
-            } else if let Some(folder) = folder {
-                let label = if folder.is_empty() {
-                    "the vault root".to_string()
-                } else {
-                    format!("“{folder}”")
-                };
-                ui.add_space(tokens::S6);
-                ui.label(
-                    RichText::new(format!("No notes in {label} yet"))
-                        .size(tokens::TYPE_H3.size)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.add_space(tokens::S2);
-                ui.label(
-                    RichText::new(
-                        "Create a note here, drag one onto the folder chip, or show all notes.",
-                    )
-                    .size(tokens::TYPE_UI.size)
-                    .color(pal.secondary),
-                );
-                ui.add_space(tokens::S4);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
-                    if components::primary_button(ui, &pal, "New note").clicked() {
-                        it.new_note = true;
-                    }
-                    if components::ghost_button(ui, &pal, "Show all notes").clicked() {
-                        st.folder_filter = None;
-                        st.view_dirty = true;
-                    }
-                });
-            }
+        st.refresh_view();
+        if st.view_cache.is_empty() {
+            self.all_notes_empty(ui, &pal, &mut st, &mut it, total);
         } else {
-            self.all_notes_list(ui, &pal, &mut st, &mut it, name_w, folder_w, edited_w);
+            match st.layout {
+                NotesLayout::Grid => self.all_notes_grid(ui, &pal, &mut st, &mut it),
+                NotesLayout::List => self.all_notes_list(ui, &pal, &mut st, &mut it),
+                NotesLayout::Table => self.all_notes_table(ui, &pal, &mut st, &mut it),
+            }
         }
 
         // Drag ghost follows the pointer.
-        if let Some(rel) = &st.drag_rel {
+        if let Some(item) = &st.drag_item {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                let label = stem_of(rel).to_string();
+                let label = stem_of(item.rel()).to_string();
                 let w = ui
                     .fonts(|f| {
                         f.layout_no_wrap(label.clone(), tokens::TYPE_UI.font_id(), pal.text)
@@ -856,6 +1079,21 @@ impl SutraApp {
                 );
             }
         }
+        // Drag released outside an item (pointer let go over
+        // a folder / breadcrumb): the item's drag_stopped may
+        // not fire, so a global release also ends the drag.
+        if st.drag_item.is_some()
+            && ui.ctx().input(|i| i.pointer.any_released())
+            && it.move_item.is_none()
+        {
+            if let Some(item) = st.drag_item.take() {
+                if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                    if let Some(dest) = drop_target(&st, &item, pos) {
+                        it.move_item = Some((item.rel().to_string(), dest));
+                    }
+                }
+            }
+        }
 
         self.all_notes_dialogs(ui, &pal, &mut st, &mut it);
         self.all_notes_perf_qa(&mut st);
@@ -880,6 +1118,462 @@ impl SutraApp {
                 ),
             );
             st.perf_written = true;
+        }
+    }
+
+    /// Search + sort + layout in one toolbar row. On a
+    /// narrow centre the sort/layout group wraps to a second
+    /// left-aligned row (width-driven only, never hover).
+    fn all_notes_toolbar(&mut self, ui: &mut egui::Ui, pal: &Palette, st: &mut AllNotesState) {
+        let sort_w = 192.0;
+        let layout_w = tokens::CONTROL_H * 3.0;
+        let avail = ui.available_width();
+        let one_row = avail >= 300.0 + tokens::S2 + sort_w + tokens::S2 + layout_w;
+        let search = |ui: &mut egui::Ui, st: &mut AllNotesState, width: f32| {
+            // The Clear slot is reserved even while the query
+            // is empty, so the first keystroke never shrinks
+            // the search box (layout shift).
+            let clear_w = 72.0 + tokens::S2;
+            let w = (width - clear_w).max(120.0);
+            let resp = components::text_input(
+                ui,
+                pal,
+                &mut st.query,
+                "Search titles and text…",
+                w,
+            );
+            st.search_focused = resp.has_focus();
+            if st.query.is_empty() {
+                ui.allocate_exact_size(egui::vec2(72.0, tokens::CONTROL_H), Sense::hover());
+            } else if components::ghost_button(ui, pal, "Clear").clicked() {
+                st.query.clear();
+            }
+        };
+        if one_row {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                let search_w = avail - sort_w - layout_w - 2.0 * tokens::S2;
+                search(ui, st, search_w);
+                self.all_notes_sort_menu(ui, pal, st, sort_w);
+                self.all_notes_layout_switch(ui, pal, st);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                search(ui, st, avail);
+            });
+            ui.add_space(tokens::S2);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                self.all_notes_sort_menu(ui, pal, st, sort_w);
+                self.all_notes_layout_switch(ui, pal, st);
+            });
+        }
+    }
+
+    fn all_notes_sort_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+        width: f32,
+    ) {
+        let shown = format!("Sort: {}", st.sort_col.label(st.sort_asc));
+        let current = (st.sort_col, st.sort_asc);
+        let mut picked: Option<(SortCol, bool)> = None;
+        components::dropdown(ui, pal, "all_notes_sort", &shown, width, |ui, pal| {
+            let groups: [(Icon, &[(SortCol, bool)]); 4] = [
+                (Icon::Type, &[(SortCol::Name, true), (SortCol::Name, false)]),
+                (
+                    Icon::Clock,
+                    &[(SortCol::Edited, false), (SortCol::Edited, true)],
+                ),
+                (
+                    Icon::Calendar,
+                    &[(SortCol::Created, false), (SortCol::Created, true)],
+                ),
+                (
+                    Icon::Folder,
+                    &[(SortCol::Folder, true), (SortCol::Folder, false)],
+                ),
+            ];
+            for (gi, (icon, options)) in groups.iter().enumerate() {
+                if gi > 0 {
+                    components::menu_divider(ui, pal);
+                }
+                for &(col, asc) in *options {
+                    if components::check_menu_button(
+                        ui,
+                        pal,
+                        *icon,
+                        current == (col, asc),
+                        col.label(asc),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        picked = Some((col, asc));
+                    }
+                }
+            }
+        });
+        if let Some((col, asc)) = picked {
+            if (st.sort_col, st.sort_asc) != (col, asc) {
+                st.sort_col = col;
+                st.sort_asc = asc;
+                st.view_dirty = true;
+                st.scroll_to_selected = st.selected.is_some();
+                self.layout_dirty = true; // sort choice remembered
+            }
+        }
+    }
+
+    fn all_notes_layout_switch(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+    ) {
+        let selected = match st.layout {
+            NotesLayout::Grid => 0,
+            NotesLayout::List => 1,
+            NotesLayout::Table => 2,
+        };
+        if let Some(picked) = components::icon_segmented(
+            ui,
+            pal,
+            &[
+                (Icon::LayoutGrid, "Grid"),
+                (Icon::List, "List"),
+                (Icon::Table, "Table"),
+            ],
+            selected,
+        ) {
+            let layout = [NotesLayout::Grid, NotesLayout::List, NotesLayout::Table][picked];
+            if layout != st.layout {
+                st.layout = layout;
+                st.scroll_to_selected = st.selected.is_some();
+                self.layout_dirty = true; // layout choice remembered
+            }
+        }
+    }
+
+    /// Breadcrumb path back through the folders, plus New
+    /// folder here. Segments are drop targets (drag a note
+    /// or folder onto a segment to move it there); the back
+    /// slot is reserved even at the root so the path never
+    /// shifts sideways when navigating.
+    fn all_notes_breadcrumb(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+    ) {
+        let all_segments = breadcrumb(&st.current_folder);
+        // Deep paths collapse the middle (root … last three)
+        // so the path and New folder never overflow the row.
+        let segments: Vec<Option<(String, String)>> = if all_segments.len() > 5 {
+            let mut shown: Vec<Option<(String, String)>> =
+                vec![Some(all_segments[0].clone()), None];
+            shown.extend(
+                all_segments[all_segments.len() - 3..]
+                    .iter()
+                    .cloned()
+                    .map(Some),
+            );
+            shown
+        } else {
+            all_segments.into_iter().map(Some).collect()
+        };
+        let pointer = ui.ctx().pointer_latest_pos();
+        let prev_drops = st.prev_drop_rects.clone();
+        let mut navigate: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::S1;
+            // Reserved back slot (colour only at the root).
+            let (back_rect, back_resp) = ui.allocate_exact_size(
+                egui::vec2(tokens::CONTROL_H, tokens::CONTROL_H),
+                Sense::click(),
+            );
+            let at_root = st.current_folder.is_empty();
+            if back_resp.hovered() && !at_root {
+                ui.painter()
+                    .rect_filled(back_rect, tokens::RADIUS_CONTROL, pal.hover);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            icons::paint(
+                ui.painter(),
+                Icon::ArrowLeft,
+                Rect::from_center_size(
+                    back_rect.center(),
+                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                ),
+                if at_root { pal.muted } else { pal.secondary },
+            );
+            if back_resp.clicked() && !at_root {
+                navigate = Some(folder_of(&st.current_folder).to_string());
+            }
+            back_resp.on_hover_text(if at_root {
+                "Vault root"
+            } else {
+                "Back to the parent folder"
+            });
+            for (i, segment) in segments.iter().enumerate() {
+                let Some((rel, name)) = segment else {
+                    let (chev, _) = ui.allocate_exact_size(
+                        egui::vec2(tokens::ICON_SM, tokens::CONTROL_H),
+                        Sense::hover(),
+                    );
+                    icons::paint(
+                        ui.painter(),
+                        Icon::ChevronRight,
+                        Rect::from_center_size(
+                            chev.center(),
+                            egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                        ),
+                        pal.muted,
+                    );
+                    let (dots, _) = ui.allocate_exact_size(
+                        egui::vec2(tokens::S4, tokens::CONTROL_H),
+                        Sense::hover(),
+                    );
+                    ui.painter().text(
+                        dots.center(),
+                        Align2::CENTER_CENTER,
+                        "…",
+                        tokens::TYPE_UI.font_id(),
+                        pal.muted,
+                    );
+                    continue;
+                };
+                if i > 0 {
+                    let (chev, _) = ui.allocate_exact_size(
+                        egui::vec2(tokens::ICON_SM, tokens::CONTROL_H),
+                        Sense::hover(),
+                    );
+                    icons::paint(
+                        ui.painter(),
+                        Icon::ChevronRight,
+                        Rect::from_center_size(
+                            chev.center(),
+                            egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                        ),
+                        pal.muted,
+                    );
+                }
+                let is_current = i + 1 == segments.len();
+                let label_w = ui
+                    .fonts(|f| {
+                        f.layout_no_wrap(name.clone(), tokens::TYPE_UI.font_id(), pal.text)
+                            .size()
+                            .x
+                    })
+                    .min(220.0);
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(label_w + 2.0 * tokens::S2, tokens::CONTROL_H),
+                    Sense::click(),
+                );
+                let drop_target = st.drag_item.is_some()
+                    && pointer.is_some_and(|pos| {
+                        prev_drops
+                            .iter()
+                            .any(|(dest, r)| dest == rel && r.contains(pos))
+                    });
+                if drop_target {
+                    ui.painter().rect(
+                        rect,
+                        tokens::RADIUS_CONTROL,
+                        pal.accent_bg,
+                        Stroke::new(1.5_f32, pal.accent),
+                    );
+                } else if resp.hovered() && !is_current {
+                    ui.painter()
+                        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+                }
+                if resp.hovered() && !is_current {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    name,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: tokens::TYPE_UI.font_id(),
+                        line_height: Some(tokens::TYPE_UI.line_height),
+                        color: if is_current { pal.text } else { pal.secondary },
+                        ..Default::default()
+                    },
+                );
+                job.wrap.max_width = label_w;
+                job.wrap.max_rows = 1;
+                job.wrap.overflow_character = Some('…');
+                let galley = ui.fonts(|f| f.layout_job(job));
+                ui.painter().galley(
+                    egui::pos2(
+                        rect.left() + tokens::S2,
+                        rect.center().y - tokens::TYPE_UI.line_height / 2.0,
+                    ),
+                    galley,
+                    pal.text,
+                );
+                st.drop_rects.push((rel.clone(), rect));
+                if resp.clicked() && !is_current {
+                    navigate = Some(rel.clone());
+                }
+                resp.on_hover_text(if rel.is_empty() {
+                    "Vault root — drop a note or folder here to move it to the root"
+                        .to_string()
+                } else {
+                    format!("{rel} — drop a note or folder here to move it in")
+                });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::secondary_button(ui, pal, "New folder").clicked() {
+                    st.dialog = Some(Dialog::NewFolder {
+                        parent: st.current_folder.clone(),
+                        buf: String::new(),
+                    });
+                    st.dialog_focus = true;
+                    st.dialog_error = None;
+                }
+            });
+        });
+        if let Some(rel) = navigate {
+            st.open_folder(&rel);
+        }
+    }
+
+    fn all_notes_empty(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+        it: &mut Intents,
+        total: usize,
+    ) {
+        let searching = !st.query.trim().is_empty();
+        if searching {
+            ui.add_space(tokens::S6);
+            ui.label(
+                RichText::new(format!("No notes match “{}”", st.query.trim()))
+                    .size(tokens::TYPE_H3.size)
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.add_space(tokens::S2);
+            ui.label(
+                RichText::new(match st.view_mode {
+                    NotesView::All => "Try a shorter search, or clear it to see every note.",
+                    NotesView::Folders if st.current_folder.is_empty() => {
+                        "Try a shorter search, or clear it to see every folder and note."
+                    }
+                    NotesView::Folders => {
+                        "Search here covers this folder and its subfolders. Try a shorter search, clear it, or go back up the path."
+                    }
+                })
+                .size(tokens::TYPE_UI.size)
+                .color(pal.secondary),
+            );
+            ui.add_space(tokens::S4);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                if components::secondary_button(ui, pal, "Clear search").clicked() {
+                    st.query.clear();
+                }
+                if st.view_mode == NotesView::Folders && !st.current_folder.is_empty() {
+                    if components::ghost_button(ui, pal, "Back to vault root").clicked() {
+                        st.open_folder("");
+                    }
+                }
+            });
+            return;
+        }
+        match st.view_mode {
+            NotesView::All => {
+                empty_state(
+                    ui,
+                    pal,
+                    "No notes yet",
+                    "Write your first note — it is a plain .md file in your vault.",
+                    Some("New note"),
+                    it,
+                );
+            }
+            NotesView::Folders if st.current_folder.is_empty() && total == 0 => {
+                ui.add_space(tokens::S6);
+                ui.label(
+                    RichText::new("No notes or folders yet")
+                        .size(tokens::TYPE_H3.size)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.add_space(tokens::S2);
+                ui.label(
+                    RichText::new(
+                        "Write your first note, or make a folder to keep notes together.",
+                    )
+                    .size(tokens::TYPE_UI.size)
+                    .color(pal.secondary),
+                );
+                ui.add_space(tokens::S4);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::primary_button(ui, pal, "New note").clicked() {
+                        it.new_note = true;
+                    }
+                    if components::secondary_button(ui, pal, "New folder").clicked() {
+                        st.dialog = Some(Dialog::NewFolder {
+                            parent: String::new(),
+                            buf: String::new(),
+                        });
+                        st.dialog_focus = true;
+                        st.dialog_error = None;
+                    }
+                });
+            }
+            NotesView::Folders => {
+                let label = if st.current_folder.is_empty() {
+                    "the vault root".to_string()
+                } else {
+                    format!("“{}”", stem_of(&st.current_folder))
+                };
+                ui.add_space(tokens::S6);
+                ui.label(
+                    RichText::new(format!("Nothing in {label} yet"))
+                        .size(tokens::TYPE_H3.size)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.add_space(tokens::S2);
+                ui.label(
+                    RichText::new(
+                        "Create a note or subfolder here, or drag one onto this folder from the path above.",
+                    )
+                    .size(tokens::TYPE_UI.size)
+                    .color(pal.secondary),
+                );
+                ui.add_space(tokens::S4);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::S2;
+                    if components::primary_button(ui, pal, "New note").clicked() {
+                        it.new_note = true;
+                    }
+                    if components::secondary_button(ui, pal, "New folder").clicked() {
+                        st.dialog = Some(Dialog::NewFolder {
+                            parent: st.current_folder.clone(),
+                            buf: String::new(),
+                        });
+                        st.dialog_focus = true;
+                        st.dialog_error = None;
+                    }
+                    if !st.current_folder.is_empty()
+                        && components::ghost_button(ui, pal, "Back").clicked()
+                    {
+                        let parent = folder_of(&st.current_folder).to_string();
+                        st.open_folder(&parent);
+                    }
+                });
+            }
         }
     }
 
@@ -963,11 +1657,28 @@ impl SutraApp {
         if ui.ctx().wants_keyboard_input() && !st.search_focused {
             return;
         }
-        let (down, up, page_down, page_up, home, end, enter, delete, esc) =
+        let cols = if st.layout == NotesLayout::Grid {
+            st.grid_cols.max(1) as i32
+        } else {
+            1
+        };
+        let (down, up, left, right, page_down, page_up, home, end, enter, delete, esc, back) =
             ui.ctx().input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    // Left/right move the text cursor while
+                    // typing in search; in Grid they move items.
+                    if st.search_focused {
+                        false
+                    } else {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                    },
+                    if st.search_focused {
+                        false
+                    } else {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    },
                     i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp),
                     // Home/End belong to the search text while typing.
@@ -989,6 +1700,11 @@ impl SutraApp {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
                     },
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    if st.search_focused {
+                        false
+                    } else {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                    },
                 )
             });
         if esc {
@@ -999,35 +1715,36 @@ impl SutraApp {
             }
             return;
         }
-        // View may be stale on the frame results landed.
-        if st.view_dirty {
-            st.view_cache = view_rows(
-                &st.rows,
-                st.folder_filter.as_deref(),
-                st.search_results.as_ref(),
-                st.sort_col,
-                st.sort_asc,
-            );
-            st.view_dirty = false;
+        if back
+            && st.view_mode == NotesView::Folders
+            && !st.current_folder.is_empty()
+        {
+            let parent = folder_of(&st.current_folder).to_string();
+            st.open_folder(&parent);
+            return;
         }
+        st.refresh_view();
         let len = st.view_cache.len();
         if len == 0 {
             return;
         }
-        let current = st.selected.as_ref().and_then(|sel| {
-            st.view_cache
-                .iter()
-                .position(|&i| &st.rows[i].rel == sel)
-        });
-        let page = ((st.list_h / tokens::ROW_H).floor() as i32).max(1);
+        let current = st
+            .selected
+            .as_ref()
+            .and_then(|sel| st.view_cache.iter().position(|item| item == sel));
+        let page_rows = ((st.list_h / st.item_row_h.max(1.0)).floor() as i32).max(1);
         let delta = if down {
-            Some(1)
+            Some(cols)
         } else if up {
+            Some(-cols)
+        } else if right {
+            Some(1)
+        } else if left {
             Some(-1)
         } else if page_down {
-            Some(page)
+            Some(page_rows * cols)
         } else if page_up {
-            Some(-page)
+            Some(-page_rows * cols)
         } else if home {
             Some(-(len as i32))
         } else if end {
@@ -1037,228 +1754,926 @@ impl SutraApp {
         };
         if let Some(delta) = delta {
             if let Some(next) = move_selection(current, delta, len) {
-                st.selected = Some(st.rows[st.view_cache[next]].rel.clone());
+                st.selected = Some(st.view_cache[next].clone());
                 st.scroll_to_selected = true;
             }
             return;
         }
         if enter {
-            if let Some(sel) = &st.selected {
-                it.open_note = Some(sel.clone());
-            } else if let Some(&first) = st.view_cache.first() {
-                it.open_note = Some(st.rows[first].rel.clone());
+            let item = st
+                .selected
+                .clone()
+                .or_else(|| st.view_cache.first().cloned());
+            match item {
+                Some(Item::Folder(rel)) => st.open_folder(&rel),
+                Some(Item::Note(rel)) => it.open_note = Some(rel),
+                None => {}
             }
         }
         if delete {
-            if let Some(sel) = &st.selected {
-                st.dialog = Some(Dialog::DeleteNote { rel: sel.clone() });
-                st.dialog_error = None;
+            match &st.selected {
+                Some(Item::Note(rel)) => {
+                    st.dialog = Some(Dialog::DeleteNote { rel: rel.clone() });
+                    st.dialog_error = None;
+                }
+                Some(Item::Folder(rel)) => {
+                    st.dialog = Some(Dialog::DeleteFolder { rel: rel.clone() });
+                    st.dialog_error = None;
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Drop destination under the pointer, if the dragged item
+/// may land there (never into itself or its own subtree).
+fn drop_target(st: &AllNotesState, item: &Item, pos: egui::Pos2) -> Option<String> {
+    st.drop_rects
+        .iter()
+        .find(|(_, r)| r.contains(pos))
+        .map(|(dest, _)| dest.clone())
+        .filter(|dest| {
+            !(item.is_folder()
+                && (dest == item.rel() || dest.starts_with(&format!("{}/", item.rel()))))
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Layouts: Grid / List / Table (all virtualised)
+// ---------------------------------------------------------------------------
+
+/// Resolved display data for one item.
+struct ItemData {
+    item: Item,
+    name: String,
+    /// Folder label for Table/List meta ("Vault root" at top).
+    folder_label: String,
+    mtime: i64,
+    /// Note count for folders.
+    count: Option<usize>,
+}
+
+fn item_data(st: &AllNotesState, item: &Item) -> Option<ItemData> {
+    match item {
+        Item::Folder(rel) => st
+            .folder_rows
+            .iter()
+            .find(|f| &f.rel == rel)
+            .map(|f| ItemData {
+                item: item.clone(),
+                name: f.name.clone(),
+                folder_label: if f.parent.is_empty() {
+                    "Vault root".to_string()
+                } else {
+                    f.parent.clone()
+                },
+                mtime: f.mtime,
+                count: Some(f.count),
+            }),
+        Item::Note(rel) => st.row_index.get(rel).map(|&i| {
+            let row = &st.rows[i];
+            ItemData {
+                item: item.clone(),
+                name: row.name.clone(),
+                folder_label: if row.folder.is_empty() {
+                    "Vault root".to_string()
+                } else {
+                    row.folder.clone()
+                },
+                mtime: row.mtime,
+                count: None,
+            }
+        }),
+    }
+}
+
+fn count_label(count: usize) -> String {
+    if count == 1 {
+        "1 note".to_string()
+    } else {
+        format!("{count} notes")
+    }
+}
+
+/// Paint one text run, truncated to `max_rows`, optionally
+/// highlighting the search query. Returns nothing: the slot
+/// is the caller's reserved rect, so text never moves it.
+#[allow(clippy::too_many_arguments)]
+fn paint_text(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    text: &str,
+    ty: tokens::TypeRole,
+    color: egui::Color32,
+    accent: egui::Color32,
+    max_w: f32,
+    max_rows: usize,
+    query: &str,
+) {
+    if text.is_empty() || max_w <= 8.0 {
+        return;
+    }
+    let mut job = highlighted_job(text, query, ty, color, accent, max_w);
+    job.wrap.max_rows = max_rows;
+    // Wrap on word boundaries: previews must not break
+    // "project" into "proj / ect".
+    job.wrap.break_anywhere = false;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(pos, galley, color);
+}
+
+/// Scroll area that keeps the keyboard selection in view.
+/// `cols` is 1 for List/Table, the grid column count else.
+fn items_scroll(st: &mut AllNotesState, row_h: f32, cols: usize) -> egui::ScrollArea {
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(("all_notes_items", st.layout.name()))
+        .auto_shrink([false, false]);
+    if st.scroll_to_selected {
+        if let Some(sel) = &st.selected {
+            if let Some(pos) = st.view_cache.iter().position(|item| item == sel) {
+                let top = (pos / cols.max(1)) as f32 * row_h;
+                let bottom = top + row_h;
+                let offset = if top < st.list_offset {
+                    top
+                } else if bottom > st.list_offset + st.list_h && st.list_h > 0.0 {
+                    bottom - st.list_h
+                } else {
+                    st.list_offset
+                };
+                area = area.vertical_scroll_offset(offset.max(0.0));
+            }
+        }
+        st.scroll_to_selected = false;
+    }
+    area
+}
+
+impl SutraApp {
+    /// Shared item interaction: click opens (folder navigates,
+    /// note reads), Ctrl+click multi-selects notes, drag
+    /// moves onto a folder item / breadcrumb segment, and
+    /// right-click opens the grouped themed menu.
+    fn all_notes_item_interact(
+        &mut self,
+        ui: &egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+        it: &mut Intents,
+        data: &ItemData,
+        resp: &egui::Response,
+        pinned: &HashSet<String>,
+    ) {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            match &data.item {
+                Item::Note(rel) if ctrl => {
+                    if !st.checked.remove(rel) {
+                        st.checked.insert(rel.clone());
+                    }
+                    st.selected = Some(data.item.clone());
+                }
+                Item::Note(rel) => {
+                    st.selected = Some(data.item.clone());
+                    it.open_note = Some(rel.clone());
+                }
+                Item::Folder(rel) => {
+                    if ctrl {
+                        st.selected = Some(data.item.clone());
+                    } else {
+                        st.open_folder(rel);
+                    }
+                }
+            }
+        }
+        if resp.drag_started() {
+            st.selected = Some(data.item.clone());
+            st.drag_item = Some(data.item.clone());
+        }
+        if resp.drag_stopped() {
+            if let Some(item) = st.drag_item.take() {
+                if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                    if let Some(dest) = drop_target(st, &item, pos) {
+                        it.move_item = Some((item.rel().to_string(), dest));
+                    }
+                }
+            }
+        }
+        let folders = st.folders.clone();
+        let rel = data.item.rel().to_string();
+        let is_pinned = pinned.contains(&rel);
+        match &data.item {
+            Item::Note(_) => {
+                resp.context_menu(|ui| {
+                    if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
+                        it.open_note = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if components::menu_item(
+                        ui,
+                        pal,
+                        Icon::Pin,
+                        if is_pinned { "Unpin" } else { "Pin" },
+                    )
+                    .clicked()
+                    {
+                        it.pin_toggle = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    components::menu_divider(ui, pal);
+                    if components::menu_item(ui, pal, Icon::Pencil, "Rename…").clicked() {
+                        st.dialog = Some(Dialog::Rename {
+                            rel: rel.clone(),
+                            is_folder: false,
+                            buf: stem_of(&rel).to_string(),
+                        });
+                        st.dialog_focus = true;
+                        st.dialog_error = None;
+                        ui.close_menu();
+                    }
+                    move_to_submenu(ui, pal, &rel, false, &folders, it);
+                    if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
+                        it.duplicate = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
+                        .clicked()
+                    {
+                        it.export = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
+                        it.local_graph = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if components::menu_item(
+                        ui,
+                        pal,
+                        Icon::ListChecks,
+                        "Select for move/delete (Ctrl+click)",
+                    )
+                    .clicked()
+                    {
+                        st.checked.insert(rel.clone());
+                        ui.close_menu();
+                    }
+                    components::menu_divider(ui, pal);
+                    if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
+                        st.dialog = Some(Dialog::DeleteNote { rel: rel.clone() });
+                        st.dialog_error = None;
+                        ui.close_menu();
+                    }
+                });
+            }
+            Item::Folder(_) => {
+                resp.context_menu(|ui| {
+                    if components::menu_item(ui, pal, Icon::FolderOpen, "Open").clicked() {
+                        st.open_folder(&rel);
+                        ui.close_menu();
+                    }
+                    if components::menu_item(ui, pal, Icon::FolderPlus, "New subfolder…")
+                        .clicked()
+                    {
+                        st.dialog = Some(Dialog::NewFolder {
+                            parent: rel.clone(),
+                            buf: String::new(),
+                        });
+                        st.dialog_focus = true;
+                        st.dialog_error = None;
+                        ui.close_menu();
+                    }
+                    if components::menu_item(ui, pal, Icon::Page, "New note in this folder")
+                        .clicked()
+                    {
+                        st.open_folder(&rel);
+                        it.new_note = true;
+                        ui.close_menu();
+                    }
+                    components::menu_divider(ui, pal);
+                    if components::menu_item(ui, pal, Icon::Pencil, "Rename folder…").clicked()
+                    {
+                        st.dialog = Some(Dialog::Rename {
+                            rel: rel.clone(),
+                            is_folder: true,
+                            buf: stem_of(&rel).to_string(),
+                        });
+                        st.dialog_focus = true;
+                        st.dialog_error = None;
+                        ui.close_menu();
+                    }
+                    move_to_submenu(ui, pal, &rel, true, &folders, it);
+                    if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate folder")
+                        .clicked()
+                    {
+                        it.duplicate = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if components::menu_item(ui, pal, Icon::Sparkles, "Change folder icon")
+                        .clicked()
+                    {
+                        it.change_folder_icon = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    components::menu_divider(ui, pal);
+                    if components::menu_item_danger(ui, pal, Icon::Trash, "Delete folder…")
+                        .clicked()
+                    {
+                        st.dialog = Some(Dialog::DeleteFolder { rel: rel.clone() });
+                        st.dialog_error = None;
+                        ui.close_menu();
+                    }
+                });
             }
         }
     }
 
-    fn all_notes_chips(
+    /// Is this folder item the current drag's drop target?
+    fn drop_highlight(&self, ui: &egui::Ui, st: &AllNotesState, dest: &str) -> bool {
+        let Some(dragged) = &st.drag_item else {
+            return false;
+        };
+        if dragged.is_folder()
+            && (dest == dragged.rel() || dest.starts_with(&format!("{}/", dragged.rel())))
+        {
+            return false;
+        }
+        ui.ctx().pointer_latest_pos().is_some_and(|pos| {
+            st.prev_drop_rects
+                .iter()
+                .any(|(d, r)| d == dest && r.contains(pos))
+        })
+    }
+
+    fn all_notes_grid(
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
         st: &mut AllNotesState,
         it: &mut Intents,
     ) {
-        // (filter value, label, count)
-        let mut chips: Vec<(Option<String>, String, usize)> = vec![
-            (None, "All".to_string(), st.rows.len()),
-            (
-                Some(String::new()),
-                "Vault root".to_string(),
-                st.counts.get("").copied().unwrap_or(0),
-            ),
-        ];
-        for folder in &st.folders {
-            chips.push((
-                Some(folder.clone()),
-                folder.clone(),
-                st.counts.get(folder).copied().unwrap_or(0),
-            ));
-        }
+        let gap = tokens::S3;
         let avail = ui.available_width();
-        let chip_max = (avail - tokens::S6).max(96.0);
-        let folder_icons = self.widgets.folder_icons.clone();
-        let widths: Vec<f32> = chips
-            .iter()
-            .map(|(value, label, count)| {
-                let has_icon = value
-                    .as_deref()
-                    .is_some_and(|f| !f.is_empty() && folder_icons.contains_key(f));
-                components::filter_chip_width_icon(ui, label, Some(*count), has_icon)
-                    .min(chip_max)
-            })
-            .collect();
-        let more_label = "More";
-        let hidden_guess = chips.len().saturating_sub(1);
-        let more_w =
-            components::filter_chip_width(ui, more_label, Some(hidden_guess.max(1)));
-        // While dragging, every chip is a drop target: expand.
-        let expanded = st.chips_expanded || st.drag_rel.is_some();
-        let visible_count = if expanded {
-            chips.len()
-        } else {
-            chips_visible(&widths, avail, tokens::S2, 2, more_w)
-        };
-        let mut visible: Vec<usize> = (0..visible_count).collect();
-        // The selected folder stays visible when collapsed.
-        if !expanded {
-            if let Some(sel) = chips
-                .iter()
-                .position(|(value, _, _)| value == &st.folder_filter)
-            {
-                if !visible.contains(&sel) {
-                    if visible.len() > 1 {
-                        let last = visible.len() - 1;
-                        visible[last] = sel;
-                    } else {
-                        visible.push(sel);
-                    }
-                }
-            }
-        }
-        let hidden = chips.len() - visible_count;
-        let pointer = ui.ctx().pointer_latest_pos();
-        // Last frame's chip rects decide the drop highlight;
-        // this frame's are recorded as chips draw.
-        let prev_chip_rects = std::mem::take(&mut st.chip_rects);
-        let folders = st.folders.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(tokens::S2, tokens::S2);
-            for &i in &visible {
-                let (value, label, count) = &chips[i];
-                let selected = &st.folder_filter == value;
-                // Drop highlight needs last frame's rect; the
-                // rect is recorded again below for the drop.
-                let drop_target = st.drag_rel.is_some()
-                    && value.is_some()
-                    && pointer.is_some_and(|pos| {
-                        prev_chip_rects
-                            .iter()
-                            .any(|(v, r)| v == value && r.contains(pos))
-                    });
-                let icon_value = value
-                    .as_deref()
-                    .filter(|f| !f.is_empty())
-                    .and_then(|f| folder_icons.get(f));
-                let resp = components::filter_chip_icon(
-                    ui,
-                    pal,
-                    label,
-                    Some(*count),
-                    selected,
-                    drop_target,
-                    chip_max,
-                    icon_value.is_some(),
+        let cols = grid_columns(avail, gap);
+        let card_w = (avail - gap * (cols - 1) as f32) / cols as f32;
+        // Cover/icon area, title (2 lines), preview (2 lines),
+        // meta line, padding — all reserved, every card equal.
+        let cover_h = 84.0;
+        let card_h = tokens::S3
+            + cover_h
+            + tokens::S2
+            + tokens::TYPE_UI.line_height * 2.0
+            + tokens::S1
+            + tokens::TYPE_CAPTION.line_height * 2.0
+            + tokens::S2
+            + tokens::TYPE_CAPTION.line_height
+            + tokens::S3;
+        let row_h = card_h + gap;
+        st.grid_cols = cols;
+        st.item_row_h = row_h;
+        let items = st.view_cache.clone();
+        let n_rows = items.len().div_ceil(cols);
+        let pinned: HashSet<String> = self.widgets.pinned.iter().cloned().collect();
+        let query = st.query.trim().to_string();
+        let searching = st.search_results.is_some();
+        let today = today_days();
+        let area = items_scroll(st, row_h, cols);
+        let out = area.show_rows(ui, row_h, n_rows, |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in range {
+                let (row_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), row_h),
+                    Sense::hover(),
                 );
-                if let Some(icon_value) = icon_value {
-                    // Folder icon shows on its chip (icon
-                    // refresh); emoji/image/lucide alike.
-                    self.paint_icon_value(
-                        ui,
-                        components::chip_icon_rect(resp.rect),
-                        Some(icon_value),
-                        None,
-                        Icon::Folder,
-                        pal.secondary,
+                for col in 0..cols {
+                    let Some(item) = items.get(row * cols + col) else {
+                        break;
+                    };
+                    let Some(data) = item_data(st, item) else {
+                        continue;
+                    };
+                    let rect = Rect::from_min_size(
+                        egui::pos2(
+                            row_rect.left() + col as f32 * (card_w + gap),
+                            row_rect.top(),
+                        ),
+                        egui::vec2(card_w, card_h),
                     );
-                }
-                st.chip_rects.push((value.clone(), resp.rect));
-                if resp.clicked() {
-                    st.folder_filter = value.clone();
-                    st.view_dirty = true;
-                }
-                let tip = match value {
-                    None => "All notes".to_string(),
-                    Some(f) if f.is_empty() => {
-                        "Notes in the vault root. Drop a note here to move it to the root."
-                            .to_string()
+                    let resp = ui.interact(
+                        rect,
+                        ui.id().with(("all_notes_card", data.item.rel())),
+                        Sense::click_and_drag(),
+                    );
+                    let selected = st.selected.as_ref() == Some(&data.item);
+                    let checked = st.checked.contains(data.item.rel());
+                    let dragging = st.drag_item.as_ref() == Some(&data.item);
+                    let drop_hl = data.item.is_folder()
+                        && self.drop_highlight(ui, st, data.item.rel());
+                    // Card surface: colour changes only.
+                    let fill = if selected || checked || dragging || drop_hl {
+                        pal.accent_bg
+                    } else {
+                        pal.elevated
+                    };
+                    ui.painter().rect(
+                        rect,
+                        tokens::RADIUS_CARD,
+                        fill,
+                        Stroke::new(
+                            1.0_f32,
+                            if selected || drop_hl {
+                                pal.accent
+                            } else {
+                                pal.border
+                            },
+                        ),
+                    );
+                    if resp.hovered() && !selected && !drop_hl {
+                        ui.painter()
+                            .rect_filled(rect, tokens::RADIUS_CARD, pal.hover);
                     }
-                    Some(f) => format!(
-                        "{f} and its subfolders. Drop a note here to move it into {f}."
-                    ),
-                };
-                resp.clone().on_hover_text(tip);
-                if let Some(folder) = value.clone().filter(|f| !f.is_empty()) {
-                    resp.context_menu(|ui| {
-                        if components::menu_item(ui, pal, Icon::FolderPlus, "New subfolder…")
-                            .clicked()
-                        {
-                            st.dialog = Some(Dialog::NewFolder {
-                                parent: folder.clone(),
-                                buf: String::new(),
-                            });
-                            st.dialog_focus = true;
-                            st.dialog_error = None;
-                            ui.close_menu();
+                    let inner = rect.shrink(tokens::S3);
+                    // Cover or icon area (reserved either way).
+                    let cover_rect = Rect::from_min_size(
+                        inner.min,
+                        egui::vec2(inner.width(), cover_h),
+                    );
+                    match &data.item {
+                        Item::Folder(rel) => {
+                            ui.painter().rect_filled(
+                                cover_rect,
+                                tokens::RADIUS_CARD,
+                                pal.faint,
+                            );
+                            self.paint_folder_icon(
+                                ui,
+                                Rect::from_center_size(
+                                    cover_rect.center(),
+                                    egui::vec2(40.0, 40.0),
+                                ),
+                                rel,
+                                pal.secondary,
+                            );
                         }
-                        components::menu_divider(ui, pal);
-                        if components::menu_item(ui, pal, Icon::Pencil, "Rename folder…")
-                            .clicked()
-                        {
-                            st.dialog = Some(Dialog::Rename {
-                                rel: folder.clone(),
-                                is_folder: true,
-                                buf: stem_of(&folder).to_string(),
-                            });
-                            st.dialog_focus = true;
-                            st.dialog_error = None;
-                            ui.close_menu();
+                        Item::Note(rel) => {
+                            if !self.paint_note_cover_thumb(ui, cover_rect, rel, pal) {
+                                ui.painter().rect_filled(
+                                    cover_rect,
+                                    tokens::RADIUS_CARD,
+                                    pal.faint,
+                                );
+                                self.paint_note_icon(
+                                    ui,
+                                    Rect::from_center_size(
+                                        cover_rect.center(),
+                                        egui::vec2(40.0, 40.0),
+                                    ),
+                                    rel,
+                                    pal.secondary,
+                                );
+                            }
                         }
-                        if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate folder")
-                            .clicked()
-                        {
-                            it.duplicate = Some(folder.clone());
-                            ui.close_menu();
+                    }
+                    if checked {
+                        let badge = Rect::from_center_size(
+                            egui::pos2(rect.right() - tokens::S4, rect.top() + tokens::S4),
+                            egui::vec2(tokens::S5, tokens::S5),
+                        );
+                        ui.painter()
+                            .rect_filled(badge, badge.width() / 2.0, pal.accent);
+                        icons::paint(
+                            ui.painter(),
+                            Icon::Check,
+                            badge.shrink(tokens::S1),
+                            pal.bg,
+                        );
+                    }
+                    if pinned.contains(data.item.rel()) {
+                        icons::paint(
+                            ui.painter(),
+                            Icon::Pin,
+                            Rect::from_center_size(
+                                egui::pos2(
+                                    rect.left() + tokens::S4,
+                                    rect.top() + tokens::S4,
+                                ),
+                                egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                            ),
+                            pal.muted,
+                        );
+                    }
+                    let title_y = cover_rect.bottom() + tokens::S2;
+                    paint_text(
+                        ui,
+                        egui::pos2(inner.left(), title_y),
+                        &data.name,
+                        tokens::TYPE_UI,
+                        pal.text,
+                        pal.accent,
+                        inner.width(),
+                        2,
+                        &query,
+                    );
+                    let preview_y = title_y + tokens::TYPE_UI.line_height * 2.0 + tokens::S1;
+                    let preview = match &data.item {
+                        Item::Folder(_) => {
+                            count_label(data.count.unwrap_or(0))
                         }
-                        if components::menu_item(ui, pal, Icon::Sparkles, "Change folder icon")
-                            .clicked()
-                        {
-                            it.change_folder_icon = Some(folder.clone());
-                            ui.close_menu();
+                        Item::Note(rel) => {
+                            if searching {
+                                st.search_results
+                                    .as_ref()
+                                    .and_then(|s| s.get(rel))
+                                    .map(|line| strip_markdown(line))
+                                    .unwrap_or_default()
+                            } else {
+                                self.note_preview_text(rel).unwrap_or_default()
+                            }
                         }
-                        components::menu_divider(ui, pal);
-                        if components::menu_item_danger(ui, pal, Icon::Trash, "Delete folder…")
-                            .clicked()
-                        {
-                            st.dialog =
-                                Some(Dialog::DeleteFolder { rel: folder.clone() });
-                            st.dialog_error = None;
-                            ui.close_menu();
+                    };
+                    paint_text(
+                        ui,
+                        egui::pos2(inner.left(), preview_y),
+                        &preview,
+                        tokens::TYPE_CAPTION,
+                        pal.muted,
+                        pal.accent,
+                        inner.width(),
+                        2,
+                        &query,
+                    );
+                    let meta_y = rect.bottom()
+                        - tokens::S3
+                        - tokens::TYPE_CAPTION.line_height;
+                    let (date, tip) = edited_labels(data.mtime, today);
+                    let meta = match &data.item {
+                        Item::Folder(_) => date,
+                        Item::Note(_) => {
+                            if st.view_mode == NotesView::All || searching {
+                                format!("{} · {date}", data.folder_label)
+                            } else {
+                                date
+                            }
                         }
-                    });
+                    };
+                    paint_text(
+                        ui,
+                        egui::pos2(inner.left(), meta_y),
+                        &meta,
+                        tokens::TYPE_CAPTION,
+                        pal.muted,
+                        pal.accent,
+                        inner.width(),
+                        1,
+                        "",
+                    );
+                    resp.clone().on_hover_text(format!("{}\n{tip}", data.item.rel()));
+                    if data.item.is_folder() {
+                        st.drop_rects
+                            .push((data.item.rel().to_string(), rect));
+                    }
+                    self.all_notes_item_interact(ui, pal, st, it, &data, &resp, &pinned);
                 }
-                let _ = &folders;
-            }
-            if hidden > 0 || st.chips_expanded {
-                let (label, count) = if st.chips_expanded {
-                    ("Less", None)
-                } else {
-                    ("More", Some(hidden))
-                };
-                let resp = components::filter_chip(
-                    ui,
-                    pal,
-                    label,
-                    count,
-                    false,
-                    false,
-                    chip_max,
-                );
-                if resp.clicked() {
-                    st.chips_expanded = !st.chips_expanded;
-                }
-                resp.on_hover_text(if st.chips_expanded {
-                    "Show fewer folders"
-                } else {
-                    "Show all folders"
-                });
             }
         });
+        st.list_offset = out.state.offset.y;
+        st.list_h = out.inner_rect.height();
+    }
+
+    fn all_notes_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+        it: &mut Intents,
+    ) {
+        // Title + preview, date on the right.
+        let row_h = tokens::S2
+            + tokens::TYPE_UI.line_height
+            + tokens::TYPE_CAPTION.line_height
+            + tokens::S2;
+        st.grid_cols = 1;
+        st.item_row_h = row_h;
+        let items = st.view_cache.clone();
+        let pinned: HashSet<String> = self.widgets.pinned.iter().cloned().collect();
+        let query = st.query.trim().to_string();
+        let searching = st.search_results.is_some();
+        let today = today_days();
+        let area = items_scroll(st, row_h, 1);
+        let out = area.show_rows(ui, row_h, items.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for item in &items[range] {
+                let Some(data) = item_data(st, item) else {
+                    continue;
+                };
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), row_h),
+                    Sense::click_and_drag(),
+                );
+                self.paint_item_row_bg(ui, pal, st, &data, rect, &resp);
+                let title_y = rect.top() + tokens::S2;
+                let icon_rect = Rect::from_center_size(
+                    egui::pos2(
+                        rect.left() + tokens::S2 + tokens::ICON_MD / 2.0,
+                        title_y + tokens::TYPE_UI.line_height / 2.0,
+                    ),
+                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                );
+                match &data.item {
+                    Item::Folder(rel) => {
+                        self.paint_folder_icon(ui, icon_rect, rel, pal.secondary)
+                    }
+                    Item::Note(rel) => {
+                        self.paint_note_icon(ui, icon_rect, rel, pal.secondary)
+                    }
+                }
+                let (date, tip) = edited_labels(data.mtime, today);
+                // Fixed date slot: preview width and the pin
+                // never move with the date text.
+                let date_w = 96.0;
+                let text_x = rect.left() + tokens::S8;
+                let text_w = (rect.width() - tokens::S8 - date_w - tokens::S4).max(60.0);
+                paint_text(
+                    ui,
+                    egui::pos2(text_x, title_y),
+                    &data.name,
+                    tokens::TYPE_UI,
+                    pal.text,
+                    pal.accent,
+                    text_w,
+                    1,
+                    &query,
+                );
+                if pinned.contains(data.item.rel()) {
+                    icons::paint(
+                        ui.painter(),
+                        Icon::Pin,
+                        Rect::from_center_size(
+                            egui::pos2(
+                                rect.right() - date_w - tokens::S3,
+                                title_y + tokens::TYPE_UI.line_height / 2.0,
+                            ),
+                            egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                        ),
+                        pal.muted,
+                    );
+                }
+                let preview = match &data.item {
+                    Item::Folder(_) => count_label(data.count.unwrap_or(0)),
+                    Item::Note(rel) => {
+                        let body = if searching {
+                            st.search_results
+                                .as_ref()
+                                .and_then(|s| s.get(rel))
+                                .map(|line| strip_markdown(line))
+                                .unwrap_or_default()
+                        } else {
+                            self.note_preview_text(rel).unwrap_or_default()
+                        };
+                        if (st.view_mode == NotesView::All || searching)
+                            && !body.is_empty()
+                        {
+                            format!("{} · {body}", data.folder_label)
+                        } else if st.view_mode == NotesView::All || searching {
+                            data.folder_label.clone()
+                        } else {
+                            body
+                        }
+                    }
+                };
+                paint_text(
+                    ui,
+                    egui::pos2(text_x, title_y + tokens::TYPE_UI.line_height),
+                    &preview,
+                    tokens::TYPE_CAPTION,
+                    pal.muted,
+                    pal.accent,
+                    text_w,
+                    1,
+                    &query,
+                );
+                ui.painter().text(
+                    egui::pos2(
+                        rect.right() - tokens::S2,
+                        title_y + tokens::TYPE_UI.line_height / 2.0,
+                    ),
+                    Align2::RIGHT_CENTER,
+                    date,
+                    tokens::TYPE_CAPTION.font_id(),
+                    pal.muted,
+                );
+                resp.clone().on_hover_text(format!("{}\n{tip}", data.item.rel()));
+                if data.item.is_folder() {
+                    st.drop_rects.push((data.item.rel().to_string(), rect));
+                }
+                self.all_notes_item_interact(ui, pal, st, it, &data, &resp, &pinned);
+            }
+        });
+        st.list_offset = out.state.offset.y;
+        st.list_h = out.inner_rect.height();
+    }
+
+    fn all_notes_table(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        st: &mut AllNotesState,
+        it: &mut Intents,
+    ) {
+        let (name_w, folder_w, edited_w) = column_widths(ui.available_width());
+        self.all_notes_header(ui, pal, st, name_w, folder_w, edited_w);
+        let searching = st.search_results.is_some();
+        let row_h = if searching {
+            tokens::ROW_H + tokens::S4
+        } else {
+            tokens::ROW_H
+        };
+        st.grid_cols = 1;
+        st.item_row_h = row_h;
+        let items = st.view_cache.clone();
+        let pinned: HashSet<String> = self.widgets.pinned.iter().cloned().collect();
+        let query = st.query.trim().to_string();
+        let today = today_days();
+        let area = items_scroll(st, row_h, 1);
+        let out = area.show_rows(ui, row_h, items.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for item in &items[range] {
+                let Some(data) = item_data(st, item) else {
+                    continue;
+                };
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), row_h),
+                    Sense::click_and_drag(),
+                );
+                self.paint_item_row_bg(ui, pal, st, &data, rect, &resp);
+                let name_y = if searching {
+                    rect.top() + tokens::S1 + tokens::TYPE_UI.line_height / 2.0
+                } else {
+                    rect.center().y
+                };
+                let icon_rect = Rect::from_center_size(
+                    egui::pos2(rect.left() + tokens::S2 + tokens::ICON_MD / 2.0, name_y),
+                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                );
+                match &data.item {
+                    Item::Folder(rel) => {
+                        self.paint_folder_icon(ui, icon_rect, rel, pal.secondary)
+                    }
+                    Item::Note(rel) => {
+                        self.paint_note_icon(ui, icon_rect, rel, pal.secondary)
+                    }
+                }
+                let pin_w = if pinned.contains(data.item.rel()) {
+                    tokens::ICON_SM + tokens::S2
+                } else {
+                    0.0
+                };
+                let count_suffix = data
+                    .count
+                    .map(|c| format!(" · {}", count_label(c)))
+                    .unwrap_or_default();
+                let name_avail = (name_w - tokens::S8 - pin_w - tokens::S2).max(40.0);
+                paint_text(
+                    ui,
+                    egui::pos2(
+                        rect.left() + tokens::S8,
+                        name_y - tokens::TYPE_UI.line_height / 2.0,
+                    ),
+                    &format!("{}{count_suffix}", data.name),
+                    tokens::TYPE_UI,
+                    pal.text,
+                    pal.accent,
+                    name_avail,
+                    1,
+                    &query,
+                );
+                if pinned.contains(data.item.rel()) {
+                    icons::paint(
+                        ui.painter(),
+                        Icon::Pin,
+                        Rect::from_center_size(
+                            egui::pos2(
+                                rect.left() + name_w - tokens::S2 - tokens::ICON_SM / 2.0,
+                                name_y,
+                            ),
+                            egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                        ),
+                        pal.muted,
+                    );
+                }
+                // Matching line under the result.
+                if searching {
+                    if let Item::Note(rel) = &data.item {
+                        if let Some(snippet) =
+                            st.search_results.as_ref().and_then(|s| s.get(rel))
+                        {
+                            let line = strip_markdown(snippet);
+                            paint_text(
+                                ui,
+                                egui::pos2(
+                                    rect.left() + tokens::S8,
+                                    rect.top() + tokens::S1 + tokens::TYPE_UI.line_height,
+                                ),
+                                &line,
+                                tokens::TYPE_CAPTION,
+                                pal.muted,
+                                pal.accent,
+                                (name_w + folder_w - tokens::S8).max(40.0),
+                                1,
+                                &query,
+                            );
+                        }
+                    }
+                }
+                paint_text(
+                    ui,
+                    egui::pos2(
+                        rect.left() + name_w + tokens::S2,
+                        name_y - tokens::TYPE_CAPTION.line_height / 2.0,
+                    ),
+                    &data.folder_label,
+                    tokens::TYPE_CAPTION,
+                    pal.muted,
+                    pal.accent,
+                    (folder_w - tokens::S4).max(24.0),
+                    1,
+                    "",
+                );
+                let (label, tip) = edited_labels(data.mtime, today);
+                ui.painter().text(
+                    egui::pos2(rect.right() - tokens::S2, name_y),
+                    Align2::RIGHT_CENTER,
+                    label,
+                    tokens::TYPE_CAPTION.font_id(),
+                    pal.muted,
+                );
+                let _ = edited_w;
+                resp.clone().on_hover_text(format!("{}\n{tip}", data.item.rel()));
+                if data.item.is_folder() {
+                    st.drop_rects.push((data.item.rel().to_string(), rect));
+                }
+                self.all_notes_item_interact(ui, pal, st, it, &data, &resp, &pinned);
+            }
+        });
+        st.list_offset = out.state.offset.y;
+        st.list_h = out.inner_rect.height();
+    }
+
+    /// Row background for List/Table: selected/checked/drag/
+    /// drop fills, hover fade — colour only, rect fixed.
+    fn paint_item_row_bg(
+        &self,
+        ui: &egui::Ui,
+        pal: &Palette,
+        st: &AllNotesState,
+        data: &ItemData,
+        rect: Rect,
+        resp: &egui::Response,
+    ) {
+        let selected = st.selected.as_ref() == Some(&data.item);
+        let checked = st.checked.contains(data.item.rel());
+        let dragging = st.drag_item.as_ref() == Some(&data.item);
+        let drop_hl =
+            data.item.is_folder() && self.drop_highlight(ui, st, data.item.rel());
+        if selected || checked || dragging || drop_hl {
+            ui.painter()
+                .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
+            let bar = Rect::from_min_size(
+                egui::pos2(rect.left() + 2.0, rect.center().y - tokens::S2),
+                egui::vec2(2.0, tokens::S4),
+            );
+            ui.painter().rect_filled(bar, 1.0, pal.accent);
+            if drop_hl {
+                ui.painter().rect_stroke(
+                    rect,
+                    tokens::RADIUS_CONTROL,
+                    Stroke::new(1.5_f32, pal.accent),
+                );
+            }
+        } else {
+            let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
+            if t > 0.0 {
+                ui.painter().rect_filled(
+                    rect,
+                    tokens::RADIUS_CONTROL,
+                    crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
+                );
+            }
+        }
+        if checked {
+            // Left of the date slot, never over the date text.
+            icons::paint(
+                ui.painter(),
+                Icon::Check,
+                Rect::from_center_size(
+                    egui::pos2(rect.right() - 140.0, rect.top() + tokens::S3),
+                    egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                ),
+                pal.accent,
+            );
+        }
     }
 
     fn all_notes_header(
@@ -1373,10 +2788,10 @@ impl SutraApp {
                     st.sort_asc = !st.sort_asc;
                 } else {
                     st.sort_col = col;
-                    // Edited reads newest-first first; names A–Z.
-                    st.sort_asc = col != SortCol::Edited;
+                    st.sort_asc = col.default_asc();
                 }
                 st.view_dirty = true;
+                st.scroll_to_selected = st.selected.is_some();
                 self.layout_dirty = true; // sort choice remembered
             }
         }
@@ -1386,370 +2801,61 @@ impl SutraApp {
             Stroke::new(1.0_f32, pal.border),
         );
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn all_notes_list(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        st: &mut AllNotesState,
-        it: &mut Intents,
-        name_w: f32,
-        folder_w: f32,
-        edited_w: f32,
-    ) {
-        let searching = st.search_results.is_some();
-        let row_h = if searching {
-            tokens::ROW_H + tokens::S4
-        } else {
-            tokens::ROW_H
-        };
-        let view = st.view_cache.clone();
-        let pinned: HashSet<String> = self.widgets.pinned.iter().cloned().collect();
-        let folders = st.folders.clone();
-        let query = st.query.trim().to_string();
-        let today = today_days();
-
-        // Scroll the selection into view on keyboard moves.
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt("all_notes_list")
-            .auto_shrink([false, false]);
-        if st.scroll_to_selected {
-            if let Some(sel) = &st.selected {
-                if let Some(pos) = view.iter().position(|&i| &st.rows[i].rel == sel) {
-                    let top = pos as f32 * row_h;
-                    let bottom = top + row_h;
-                    let offset = if top < st.list_offset {
-                        top
-                    } else if bottom > st.list_offset + st.list_h && st.list_h > 0.0 {
-                        bottom - st.list_h
-                    } else {
-                        st.list_offset
-                    };
-                    area = area.vertical_scroll_offset(offset.max(0.0));
-                }
-            }
-            st.scroll_to_selected = false;
-        }
-        let out = area.show_rows(ui, row_h, view.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for &row_idx in &view[range] {
-                let row = st.rows[row_idx].clone();
-                let selected = st.selected.as_deref() == Some(row.rel.as_str());
-                let dragging = st.drag_rel.as_deref() == Some(row.rel.as_str());
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), row_h),
-                    Sense::click_and_drag(),
-                );
-                if selected || dragging {
-                    ui.painter()
-                        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.accent_bg);
-                    let bar = Rect::from_min_size(
-                        egui::pos2(rect.left() + 2.0, rect.center().y - tokens::S2),
-                        egui::vec2(2.0, tokens::S4),
-                    );
-                    ui.painter().rect_filled(bar, 1.0, pal.accent);
-                } else {
-                    let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-                    if t > 0.0 {
-                        ui.painter().rect_filled(
-                            rect,
-                            tokens::RADIUS_CONTROL,
-                            crate::motion::lerp(
-                                egui::Color32::TRANSPARENT,
-                                pal.hover,
-                                t,
-                            ),
-                        );
-                    }
-                }
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                // Icon + name
-                let name_y = if searching {
-                    rect.top() + tokens::S1 + tokens::TYPE_UI.line_height / 2.0
-                } else {
-                    rect.center().y
-                };
-                let icon_rect = Rect::from_center_size(
-                    egui::pos2(rect.left() + tokens::S2 + tokens::ICON_MD / 2.0, name_y),
-                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                );
-                self.paint_note_icon(
-                    ui,
-                    icon_rect,
-                    &row.rel,
-                    if selected { pal.text } else { pal.secondary },
-                );
-                let pin_w = if pinned.contains(&row.rel) {
-                    tokens::ICON_SM + tokens::S2
-                } else {
-                    0.0
-                };
-                let name_avail = (name_w - tokens::S8 - pin_w - tokens::S2).max(40.0);
-                let name_color = if selected || resp.hovered() {
-                    pal.text
-                } else {
-                    pal.secondary
-                };
-                let galley = ui.fonts(|f| {
-                    f.layout_job(highlighted_job(
-                        &row.name,
-                        &query,
-                        tokens::TYPE_UI,
-                        name_color,
-                        pal.accent,
-                        name_avail,
-                    ))
-                });
-                ui.painter().galley(
-                    egui::pos2(
-                        rect.left() + tokens::S8,
-                        name_y - tokens::TYPE_UI.line_height / 2.0,
-                    ),
-                    galley,
-                    name_color,
-                );
-                if pinned.contains(&row.rel) {
-                    let pin_rect = Rect::from_center_size(
-                        egui::pos2(
-                            rect.left() + name_w - tokens::S2 - tokens::ICON_SM / 2.0,
-                            name_y,
-                        ),
-                        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
-                    );
-                    icons::paint(ui.painter(), Icon::Pin, pin_rect, pal.muted);
-                }
-                // Matching line under the result.
-                if searching {
-                    if let Some(snippet) =
-                        st.search_results.as_ref().and_then(|s| s.get(&row.rel))
-                    {
-                        let line = strip_markdown(snippet);
-                        if !line.is_empty() {
-                            let avail = (name_w + folder_w - tokens::S8).max(40.0);
-                            let galley = ui.fonts(|f| {
-                                f.layout_job(highlighted_job(
-                                    &line,
-                                    &query,
-                                    tokens::TYPE_CAPTION,
-                                    pal.muted,
-                                    pal.accent,
-                                    avail,
-                                ))
-                            });
-                            ui.painter().galley(
-                                egui::pos2(
-                                    rect.left() + tokens::S8,
-                                    rect.top()
-                                        + tokens::S1
-                                        + tokens::TYPE_UI.line_height,
-                                ),
-                                galley,
-                                pal.muted,
-                            );
+/// "Move to…" submenu: vault root + every folder, current
+/// parent marked; a folder never offers itself or its own
+/// subfolders. A name clash is refused by the move itself.
+fn move_to_submenu(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    rel: &str,
+    is_folder: bool,
+    folders: &[String],
+    it: &mut Intents,
+) {
+    let current_folder = folder_of(rel).to_string();
+    components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
+        egui::ScrollArea::vertical()
+            .id_salt(("all_notes_move", rel))
+            .max_height(320.0)
+            .show(ui, |ui| {
+                ui.with_layout(
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
+                        let mut dests: Vec<(String, String)> =
+                            vec![(String::new(), "Vault root".to_string())];
+                        for f in folders {
+                            if is_folder
+                                && (f == rel || f.starts_with(&format!("{rel}/")))
+                            {
+                                continue;
+                            }
+                            dests.push((f.clone(), f.clone()));
                         }
-                    }
-                }
-                // Folder column
-                let folder_label = if row.folder.is_empty() {
-                    "Vault root"
-                } else {
-                    &row.folder
-                };
-                let folder_x = rect.left() + name_w + tokens::S2;
-                let mut job = egui::text::LayoutJob::default();
-                job.append(
-                    folder_label,
-                    0.0,
-                    egui::TextFormat {
-                        font_id: tokens::TYPE_CAPTION.font_id(),
-                        line_height: Some(tokens::TYPE_CAPTION.line_height),
-                        color: pal.muted,
-                        ..Default::default()
-                    },
-                );
-                job.wrap.max_width = (folder_w - tokens::S4).max(24.0);
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
-                job.wrap.overflow_character = Some('…');
-                let galley = ui.fonts(|f| f.layout_job(job));
-                ui.painter().galley(
-                    egui::pos2(
-                        folder_x,
-                        name_y - tokens::TYPE_CAPTION.line_height / 2.0,
-                    ),
-                    galley,
-                    pal.muted,
-                );
-                // Last edited column
-                let (label, tip) = edited_labels(row.mtime, today);
-                ui.painter().text(
-                    egui::pos2(rect.right() - tokens::S2, name_y),
-                    Align2::RIGHT_CENTER,
-                    label,
-                    tokens::TYPE_CAPTION.font_id(),
-                    pal.muted,
-                );
-                let _ = edited_w;
-                resp.clone().on_hover_text(format!("{}\n{tip}", row.rel));
-
-                if resp.clicked() {
-                    if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
-                        if !st.checked.remove(&row.rel) {
-                            st.checked.insert(row.rel.clone());
-                        }
-                        st.selected = Some(row.rel.clone());
-                    } else {
-                        st.selected = Some(row.rel.clone());
-                        it.open_note = Some(row.rel.clone());
-                    }
-                }
-                if resp.double_clicked() {
-                    it.open_note = Some(row.rel.clone());
-                }
-                if resp.drag_started() {
-                    st.selected = Some(row.rel.clone());
-                    st.drag_rel = Some(row.rel.clone());
-                }
-                if resp.drag_stopped() {
-                    if let Some(drag_rel) = st.drag_rel.take() {
-                        if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                            let target = st
-                                .chip_rects
-                                .iter()
-                                .find(|(_, r)| r.contains(pos))
-                                .and_then(|(v, _)| v.clone());
-                            if let Some(dest) = target {
-                                it.move_note = Some((drag_rel, dest));
+                        for (dest, label) in dests {
+                            let here = dest == current_folder;
+                            if components::check_menu_button(
+                                ui,
+                                pal,
+                                Icon::Folder,
+                                here,
+                                &label,
+                                !here,
+                            )
+                            .clicked()
+                            {
+                                it.move_item = Some((rel.to_string(), dest));
+                                ui.close_menu();
                             }
                         }
-                    }
-                }
-                let rel = row.rel.clone();
-                let is_pinned = pinned.contains(&rel);
-                let folders = folders.clone();
-                resp.context_menu(|ui| {
-                    if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
-                        it.open_note = Some(rel.clone());
-                        ui.close_menu();
-                    }
-                    if components::menu_item(
-                        ui,
-                        pal,
-                        Icon::Pin,
-                        if is_pinned { "Unpin" } else { "Pin" },
-                    )
-                    .clicked()
-                    {
-                        it.pin_toggle = Some(rel.clone());
-                        ui.close_menu();
-                    }
-                    components::menu_divider(ui, pal);
-                    if components::menu_item(ui, pal, Icon::Pencil, "Rename…").clicked() {
-                        st.dialog = Some(Dialog::Rename {
-                            rel: rel.clone(),
-                            is_folder: false,
-                            buf: stem_of(&rel).to_string(),
-                        });
-                        st.dialog_focus = true;
-                        st.dialog_error = None;
-                        ui.close_menu();
-                    }
-                    let current_folder = folder_of(&rel).to_string();
-                    components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
-                        egui::ScrollArea::vertical()
-                            .id_salt(("all_notes_move", &rel))
-                            .max_height(320.0)
-                            .show(ui, |ui| {
-                                ui.with_layout(
-                                    egui::Layout::top_down_justified(egui::Align::LEFT),
-                                    |ui| {
-                                        let mut dests: Vec<(String, String)> =
-                                            vec![(String::new(), "Vault root".to_string())];
-                                        for f in &folders {
-                                            dests.push((f.clone(), f.clone()));
-                                        }
-                                        for (dest, label) in dests {
-                                            let here = dest == current_folder;
-                                            if components::check_menu_button(
-                                                ui,
-                                                pal,
-                                                Icon::Folder,
-                                                here,
-                                                &label,
-                                                !here,
-                                            )
-                                            .clicked()
-                                            {
-                                                it.move_note =
-                                                    Some((rel.clone(), dest));
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    },
-                                );
-                            });
-                    });
-                    if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
-                        it.duplicate = Some(rel.clone());
-                        ui.close_menu();
-                    }
-                    if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
-                        .clicked()
-                    {
-                        it.export = Some(rel.clone());
-                        ui.close_menu();
-                    }
-                    if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
-                        it.local_graph = Some(rel.clone());
-                        ui.close_menu();
-                    }
-                    if components::menu_item(
-                        ui,
-                        pal,
-                        Icon::ListChecks,
-                        "Select for move/delete (Ctrl+click)",
-                    )
-                    .clicked()
-                    {
-                        st.checked.insert(rel.clone());
-                        ui.close_menu();
-                    }
-                    components::menu_divider(ui, pal);
-                    if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
-                        st.dialog = Some(Dialog::DeleteNote { rel: rel.clone() });
-                        st.dialog_error = None;
-                        ui.close_menu();
-                    }
-                });
-            }
-        });
-        st.list_offset = out.state.offset.y;
-        st.list_h = out.inner_rect.height();
-        // Drag released outside a row (pointer let go over a
-        // chip): the row's drag_stopped may not fire, so a
-        // global release also ends the drag.
-        if st.drag_rel.is_some()
-            && ui.ctx().input(|i| i.pointer.any_released())
-            && it.move_note.is_none()
-        {
-            if let Some(drag_rel) = st.drag_rel.take() {
-                if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                    let target = st
-                        .chip_rects
-                        .iter()
-                        .find(|(_, r)| r.contains(pos))
-                        .and_then(|(v, _)| v.clone());
-                    if let Some(dest) = target {
-                        it.move_note = Some((drag_rel, dest));
-                    }
-                }
-            }
-        }
-    }
+                    },
+                );
+            });
+    });
+}
 
+impl SutraApp {
     fn all_notes_trash(
         &mut self,
         ui: &mut egui::Ui,
@@ -2154,13 +3260,15 @@ impl SutraApp {
                     .map_err(|e| format!("Could not create folder: {e}"))?;
                 self.rescan_vault();
                 st.index_stale = true;
-                st.folder_filter = Some(created.clone());
+                // Stay where the folder was made so the new
+                // folder shows as an item, selected.
+                st.selected = Some(Item::Folder(created.clone()));
                 st.view_dirty = true;
                 Ok(Some(format!("Folder “{created}” created.")))
             }
             Dialog::Rename { rel, buf, .. } => {
                 let new_rel = self.vault_rename_entry(rel, buf)?;
-                // Filter / selection follow a renamed folder/note.
+                // Current folder / selection follow a rename.
                 let remap = |s: &str| -> Option<String> {
                     if s == rel {
                         Some(new_rel.clone())
@@ -2169,14 +3277,15 @@ impl SutraApp {
                             .map(|rest| format!("{new_rel}/{rest}"))
                     }
                 };
-                if let Some(f) = &st.folder_filter {
-                    if let Some(n) = remap(f) {
-                        st.folder_filter = Some(n);
-                    }
+                if let Some(n) = remap(&st.current_folder.clone()) {
+                    st.current_folder = n;
                 }
-                if let Some(sel) = &st.selected {
-                    if let Some(n) = remap(sel) {
-                        st.selected = Some(n);
+                if let Some(sel) = st.selected.clone() {
+                    if let Some(n) = remap(sel.rel()) {
+                        st.selected = Some(match sel {
+                            Item::Folder(_) => Item::Folder(n),
+                            Item::Note(_) => Item::Note(n),
+                        });
                     }
                 }
                 st.index_stale = true;
@@ -2185,7 +3294,7 @@ impl SutraApp {
             }
             Dialog::DeleteNote { rel } => {
                 let msg = self.vault_delete(rel);
-                if st.selected.as_deref() == Some(rel.as_str()) {
+                if st.selected.as_ref().is_some_and(|sel| sel.rel() == rel) {
                     st.selected = None;
                 }
                 st.index_stale = true;
@@ -2194,18 +3303,15 @@ impl SutraApp {
             }
             Dialog::DeleteFolder { rel } => {
                 let msg = self.vault_delete(rel);
-                if st
-                    .folder_filter
-                    .as_deref()
-                    .is_some_and(|f| f == rel || f.starts_with(&format!("{rel}/")))
+                if st.current_folder == *rel
+                    || st.current_folder.starts_with(&format!("{rel}/"))
                 {
-                    st.folder_filter = None;
+                    // Back to the deleted folder's parent.
+                    st.current_folder = folder_of(rel).to_string();
                 }
-                if st
-                    .selected
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with(&format!("{rel}/")))
-                {
+                if st.selected.as_ref().is_some_and(|sel| {
+                    sel.rel() == rel || sel.rel().starts_with(&format!("{rel}/"))
+                }) {
                     st.selected = None;
                 }
                 st.index_stale = true;
@@ -2262,7 +3368,7 @@ impl SutraApp {
             st.index_stale = true;
             st.message = Some("List refreshed.".to_string());
         }
-        if let Some((rel, dest)) = it.move_note {
+        if let Some((rel, dest)) = it.move_item {
             if folder_of(&rel) == dest {
                 st.message = Some(format!(
                     "“{}” is already in {}.",
@@ -2274,9 +3380,23 @@ impl SutraApp {
                     }
                 ));
             } else {
+                let was_folder = st.folders.iter().any(|f| f == &rel);
                 let (msg, new_rel) = self.vault_move(&rel, &dest);
                 if let Some(new_rel) = new_rel {
-                    st.selected = Some(new_rel);
+                    // Current folder follows a moved folder.
+                    if st.current_folder == rel
+                        || st.current_folder.starts_with(&format!("{rel}/"))
+                    {
+                        st.current_folder = format!(
+                            "{new_rel}{}",
+                            &st.current_folder[rel.len()..]
+                        );
+                    }
+                    st.selected = Some(if was_folder {
+                        Item::Folder(new_rel)
+                    } else {
+                        Item::Note(new_rel)
+                    });
                     st.index_stale = true;
                     st.view_dirty = true;
                 }
@@ -2351,7 +3471,12 @@ impl SutraApp {
             self.status = msg;
         }
         if it.new_note {
-            let folder = st.folder_filter.clone().unwrap_or_default();
+            // New notes land in the open folder (Folders
+            // view) or the vault root (All notes view).
+            let folder = match st.view_mode {
+                NotesView::Folders => st.current_folder.clone(),
+                NotesView::All => String::new(),
+            };
             self.vault_new_note(&folder);
         }
         if let Some(rel) = it.open_note {
@@ -2406,6 +3531,7 @@ mod tests {
             name: stem_of(rel).to_string(),
             folder: folder_of(rel).to_string(),
             mtime,
+            ctime: mtime + 1000,
         }
     }
 
@@ -2418,57 +3544,198 @@ mod tests {
         ]
     }
 
+    fn folder_rows(rows: &[NoteRow]) -> Vec<FolderRow> {
+        ["Projects", "Projects/Archive", "Skills"]
+            .iter()
+            .map(|rel| {
+                let prefix = format!("{rel}/");
+                let inside: Vec<&NoteRow> = rows
+                    .iter()
+                    .filter(|r| r.folder == *rel || r.folder.starts_with(&prefix))
+                    .collect();
+                FolderRow {
+                    rel: rel.to_string(),
+                    name: stem_of(rel).to_string(),
+                    parent: folder_of(rel).to_string(),
+                    count: inside.len(),
+                    mtime: inside.iter().map(|r| r.mtime).max().unwrap_or(0),
+                    ctime: inside.iter().map(|r| r.ctime).min().unwrap_or(0),
+                }
+            })
+            .collect()
+    }
+
+    fn rels(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                Item::Folder(rel) => format!("folder:{rel}"),
+                Item::Note(rel) => rel.clone(),
+            })
+            .collect()
+    }
+
     #[test]
-    fn folder_filter_recursive_and_root_exact() {
+    fn folders_view_root_and_opened_folder() {
         let rows = sample();
-        let rels = |filter: Option<&str>| {
-            view_rows(&rows, filter, None, SortCol::Name, true)
-                .iter()
-                .map(|&i| rows[i].rel.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(rels(None).len(), 4);
-        assert_eq!(rels(Some("")), vec!["Ideas.md"]);
-        // Recursive: Projects includes Archive.
-        assert_eq!(
-            rels(Some("Projects")),
-            vec!["Projects/Billing UI.md", "Projects/Archive/Old pitch.md"]
+        let folders = folder_rows(&rows);
+        // Root: top-level folders first (with counts), then
+        // root notes. Subfolders do not leak to the root.
+        let root = view_items(
+            &rows, &folders, NotesView::Folders, "", None, "", SortCol::Name, true,
         );
-        assert_eq!(rels(Some("Projects/Archive")), vec!["Projects/Archive/Old pitch.md"]);
-        assert!(rels(Some("Nope")).is_empty());
+        assert_eq!(
+            rels(&root),
+            vec!["folder:Projects", "folder:Skills", "Ideas.md"]
+        );
+        // Opened folder: its subfolders + its direct notes.
+        let opened = view_items(
+            &rows,
+            &folders,
+            NotesView::Folders,
+            "Projects",
+            None,
+            "",
+            SortCol::Name,
+            true,
+        );
+        assert_eq!(
+            rels(&opened),
+            vec!["folder:Projects/Archive", "Projects/Billing UI.md"]
+        );
+        // Counts are recursive.
+        assert_eq!(folders[0].count, 2);
+        assert_eq!(folders[1].count, 1);
+    }
+
+    #[test]
+    fn all_notes_view_every_note_no_folders() {
+        let rows = sample();
+        let folders = folder_rows(&rows);
+        let all = view_items(
+            &rows, &folders, NotesView::All, "Projects", None, "", SortCol::Name, true,
+        );
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|i| !i.is_folder()));
+    }
+
+    #[test]
+    fn search_scopes_to_open_folder_and_matches_folder_names() {
+        let rows = sample();
+        let folders = folder_rows(&rows);
+        let mut search = HashMap::new();
+        search.insert("Projects/Billing UI.md".to_string(), "line".to_string());
+        search.insert("Skills/Figma.md".to_string(), "line".to_string());
+        // In Projects, the Skills hit is out of scope.
+        let scoped = view_items(
+            &rows,
+            &folders,
+            NotesView::Folders,
+            "Projects",
+            Some(&search),
+            "billing",
+            SortCol::Name,
+            true,
+        );
+        assert_eq!(rels(&scoped), vec!["Projects/Billing UI.md"]);
+        // A folder whose name matches shows as a jump target.
+        let jump = view_items(
+            &rows,
+            &folders,
+            NotesView::Folders,
+            "",
+            Some(&search),
+            "skills",
+            SortCol::Name,
+            true,
+        );
+        assert_eq!(
+            rels(&jump),
+            vec!["folder:Skills", "Projects/Billing UI.md", "Skills/Figma.md"]
+        );
+        // All notes searches everywhere.
+        let everywhere = view_items(
+            &rows,
+            &folders,
+            NotesView::All,
+            "",
+            Some(&search),
+            "x",
+            SortCol::Name,
+            true,
+        );
+        assert_eq!(everywhere.len(), 2);
     }
 
     #[test]
     fn sort_columns_both_directions() {
         let rows = sample();
+        let folders = folder_rows(&rows);
         let names = |sort: SortCol, asc: bool| {
-            view_rows(&rows, None, None, sort, asc)
+            view_items(&rows, &folders, NotesView::All, "", None, "", sort, asc)
                 .iter()
-                .map(|&i| rows[i].name.clone())
+                .map(|i| stem_of(i.rel()).to_string())
                 .collect::<Vec<_>>()
         };
         assert_eq!(names(SortCol::Name, true)[0], "Billing UI");
         assert_eq!(names(SortCol::Name, false)[0], "Old pitch");
         assert_eq!(names(SortCol::Edited, false)[0], "Figma");
         assert_eq!(names(SortCol::Edited, true)[0], "Billing UI");
+        // Created follows ctime (mtime + 1000 in the sample).
+        assert_eq!(names(SortCol::Created, false)[0], "Figma");
+        assert_eq!(names(SortCol::Created, true)[0], "Billing UI");
         // Folder: root first ascending, then Projects, Skills.
         assert_eq!(names(SortCol::Folder, true)[0], "Ideas");
         assert_eq!(names(SortCol::Folder, false)[0], "Figma");
+        // Folders stay first even when sorting descending.
+        let root = view_items(
+            &rows, &folders, NotesView::Folders, "", None, "", SortCol::Name, false,
+        );
+        assert!(root[0].is_folder() && root[1].is_folder());
     }
 
     #[test]
-    fn search_set_intersects_folder_filter() {
-        let rows = sample();
-        let mut search = HashMap::new();
-        search.insert("Projects/Billing UI.md".to_string(), "line".to_string());
-        search.insert("Skills/Figma.md".to_string(), "line".to_string());
-        let out = view_rows(&rows, Some("Projects"), Some(&search), SortCol::Name, true);
-        assert_eq!(out.len(), 1);
-        assert_eq!(rows[out[0]].name, "Billing UI");
+    fn breadcrumb_path_segments() {
+        assert_eq!(breadcrumb(""), vec![(String::new(), "Vault root".to_string())]);
+        assert_eq!(
+            breadcrumb("Projects/Archive"),
+            vec![
+                (String::new(), "Vault root".to_string()),
+                ("Projects".to_string(), "Projects".to_string()),
+                ("Projects/Archive".to_string(), "Archive".to_string()),
+            ]
+        );
     }
 
     #[test]
-    fn counts_match_recursive_filter() {
+    fn grid_columns_fit_width() {
+        assert_eq!(grid_columns(100.0, 12.0), 1);
+        assert_eq!(grid_columns(428.0, 12.0), 2);
+        assert_eq!(grid_columns(757.0, 12.0), 3);
+        assert_eq!(grid_columns(1200.0, 12.0), 5);
+    }
+
+    #[test]
+    fn view_layout_sort_names_round_trip() {
+        for view in [NotesView::Folders, NotesView::All] {
+            assert_eq!(NotesView::from_name(view.name()), Some(view));
+        }
+        for layout in [NotesLayout::Grid, NotesLayout::List, NotesLayout::Table] {
+            assert_eq!(NotesLayout::from_name(layout.name()), Some(layout));
+        }
+        for col in [
+            SortCol::Name,
+            SortCol::Folder,
+            SortCol::Edited,
+            SortCol::Created,
+        ] {
+            assert_eq!(SortCol::from_name(col.name()), Some(col));
+        }
+        assert_eq!(NotesView::from_name("chips"), None);
+    }
+
+    #[test]
+    fn counts_match_recursive_contents() {
         let rows = sample();
         let folders = vec![
             "Projects".to_string(),
@@ -2480,20 +3747,6 @@ mod tests {
         assert_eq!(counts["Projects"], 2);
         assert_eq!(counts["Projects/Archive"], 1);
         assert_eq!(counts["Skills"], 1);
-    }
-
-    #[test]
-    fn chips_wrap_and_more_reserves_room() {
-        // Ten 100px chips, 320px rows, 8 gap: 3 per row.
-        let widths = vec![100.0; 10];
-        // Two rows hold 6, but More (60) must fit in row 2:
-        // 5 chips + More.
-        assert_eq!(chips_visible(&widths, 320.0, 8.0, 2, 60.0), 5);
-        // Everything fits: no More.
-        assert_eq!(chips_visible(&widths[..6], 320.0, 8.0, 2, 60.0), 6);
-        assert_eq!(chips_visible(&[], 320.0, 8.0, 2, 60.0), 0);
-        // Full-width chips: one plus More in two rows.
-        assert_eq!(chips_visible(&[320.0, 320.0, 320.0], 320.0, 8.0, 2, 60.0), 1);
     }
 
     #[test]

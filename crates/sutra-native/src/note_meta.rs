@@ -29,6 +29,10 @@ pub struct NoteMeta {
     /// to 1.0 (bottom). Only written when set.
     pub cover_y: Option<f32>,
     pub description: Option<String>,
+    /// First body lines as plain text (Polish Part 5
+    /// Grid/List previews). Read from the file head only;
+    /// never written back to frontmatter.
+    pub preview: Option<String>,
 }
 
 impl NoteMeta {
@@ -37,6 +41,7 @@ impl NoteMeta {
             && self.cover.is_none()
             && self.cover_y.is_none()
             && self.description.is_none()
+            && self.preview.is_none()
     }
 }
 
@@ -317,7 +322,101 @@ pub fn read_meta_head(path: &Path) -> Option<NoteMeta> {
     // A frontmatter block cut off by the 64 KiB cap has no
     // closing delimiter in the slice; parse_meta then
     // returns defaults rather than guessing.
-    Some(parse_meta(&text))
+    let mut meta = parse_meta(&text);
+    meta.preview = preview_from_body(&text);
+    Some(meta)
+}
+
+
+/// First lines of the body as one plain-text preview
+/// (Polish Part 5): frontmatter, a leading H1, blank lines,
+/// image-only lines and Markdown markers are dropped; up to
+/// about 240 characters are kept. Description (when set) is
+/// preferred by the caller over this.
+pub fn preview_from_body(text: &str) -> Option<String> {
+    let body = body_text(text);
+    let mut out = String::new();
+    let mut seen_content = false;
+    let mut in_fence = false;
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || line.is_empty() {
+            continue;
+        }
+        // Leading H1 is the title, already shown on the card.
+        if !seen_content && line.starts_with("# ") {
+            seen_content = true;
+            continue;
+        }
+        seen_content = true;
+        if line.starts_with("![")
+            || line.starts_with('|')
+            || line == "---"
+            || line == "***"
+        {
+            continue;
+        }
+        let mut clean = line
+            .trim_start_matches('#')
+            .trim_start()
+            .trim_start_matches('>')
+            .trim_start()
+            .to_string();
+        for marker in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+            if let Some(rest) = clean.strip_prefix(marker) {
+                clean = rest.to_string();
+                break;
+            }
+        }
+        // [text](url) / [[target|alias]] keep the words only.
+        let mut words = String::with_capacity(clean.len());
+        let chars: Vec<char> = clean.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '[' {
+                if let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == ']') {
+                    let inner: String = chars[i + 1..close].iter().collect();
+                    let inner = inner
+                        .trim_start_matches('[')
+                        .rsplit('|')
+                        .next()
+                        .unwrap_or(&inner)
+                        .to_string();
+                    words.push_str(&inner);
+                    i = close + 1;
+                    if chars.get(i) == Some(&'(') {
+                        if let Some(end) =
+                            (i + 1..chars.len()).find(|&j| chars[j] == ')')
+                        {
+                            i = end + 1;
+                        }
+                    }
+                    continue;
+                }
+            }
+            if !matches!(chars[i], '*' | '_' | '`' | '~') {
+                words.push(chars[i]);
+            }
+            i += 1;
+        }
+        let words = words.trim();
+        if words.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(words);
+        if out.chars().count() >= 240 {
+            break;
+        }
+    }
+    let out: String = out.chars().take(240).collect();
+    (!out.trim().is_empty()).then(|| out.trim().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,6 +1120,17 @@ pub fn file_stamp(path: &Path) -> Option<(u64, u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_skips_frontmatter_title_and_markers() {
+        let text = "---\ndescription: \"One line\"\n---\n# Billing UI\n\nRebuilding the **billing** flow as a [case study](https://example.com).\n\n- tokens first\n- then screens\n";
+        assert_eq!(
+            preview_from_body(text).as_deref(),
+            Some("Rebuilding the billing flow as a case study. tokens first then screens")
+        );
+        assert_eq!(preview_from_body("# Only a title\n"), None);
+        assert_eq!(preview_from_body(""), None);
+    }
 
     #[test]
     fn lucide_picker_catalog_resolves_and_covers_categories() {

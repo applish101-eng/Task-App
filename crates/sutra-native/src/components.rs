@@ -2204,12 +2204,35 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
 /// same toolbar row. Width is the caller's available width.
 /// Returns the clicked index.
 pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -> Option<usize> {
+    segmented_sized(ui, pal, labels, selected, ui.available_width(), tokens::RADIUS_CONTROL)
+}
+
+/// Pill switch (Polish Part 5: Folders | All notes): the
+/// segmented control at a fixed width with fully round ends.
+/// Hover/press change colour only; the box never moves.
+pub fn pill_switch(
+    ui: &mut Ui,
+    pal: &Palette,
+    labels: &[&str],
+    selected: usize,
+    width: f32,
+) -> Option<usize> {
+    segmented_sized(ui, pal, labels, selected, width, tokens::CONTROL_H / 2.0)
+}
+
+fn segmented_sized(
+    ui: &mut Ui,
+    pal: &Palette,
+    labels: &[&str],
+    selected: usize,
+    width: f32,
+    radius: f32,
+) -> Option<usize> {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), tokens::CONTROL_H),
+        egui::vec2(width, tokens::CONTROL_H),
         Sense::click(),
     );
-    ui.painter()
-        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
+    ui.painter().rect_filled(rect, radius, pal.faint);
     let seg_w = rect.width() / labels.len() as f32;
     // Highlight slides between segments (§3: 180ms, ease-out;
     // index space, so a resize mid-slide still lands exactly).
@@ -2226,14 +2249,15 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
     );
     // Press darkens the highlight while held (80ms).
     let seg_press = motion::press_t(ui, resp.id, resp.is_pointer_button_down_on());
+    let hl_radius = (radius - tokens::SEGMENT_PAD).max(0.0);
     ui.painter().rect_filled(
         hl,
-        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        hl_radius,
         motion::lerp(pal.elevated, pal.accent_bg, seg_press),
     );
     ui.painter().rect_stroke(
         hl,
-        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        hl_radius,
         Stroke::new(1.0, pal.border),
     );
     let pointer = resp.hover_pos();
@@ -2248,7 +2272,7 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
             let t = motion::hover_t(ui, resp.id.with(("seg_hover", i)), true);
             ui.painter().rect_filled(
                 seg,
-                tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+                hl_radius,
                 motion::lerp(Color32::TRANSPARENT, pal.hover, t),
             );
         } else {
@@ -2267,6 +2291,90 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, labels: &[&str], selected: usize) -
                     clicked = Some(i);
                 }
             }
+        }
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    clicked
+}
+
+
+/// Icon segmented control (Polish Part 5 layout switch:
+/// Grid / List / Table): fixed 32px segments on the same
+/// faint track, tooltips name each layout, hover and press
+/// change colour only. Returns the clicked index.
+pub fn icon_segmented(
+    ui: &mut Ui,
+    pal: &Palette,
+    items: &[(Icon, &str)],
+    selected: usize,
+) -> Option<usize> {
+    let seg_w = tokens::CONTROL_H;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(seg_w * items.len() as f32, tokens::CONTROL_H),
+        Sense::click(),
+    );
+    ui.painter()
+        .rect_filled(rect, tokens::RADIUS_CONTROL, pal.faint);
+    let anim = motion::glide_travel(
+        ui.ctx(),
+        resp.id.with("icon_segment"),
+        selected as f32,
+        tokens::MOTION_SEGMENT_SECS,
+    );
+    let hl = Rect::from_min_size(
+        rect.min + egui::vec2(seg_w * anim + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
+        egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+    );
+    let seg_press = motion::press_t(ui, resp.id, resp.is_pointer_button_down_on());
+    ui.painter().rect_filled(
+        hl,
+        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        motion::lerp(pal.elevated, pal.accent_bg, seg_press),
+    );
+    ui.painter().rect_stroke(
+        hl,
+        tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+        Stroke::new(1.0, pal.border),
+    );
+    let pointer = resp.hover_pos();
+    let mut clicked = None;
+    for (i, (icon, tip)) in items.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            rect.min + egui::vec2(seg_w * i as f32 + tokens::SEGMENT_PAD, tokens::SEGMENT_PAD),
+            egui::vec2(seg_w - 2.0 * tokens::SEGMENT_PAD, tokens::SEGMENT_H),
+        );
+        let hovered = pointer.is_some_and(|pos| seg.contains(pos));
+        if hovered && i != selected {
+            let t = motion::hover_t(ui, resp.id.with(("icon_seg_hover", i)), true);
+            ui.painter().rect_filled(
+                seg,
+                tokens::RADIUS_CONTROL - tokens::SEGMENT_PAD,
+                motion::lerp(Color32::TRANSPARENT, pal.hover, t),
+            );
+        } else {
+            let _ = motion::hover_t(ui, resp.id.with(("icon_seg_hover", i)), false);
+        }
+        let icon_rect = Rect::from_center_size(
+            seg.center(),
+            egui::vec2(crate::icons::ICON_MD, crate::icons::ICON_MD),
+        );
+        icons::paint(
+            ui.painter(),
+            *icon,
+            icon_rect,
+            if i == selected || hovered { pal.text } else { pal.muted },
+        );
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if seg.contains(pos) {
+                    clicked = Some(i);
+                }
+            }
+        }
+        if hovered {
+            resp.clone().on_hover_text(*tip);
         }
     }
     if resp.hovered() {
