@@ -1007,16 +1007,21 @@ where
 
 /// Hover popup state (Final Phase 2), shared by the vault
 /// switcher and the note outline. The trigger, the 4px gap and
-/// the popover are one hover area: hovering the trigger opens,
-/// leaving the whole union starts a ~300ms close delay (so the
-/// pointer can cross the gap), re-entering cancels it. Clicking
-/// the trigger pins it open (pointer may leave); Esc or an
-/// outside click closes it outright.
+/// the popover are one hover area: hovering the trigger opens
+/// (after the popup's open delay — 0 for the vault switcher,
+/// 150ms for the outline, Polish Part 2), leaving the whole
+/// union starts a ~300ms close delay (so the pointer can cross
+/// the gap), re-entering cancels it. Clicking the trigger pins
+/// it open (pointer may leave); Esc or an outside click closes
+/// it outright.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HoverPopup {
     pub open: bool,
     pub pinned: bool,
     close_at: Option<f64>,
+    /// When a hover-open becomes due (open delay running).
+    open_at: Option<f64>,
+    open_delay_secs: f64,
     /// After Esc/outside-click/choosing an item while the
     /// pointer is still on the trigger, hover must not reopen
     /// it instantly; suppression clears when the pointer
@@ -1025,18 +1030,47 @@ pub struct HoverPopup {
 }
 
 impl HoverPopup {
-    /// Pointer is on the trigger: open (hover) and cancel any
-    /// pending close.
+    /// Rest-on-trigger time before a hover opens this popup.
+    /// Idempotent; the outline sets it every frame.
+    pub fn set_open_delay(&mut self, secs: f64) {
+        self.open_delay_secs = secs.max(0.0);
+    }
+
+    /// Pointer is on the trigger: open at once (no open
+    /// delay) and cancel any pending close.
     pub fn trigger_hovered(&mut self) {
         if !self.hover_suppressed {
             self.open = true;
         }
+        self.open_at = None;
         self.close_at = None;
     }
 
-    /// Pointer is no longer on the trigger.
+    /// Pointer is on the trigger at time `now`: with an open
+    /// delay, schedule the open instead of opening now (the
+    /// pointer must still be resting there when it comes due;
+    /// leaving cancels it). Returns the seconds until the
+    /// scheduled open when a repaint must be booked for it.
+    pub fn trigger_hovered_at(&mut self, now: f64) -> Option<f64> {
+        self.close_at = None;
+        if self.open || self.hover_suppressed {
+            self.open_at = None;
+            return None;
+        }
+        if self.open_delay_secs <= 0.0 {
+            self.open = true;
+            self.open_at = None;
+            return None;
+        }
+        let due = *self.open_at.get_or_insert(now + self.open_delay_secs);
+        Some((due - now).max(0.0))
+    }
+
+    /// Pointer is no longer on the trigger: a pending
+    /// hover-open is cancelled, suppression clears.
     pub fn trigger_left(&mut self) {
         self.hover_suppressed = false;
+        self.open_at = None;
     }
 
     /// Pointer is somewhere in the trigger + gap + popover union.
@@ -1048,6 +1082,7 @@ impl HoverPopup {
     /// pinned. Returns true when a repaint must be scheduled
     /// for the deadline.
     pub fn pointer_outside(&mut self, now: f64) -> bool {
+        self.open_at = None;
         if self.open && !self.pinned && self.close_at.is_none() {
             self.close_at = Some(now + tokens::POPUP_CLOSE_DELAY_SECS);
             return true;
@@ -1055,11 +1090,22 @@ impl HoverPopup {
         false
     }
 
-    /// Advance time; closes when the delay has elapsed.
-    pub fn tick(&mut self, now: f64) {
+    /// Advance time: a due hover-open opens, a due close
+    /// closes. Returns true when this tick opened the popup.
+    pub fn tick(&mut self, now: f64) -> bool {
+        let mut opened = false;
+        if !self.open
+            && !self.hover_suppressed
+            && self.open_at.is_some_and(|t| now >= t)
+        {
+            self.open = true;
+            self.open_at = None;
+            opened = true;
+        }
         if !self.pinned && self.close_at.is_some_and(|t| now >= t) {
             self.close();
         }
+        opened
     }
 
     /// Click on the trigger: pin open, or unpin (it then stays
@@ -1076,6 +1122,7 @@ impl HoverPopup {
     pub fn pin(&mut self) {
         self.open = true;
         self.pinned = true;
+        self.open_at = None;
         self.close_at = None;
         self.hover_suppressed = false;
     }
@@ -1084,6 +1131,7 @@ impl HoverPopup {
     pub fn close(&mut self) {
         self.open = false;
         self.pinned = false;
+        self.open_at = None;
         self.close_at = None;
         self.hover_suppressed = true;
     }
@@ -1885,6 +1933,41 @@ mod tests {
         assert!(p.pointer_outside(11.0));
         p.tick(11.30);
         assert!(!p.open);
+    }
+
+    #[test]
+    fn outline_open_waits_150ms_and_leaving_cancels() {
+        // Polish Part 2: rest 150ms on the dashes to open;
+        // brushing past (leaving early) never opens it.
+        let mut p = HoverPopup::default();
+        p.set_open_delay(0.150);
+        assert!(p.trigger_hovered_at(10.0).is_some());
+        assert!(!p.open);
+        assert!(!p.tick(10.14));
+        assert!(!p.open, "must not open before 150ms");
+        assert!(p.tick(10.15), "tick reports the open");
+        assert!(p.open && !p.pinned);
+        // Close still waits ~300ms after leaving the union
+        // (trigger + gap + popover).
+        assert!(p.pointer_outside(11.0));
+        p.tick(11.29);
+        assert!(p.open);
+        p.pointer_inside();
+        p.tick(12.0);
+        assert!(p.open, "gap/popover counts once open");
+        assert!(p.pointer_outside(12.0));
+        p.tick(12.30);
+        assert!(!p.open);
+        // Leaving the trigger before the delay cancels.
+        p.trigger_left();
+        assert!(p.trigger_hovered_at(13.0).is_some());
+        p.trigger_left();
+        assert!(!p.tick(13.50));
+        assert!(!p.open);
+        // No delay (vault switcher): opens at once.
+        let mut v = HoverPopup::default();
+        assert!(v.trigger_hovered_at(0.0).is_none());
+        assert!(v.open);
     }
 
     #[test]

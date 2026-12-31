@@ -317,6 +317,52 @@ const OUTLINE_ID: &str = "lifeos_outline";
 const OUTLINE_GUTTER: f32 = 40.0;
 const OUTLINE_POPOVER_W: f32 = 240.0;
 
+/// Dash length by heading level (longer = higher level).
+fn outline_dash_w(level: u8) -> f32 {
+    match level {
+        1 => tokens::S6,
+        2 => tokens::S4,
+        _ => tokens::S3,
+    }
+}
+
+/// Vertical pitch of the resting dashes: spread over the
+/// middle of the editor, compressing for long notes.
+fn outline_dash_pitch(editor_h: f32, n: usize) -> f32 {
+    (editor_h * 0.6 / n.max(1) as f32).clamp(4.0, 12.0)
+}
+
+/// The dashes' own bounds inside the rail (Polish Part 2):
+/// first dash top to last dash bottom, longest dash wide,
+/// right edges aligned S2 from the rail edge. Painting and
+/// the hover trigger both derive from this rect, so they
+/// can never drift apart.
+fn outline_dash_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Rect {
+    let n = entries.len().max(1);
+    let pitch = outline_dash_pitch(rail.height(), n);
+    let total_h = pitch * n as f32;
+    let y0 = rail.center().y - total_h / 2.0;
+    let w = entries
+        .iter()
+        .map(|e| outline_dash_w(e.level))
+        .fold(0.0f32, f32::max);
+    // Dashes are 2px strokes centred in their pitch slots.
+    let top = y0 + pitch / 2.0 - 1.0;
+    let bottom = y0 + total_h - pitch / 2.0 + 1.0;
+    Rect::from_min_max(
+        egui::pos2(rail.right() - tokens::S2 - w, top),
+        egui::pos2(rail.right() - tokens::S2, bottom.max(top + 2.0)),
+    )
+}
+
+/// Hover/click trigger (Polish Part 2): the dashes' bounds
+/// plus 8px on every side, and no taller — the old trigger
+/// spanned the whole editor height, so pointing below the
+/// lines opened the outline.
+fn outline_trigger_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Rect {
+    outline_dash_rect(rail, entries).expand(tokens::OUTLINE_TRIGGER_PAD)
+}
+
 /// Ctrl+Shift+O (main.rs): toggle the outline popover.
 /// Keyboard-opened means pinned (arrows/Enter work, pointer
 /// may leave); toggling again closes it.
@@ -888,13 +934,15 @@ impl SutraApp {
     }
 
     /// Resting rail (or fallback button) + popover for the note
-    /// outline (Final Phase 2). The dash hit area is 28px wide;
-    /// the popover sits 4px beside it (no gap to cross), and
-    /// trigger + gap + popover are one hover area with a
-    /// ~300ms close delay. Clicking the trigger pins it open;
-    /// Esc or an outside click closes it. Inside, scrolling
-    /// moves in whole row units so no row is ever cut in half
-    /// at the bottom.
+    /// outline (Final Phase 2; Polish Part 2). The trigger is
+    /// the dashes' own bounds plus 8px — pointing below the
+    /// lines never opens it — and the pointer must rest there
+    /// 150ms before it opens. The popover sits 4px beside the
+    /// dashes; once open, trigger + gap + popover are one
+    /// hover area with a ~300ms close delay. Clicking the
+    /// trigger pins it open; Esc or an outside click closes
+    /// it. Inside, scrolling moves in whole row units so no
+    /// row is ever cut in half at the bottom.
     #[allow(clippy::too_many_arguments)]
     fn outline_ui(
         &mut self,
@@ -922,21 +970,29 @@ impl SutraApp {
             .unwrap_or(0);
 
         let now = ui.ctx().input(|i| i.time);
-        outline.popup.tick(now);
+        outline
+            .popup
+            .set_open_delay(tokens::OUTLINE_OPEN_DELAY_SECS);
+        // A hover-open coming due this tick selects the
+        // current section, like an instant open would.
+        let opened = outline.popup.tick(now);
+        if opened {
+            outline.selected = current;
+            outline.ensure_selected = true;
+        }
         let was_open = outline.popup.open;
 
-        // Trigger geometry: the 28px-wide dash hit area in the
-        // gutter, else a 28px button at the editor's top-right.
-        let (trigger, rail_rect) = if gutter_fits {
+        // Trigger geometry (Polish Part 2): the dashes' own
+        // bounds plus 8px in the gutter, else a 28px button
+        // at the editor's top-right. Never the full rail
+        // height — pointing below the lines must not open it.
+        let (trigger, rail_rect, dash_rect) = if gutter_fits {
             let rail = Rect::from_min_size(
                 egui::pos2(editor_rect.right() - OUTLINE_GUTTER, editor_rect.top()),
                 egui::vec2(OUTLINE_GUTTER, editor_rect.height()),
             );
-            let hit = Rect::from_min_size(
-                egui::pos2(rail.right() - tokens::HIT_MIN, rail.top()),
-                egui::vec2(tokens::HIT_MIN, rail.height()),
-            );
-            (hit, Some(rail))
+            let dashes = outline_dash_rect(rail, &entries);
+            (outline_trigger_rect(rail, &entries), Some(rail), dashes)
         } else {
             let btn = Rect::from_min_size(
                 egui::pos2(
@@ -945,7 +1001,7 @@ impl SutraApp {
                 ),
                 egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
             );
-            (btn, None)
+            (btn, None, btn)
         };
         let trigger_resp = ui.interact(
             trigger,
@@ -954,7 +1010,11 @@ impl SutraApp {
         );
         let pointer = ui.ctx().pointer_latest_pos();
         if pointer.is_some_and(|pos| trigger.contains(pos)) {
-            outline.popup.trigger_hovered();
+            // Rest 150ms on the lines before opening; book
+            // the repaint that will open it.
+            if let Some(wait) = outline.popup.trigger_hovered_at(now) {
+                ui.ctx().request_repaint_after_secs(wait as f32);
+            }
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else {
             outline.popup.trigger_left();
@@ -973,16 +1033,11 @@ impl SutraApp {
         if let Some(rail) = rail_rect {
             // Resting dashes: longer for higher levels, current
             // section brighter. Pitch compresses for long notes.
-            let n = entries.len() as f32;
-            let pitch = (editor_rect.height() * 0.6 / n).clamp(4.0, 12.0);
-            let total_h = pitch * n;
-            let y0 = rail.center().y - total_h / 2.0;
+            // Same geometry as the trigger (outline_dash_rect).
+            let pitch = outline_dash_pitch(editor_rect.height(), entries.len());
+            let y0 = rail.center().y - pitch * entries.len() as f32 / 2.0;
             for (i, e) in entries.iter().enumerate() {
-                let w = match e.level {
-                    1 => tokens::S6,
-                    2 => tokens::S4,
-                    _ => tokens::S3,
-                };
+                let w = outline_dash_w(e.level);
                 let y = y0 + pitch * i as f32 + pitch / 2.0;
                 let color = if i == current {
                     pal.text
@@ -1044,13 +1099,16 @@ impl SutraApp {
         outline.scroll_units =
             outline_scroll_clamp(outline.scroll_units, content_units, visible_units);
 
-        // Right beside the dashes: 4px gap, no more. Fallback
-        // button: 4px below it, right edges aligned.
+        // Right beside the dashes themselves: 4px gap, no
+        // more (the trigger's 8px pad overlaps the gap, and
+        // the hover zone below unions trigger + gap + popover
+        // once open). Fallback button: 4px below it, right
+        // edges aligned.
         let pop_pos = if gutter_fits {
             egui::pos2(
-                (trigger.left() - tokens::POPUP_GAP - OUTLINE_POPOVER_W)
+                (dash_rect.left() - tokens::POPUP_GAP - OUTLINE_POPOVER_W)
                     .max(screen.left() + tokens::S2),
-                (trigger.center().y - pop_h / 2.0).clamp(
+                (dash_rect.center().y - pop_h / 2.0).clamp(
                     screen.top() + tokens::S2,
                     (screen.bottom() - pop_h - tokens::S2).max(screen.top() + tokens::S2),
                 ),
@@ -2596,6 +2654,34 @@ mod tests {
         assert_eq!(outline_ensure_visible(0, 3, 2, 62, 15), 0);
         // Last heading: clamped to the exact end.
         assert_eq!(outline_ensure_visible(0, 59, 2, 62, 15), 47);
+    }
+
+    #[test]
+    fn outline_trigger_is_dashes_plus_8px_only() {
+        // Polish Part 2: pointing below (or above) the lines
+        // must not open the outline; only the dashes' bounds
+        // plus 8px count.
+        let entries = crate::outline::parse_outline("# One\n\n## Two\n\n## Three\n");
+        assert_eq!(entries.len(), 3);
+        let rail = Rect::from_min_size(egui::pos2(1000.0, 0.0), egui::vec2(40.0, 768.0));
+        let dashes = outline_dash_rect(rail, &entries);
+        let trigger = outline_trigger_rect(rail, &entries);
+        assert_eq!(trigger, dashes.expand(8.0));
+        assert_eq!(trigger.center().y, rail.center().y);
+        let cx = dashes.center().x;
+        assert!(trigger.contains(egui::pos2(cx, dashes.center().y)));
+        assert!(trigger.contains(egui::pos2(cx, dashes.bottom() + 7.0)));
+        assert!(!trigger.contains(egui::pos2(cx, dashes.bottom() + 9.0)));
+        assert!(!trigger.contains(egui::pos2(cx, dashes.top() - 9.0)));
+        // The old full-height trigger opened from here:
+        assert!(!trigger.contains(egui::pos2(cx, rail.bottom() - 4.0)));
+        assert!(!trigger.contains(egui::pos2(cx, rail.top() + 4.0)));
+        // Many headings: still bounded by the dash stack.
+        let many: String = (0..60).map(|i| format!("## S{i}\n\n")).collect();
+        let entries = crate::outline::parse_outline(&many);
+        let trigger = outline_trigger_rect(rail, &entries);
+        assert!(trigger.height() < rail.height() * 0.7);
+        assert!(!trigger.contains(egui::pos2(cx, rail.bottom() - 4.0)));
     }
 
     #[test]

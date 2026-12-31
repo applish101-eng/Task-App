@@ -59,6 +59,14 @@ pub const POPUP_GAP: f32 = S1;
 /// Hover popup closes this long after the pointer leaves the
 /// trigger + gap + popover union (Final Phase 2).
 pub const POPUP_CLOSE_DELAY_SECS: f64 = 0.300;
+/// Note outline (Polish Part 2): the pointer must rest on the
+/// dashes this long before the popover opens, so brushing
+/// past the rail never flashes it open.
+pub const OUTLINE_OPEN_DELAY_SECS: f64 = 0.150;
+/// Note outline trigger padding (Polish Part 2): the hover
+/// area is the dashes' own bounds plus this on every side —
+/// no taller. Pointer below the lines must not open it.
+pub const OUTLINE_TRIGGER_PAD: f32 = S2;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 /// Non-button hit areas (checkbox, outline dashes) use it, and
 /// so do the sidebar bottom row's Settings/collapse buttons.
