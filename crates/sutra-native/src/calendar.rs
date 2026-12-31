@@ -463,14 +463,15 @@ pub fn show(
 /// (BS by default, following Settings > Calendar dates:
 /// 0 = BS, 1 = AD, 2 = Full), today as a filled rounded
 /// block, one dot under the number for days with items.
-/// "Full" shows both dates only when rows are at least
-/// 40px with clear space between the lines; a tight height
-/// budget drops it back to the single BS number at 32px.
-/// The selected day's BS + AD date is shown by the caller
-/// in one line under the grid. Always the full month — no
-/// Week/Month switch and no Today button. Returns the BS
-/// date the user clicked, if any; `marked` days (tasks due
-/// or events) get the dot.
+/// "Full" (Polish Part 6) shows the BS number with only
+/// the AD day under it ("16", not "16/12" — the months are
+/// in the header), and only in 44px rows tall enough that
+/// the two numbers and today's box never touch; a tight
+/// height budget drops it back to the single BS number at
+/// 32px. No selected-date line under the grid. Always the
+/// full month — no Week/Month switch and no Today button.
+/// Returns the BS date the user clicked, if any; `marked`
+/// days (tasks due or events) get the dot.
 
 /// Week rows the compact grid needs for the displayed month.
 pub fn compact_weeks(state: &CalState, display: u8) -> usize {
@@ -496,7 +497,7 @@ fn compact_grid(state: &CalState, display: u8) -> (u32, usize) {
 }
 
 /// Height of one day cell at natural size: 32px single
-/// number, 40px in Full display (both dates, clear space).
+/// number, 44px in Full display (BS + AD day, clear space).
 pub fn compact_cell_h(display: u8) -> f32 {
     if display == 2 {
         tokens::CAL_CELL_FULL_H
@@ -505,10 +506,25 @@ pub fn compact_cell_h(display: u8) -> f32 {
     }
 }
 
-/// Whether the grid shows the small second date: Full
-/// display only, and only at 40px rows or taller.
+/// Whether the grid shows the small AD day: Full display
+/// only, and only at 44px rows or taller.
 pub fn compact_shows_secondary(display: u8, cell_h: f32) -> bool {
     display == 2 && cell_h >= tokens::CAL_CELL_FULL_H
+}
+
+/// The small number under the BS day in Full display
+/// (Polish Part 6): the AD day only, never "16/12".
+pub fn compact_secondary_label(ad_day: u32) -> String {
+    ad_day.to_string()
+}
+
+/// Centre offsets of the two numbers in a Full row, from
+/// the cell top (Polish Part 6). At 44px the BS line box
+/// (16px) and AD line box (13px) keep clear space between
+/// them and inside today's filled box (1px inset), so
+/// nothing touches.
+pub fn compact_full_number_ys(cell_h: f32) -> (f32, f32) {
+    (cell_h * 0.31, cell_h * 0.75)
 }
 
 /// Panel-header title for the right calendar: primary month
@@ -605,7 +621,7 @@ pub fn compact_step(state: &mut CalState, display: u8, delta: i32) {
 }
 
 /// `cell_h` is the caller's height budget for day cells
-/// (Full rows shrink from 40px toward the 32px single-
+/// (Full rows shrink from 44px toward the 32px single-
 /// number row before the To Do list loses rows; BS/AD rows
 /// are always 32px); `max_grid_h` caps the grid area itself
 /// in a very short window, scrolling inside as a backstop.
@@ -715,9 +731,9 @@ pub fn compact(
                     let primary_color = if is_today { disc_text } else { pal.text };
                     let secondary_color = if is_today { disc_text } else { meta };
                     // One large number (Part 3): BS by
-                    // default, AD in AD display. The small
-                    // second date appears only in Full
-                    // display at 40px rows.
+                    // default, AD in AD display. Full display
+                    // (Polish Part 6) adds only the AD day
+                    // under the BS number, in 44px rows.
                     let show_secondary =
                         compact_shows_secondary(display, cell_h);
                     let (primary, secondary) = if ad_mode {
@@ -725,17 +741,16 @@ pub fn compact(
                     } else if show_secondary {
                         (
                             day.to_string(),
-                            // Compact full AD date: "Dec 29"
-                            // is wider than a day cell and
-                            // ran into its neighbours.
-                            ad.map(|a| format!("{}/{}", a.day, a.month))
+                            ad.map(|a| compact_secondary_label(a.day))
                                 .unwrap_or_default(),
                         )
                     } else {
                         (day.to_string(), String::new())
                     };
+                    let (full_primary_y, full_secondary_y) =
+                        compact_full_number_ys(cell_h);
                     let number_y = if show_secondary {
-                        rect.top() + tokens::S2 + 2.0
+                        rect.top() + full_primary_y
                     } else {
                         rect.top() + tokens::S3
                     };
@@ -755,7 +770,7 @@ pub fn compact(
                         let sec_rect = ui.painter().text(
                             egui::pos2(
                                 rect.center().x,
-                                rect.bottom() - tokens::S2,
+                                rect.top() + full_secondary_y,
                             ),
                             egui::Align2::CENTER_CENTER,
                             secondary,
@@ -835,7 +850,10 @@ mod month_rows_tests {
 
 #[cfg(test)]
 mod compact_tests {
-    use super::{compact_cell_h, compact_shows_secondary};
+    use super::{
+        compact_cell_h, compact_full_number_ys, compact_secondary_label,
+        compact_shows_secondary,
+    };
     use crate::tokens;
 
     #[test]
@@ -843,14 +861,37 @@ mod compact_tests {
         // BS / AD: 32px rows, never a second number.
         assert_eq!(compact_cell_h(0), 32.0);
         assert_eq!(compact_cell_h(1), 32.0);
-        assert!(!compact_shows_secondary(0, 40.0));
-        assert!(!compact_shows_secondary(1, 40.0));
-        // Full: both dates only at 40px rows or taller.
+        assert!(!compact_shows_secondary(0, 44.0));
+        assert!(!compact_shows_secondary(1, 44.0));
+        // Full: AD day only at 44px rows or taller.
         assert_eq!(compact_cell_h(2), tokens::CAL_CELL_FULL_H);
-        assert!(compact_shows_secondary(2, 40.0));
-        assert!(!compact_shows_secondary(2, 39.0));
+        assert_eq!(tokens::CAL_CELL_FULL_H, 44.0);
+        assert!(compact_shows_secondary(2, 44.0));
+        assert!(!compact_shows_secondary(2, 43.0));
         assert!(!compact_shows_secondary(2, 32.0));
         // Day number is 13px (Part 3).
         assert_eq!(tokens::TYPE_CAL_DAY.size, 13.0);
+    }
+
+    #[test]
+    fn full_shows_ad_day_only_and_numbers_never_touch() {
+        // Polish Part 6: "16", not "16/12".
+        assert_eq!(compact_secondary_label(16), "16");
+        assert_eq!(compact_secondary_label(2), "2");
+        // At the 44px Full row, the BS line box (16px) and
+        // AD line box (13px) clear each other and today's
+        // filled box (1px inset) with space to spare.
+        let h = tokens::CAL_CELL_FULL_H;
+        let (bs_y, ad_y) = compact_full_number_ys(h);
+        let bs_top = bs_y - tokens::TYPE_CAL_DAY.line_height / 2.0;
+        let bs_bottom = bs_y + tokens::TYPE_CAL_DAY.line_height / 2.0;
+        let ad_top = ad_y - tokens::TYPE_CAL_SECONDARY.line_height / 2.0;
+        let ad_bottom = ad_y + tokens::TYPE_CAL_SECONDARY.line_height / 2.0;
+        assert!(bs_top > 1.0 + 2.0, "BS clears today's box top: {bs_top}");
+        assert!(ad_top - bs_bottom >= 4.0, "clear gap between numbers");
+        assert!(
+            ad_bottom < h - 1.0 - 2.0,
+            "AD clears today's box bottom: {ad_bottom}"
+        );
     }
 }

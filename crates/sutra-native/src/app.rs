@@ -4747,7 +4747,7 @@ impl SutraApp {
         settings_helper(
             ui,
             pal,
-            "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both. Full shows both dates when the rows have room (40px); otherwise it keeps the single BS number and the selected day line under the grid shows BS and AD.",
+            "Dates in the right Calendar panel: Bikram Sambat, Gregorian, or both. Full shows the BS number with the AD day under it when the rows have room (44px); otherwise it keeps the single BS number.",
         );
     }
 

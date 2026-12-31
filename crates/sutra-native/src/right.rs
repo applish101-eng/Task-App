@@ -1,8 +1,10 @@
 //! Right side: a stack of panels (Today / Calendar / To Do / Focus
-//! Timer) toggled from the icon row on top. Pressing an icon stacks
-//! that panel on top of the others (or removes it if already shown);
-//! panel headers drag to reorder, and the detach icon floats a panel
-//! as its own window that can be placed anywhere and re-docked.
+//! Timer) shown and hidden from the icon row on top. Pressing an
+//! icon stacks that panel on top of the others (or removes it if
+//! already shown); panel headers drag to reorder, and the one
+//! expand/compress icon in each header floats a panel as its own
+//! window or docks it back (Polish Part 6 — no "..." menu and no
+//! "Close panel"; the top icons own showing/hiding).
 //! Board / Tasks icons after the separator open those centre views.
 //! Panels render the same task/event data as the centre; nothing here
 //! owns separate records. The timer keeps running while panels are
@@ -11,7 +13,7 @@
 use std::collections::HashSet;
 
 use eframe::egui::{self, RichText, Stroke};
-use sutra_core::calendar::{bs_to_ad, format_bs_en, BsDate};
+use sutra_core::calendar::{format_bs_en, BsDate};
 
 use crate::app::{SidePanelKind, SutraApp, TabView};
 use crate::tokens;
@@ -74,7 +76,6 @@ struct PanelIntents {
     go_today_note: bool,
     toggle_panel: Option<SidePanelKind>,
     fold_panel: Option<SidePanelKind>,
-    close_panel: Option<SidePanelKind>,
     detach_panel: Option<SidePanelKind>,
     redock_panel: Option<SidePanelKind>,
     /// (dragged, drop target) — dragged lands above target;
@@ -82,6 +83,37 @@ struct PanelIntents {
     reorder: Option<(SidePanelKind, Option<SidePanelKind>)>,
     move_detached: Option<(SidePanelKind, egui::Vec2)>,
     detached_pos: Vec<(SidePanelKind, [f32; 2])>,
+}
+
+/// The one header icon every panel gets (Polish Part 6):
+/// expand detaches the panel into a floating window,
+/// compress docks it back, with a tooltip naming the
+/// action. It replaces the old "..." menu and its "Close
+/// panel" item — panels are shown and hidden from the top
+/// icon row. Same 32px button in the same reserved slot,
+/// so swapping expand/compress never shifts the header.
+fn panel_expand_button(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    kind: SidePanelKind,
+    detached: bool,
+    it: &mut PanelIntents,
+) {
+    let (icon, tip) = if detached {
+        (
+            Icon::Compress,
+            format!("Dock {} panel back", kind.label()),
+        )
+    } else {
+        (Icon::Expand, format!("Detach {} panel", kind.label()))
+    };
+    if components::icon_button(ui, pal, icon, &tip).clicked() {
+        if detached {
+            it.redock_panel = Some(kind);
+        } else {
+            it.detach_panel = Some(kind);
+        }
+    }
 }
 
 /// One to-do row in a right panel (Part A A2): tick, click
@@ -176,22 +208,20 @@ pub fn timer_wraps(panel_width: f32) -> bool {
 
 /// Fixed (non-grid) height of the Calendar panel (Part 3):
 /// card frame, month-title header (month one line, other
-/// calendar's range small below), weekday-letter row, and
-/// the selected day's BS + AD line under the grid. Grid
-/// rows add on top of this.
+/// calendar's range small below) and the weekday-letter
+/// row. Grid rows add on top of this. No selected-date
+/// line under the grid (Polish Part 6).
 pub fn calendar_fixed_height() -> f32 {
     2.0 * tokens::S1 // card frame
         + tokens::CAL_HEADER_H // month title + range line
         + tokens::S1 + tokens::S1 // spacing + gap header -> weekday
         + tokens::TYPE_CAPTION.line_height // weekday letters
         + tokens::S1 + tokens::S1 // spacing + gap weekday -> grid
-        + tokens::S1 // gap grid -> selected-day line
-        + tokens::TYPE_CAPTION.line_height // selected BS + AD line
 }
 
 /// Whether the Calendar panel header needs its two-row
 /// form (v0.1.7 Part A item 1): fold chevron, month title,
-/// then at least 8px, then prev/next/"..." (112px) must all
+/// then at least 8px, then prev/next/expand (112px) must all
 /// fit the content width. At the 220px minimum panel the
 /// content is ~188px and "Poush 2083" cannot share the row
 /// — the old code painted the title untruncated past its
@@ -231,13 +261,13 @@ pub fn todo_middle_min_height(rows: usize) -> f32 {
 
 /// Smallest day-cell height (Part 3): the 32px single-
 /// number row. Full rows shrink to this under budget
-/// pressure and drop the second date.
+/// pressure and drop the AD day.
 pub fn calendar_min_cell_h(_display: u8) -> f32 {
     tokens::CAL_CELL_MIN_H
 }
 
 /// Day-cell height for the full month inside `budget_h` of
-/// calendar-panel height. Full cells shrink from 40px
+/// calendar-panel height. Full cells shrink from 44px
 /// toward the 32px single-number row to protect to-do
 /// rows; BS/AD cells are always 32px. The month itself
 /// never folds to a week.
@@ -435,8 +465,8 @@ impl SutraApp {
                 // Timer pinned at the bottom. Role decides the
                 // zone, so Calendar and Timer headers no longer
                 // drag-reorder; the middle panels still reorder
-                // among themselves, and toggle / fold / detach /
-                // close work for every panel as before. A
+                // among themselves, and toggle (top icons) /
+                // fold / expand-detach work for every panel. A
                 // detached panel simply leaves its zone empty
                 // and the remaining zones keep their places.
                 let in_zone = |kind: SidePanelKind| {
@@ -833,19 +863,21 @@ impl SutraApp {
         let frame =
             egui::Frame::none().inner_margin(egui::Margin::symmetric(tokens::S1, tokens::S1));
         frame.show(ui, |ui| {
-            // Header: fold chevron, icon + label, then extras /
-            // detach / close on the right. Round 6: the
-            // Calendar header IS the month header — large
-            // primary month name over the secondary calendar
-            // line, prev/next chevrons top right, "..." for
-            // detach/close. No Week/Month switch, no Today.
+            // Header: fold chevron, icon + label, then extras
+            // and the expand/compress icon on the right
+            // (Polish Part 6). Round 6: the Calendar header
+            // IS the month header — large primary month name
+            // over the secondary calendar line, prev/next
+            // chevrons top right. No Week/Month, no Today.
             let cal_title = if kind == SidePanelKind::Calendar {
                 Some(calendar::compact_title(&self.right_cal, self.cal_display))
             } else {
                 None
             };
-            // Right buttons: prev + next + "..." (Calendar),
-            // plus + "..." (Today / To Do), "..." alone else.
+            // Right buttons: prev + next + expand (Calendar),
+            // plus + expand (Today / To Do), expand alone
+            // else. Same count as the old "..." layout, so
+            // the reserved title width does not shift.
             let right_buttons = if kind == SidePanelKind::Calendar && !folded {
                 3.0
             } else if matches!(kind, SidePanelKind::Today | SidePanelKind::Todo) {
@@ -853,7 +885,7 @@ impl SutraApp {
             } else {
                 1.0
             };
-            // Arrows (and "...") aligned right with 8px
+            // Arrows (and expand) aligned right with 8px
             // space between them (Part 3).
             let right_w = right_buttons * tokens::ICON_BTN
                 + (right_buttons - 1.0) * tokens::S2;
@@ -1151,35 +1183,10 @@ impl SutraApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
-                    // Detach / dock / close live in "..."
-                    // (Round 5 B); header keeps fold + title.
-                    let mut menu_action: Option<&str> = None;
-                    components::more_menu_button(
-                        ui,
-                        pal,
-                        &format!("{} panel options", kind.label()),
-                        |ui| {
-                            if detached {
-                                if ui.button("Dock panel back").clicked() {
-                                    menu_action = Some("dock");
-                                    ui.close_menu();
-                                }
-                            } else if ui.button("Detach panel").clicked() {
-                                menu_action = Some("detach");
-                                ui.close_menu();
-                            }
-                            if ui.button("Close panel").clicked() {
-                                menu_action = Some("close");
-                                ui.close_menu();
-                            }
-                        },
-                    );
-                    match menu_action {
-                        Some("dock") => it.redock_panel = Some(kind),
-                        Some("detach") => it.detach_panel = Some(kind),
-                        Some("close") => it.close_panel = Some(kind),
-                        _ => {}
-                    }
+                    // One expand/compress icon (Polish Part 6);
+                    // no "..." menu, no "Close panel" — the
+                    // top icons show and hide panels.
+                    panel_expand_button(ui, pal, kind, detached, it);
                     match kind {
                         SidePanelKind::Calendar if !folded => {
                             // Prev / next month, top right
@@ -1258,12 +1265,12 @@ impl SutraApp {
     }
 
     /// Calendar panel header (v0.1.7 Part A item 1): month
-    /// on the left, prev/next arrows and "..." on the right,
-    /// at least 8px between title and arrows at every width
-    /// from the 220px panel minimum. When one row cannot
-    /// hold fold + month + 8px + arrows/"..." the header
-    /// takes two rows — fold + month + "...", then the
-    /// other calendar's range with the arrows right — so
+    /// on the left, prev/next arrows and the expand icon on
+    /// the right, at least 8px between title and arrows at
+    /// every width from the 220px panel minimum. When one
+    /// row cannot hold fold + month + 8px + arrows/expand
+    /// the header takes two rows — fold + month + expand,
+    /// then the other calendar's range, arrows right — so
     /// the month never runs into an arrow and is never
     /// truncated at 220px. Title clicks open Calendar.
     fn calendar_panel_header(
@@ -1420,28 +1427,9 @@ impl SutraApp {
             ui.add_space(tokens::S2 - tokens::S1);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
-                let mut menu_action: Option<&str> = None;
-                components::more_menu_button(ui, pal, "Calendar panel options", |ui| {
-                    if detached {
-                        if ui.button("Dock panel back").clicked() {
-                            menu_action = Some("dock");
-                            ui.close_menu();
-                        }
-                    } else if ui.button("Detach panel").clicked() {
-                        menu_action = Some("detach");
-                        ui.close_menu();
-                    }
-                    if ui.button("Close panel").clicked() {
-                        menu_action = Some("close");
-                        ui.close_menu();
-                    }
-                });
-                match menu_action {
-                    Some("dock") => it.redock_panel = Some(kind),
-                    Some("detach") => it.detach_panel = Some(kind),
-                    Some("close") => it.close_panel = Some(kind),
-                    _ => {}
-                }
+                // One expand/compress icon (Polish Part 6);
+                // no "..." menu, no "Close panel".
+                panel_expand_button(ui, pal, kind, detached, it);
                 if !two_row && !folded {
                     if components::icon_button(ui, pal, Icon::ChevronRight, "Next month")
                         .clicked()
@@ -1612,10 +1600,10 @@ impl SutraApp {
             SidePanelKind::Calendar => {
                 // Part 3: month title + arrows live in the
                 // panel header; the body is the weekday
-                // letters + full-month grid of single day
-                // numbers, then the selected day's BS and
-                // AD date in one line under the grid. BS/AD/
-                // Full lives only in Settings (cal_display).
+                // letters + full-month grid of day numbers.
+                // No selected-date line under the grid
+                // (Polish Part 6). BS/AD/Full lives only in
+                // Settings (cal_display).
                 if let Some(d) = calendar::compact(
                     ui,
                     &mut self.right_cal,
@@ -1627,23 +1615,6 @@ impl SutraApp {
                 ) {
                     it.date_clicked = Some(d);
                 }
-                ui.add_space(tokens::S1);
-                let selected_line = match bs_to_ad(self.selected_bs) {
-                    Ok(ad) => format!(
-                        "{} BS · {} {} {} AD",
-                        format_bs_en(self.selected_bs),
-                        ad.day,
-                        calendar::AD_MONTHS[(ad.month - 1) as usize],
-                        ad.year
-                    ),
-                    Err(_) => format!("{} BS", format_bs_en(self.selected_bs)),
-                };
-                components::truncated_label(
-                    ui,
-                    &selected_line,
-                    tokens::TYPE_CAPTION.font_id(),
-                    pal.secondary,
-                );
             }
             SidePanelKind::Todo => {
                 ui.label(
@@ -1826,14 +1797,8 @@ impl SutraApp {
             }
             self.layout_dirty = true;
         }
-        if let Some(kind) = it.close_panel {
-            if let Some(idx) = self.panel_stack.iter().position(|k| *k == kind) {
-                self.panel_closing.push((kind, idx));
-            }
-            self.panel_stack.retain(|k| *k != kind);
-            self.panel_detached.retain(|(k, _)| *k != kind);
-            self.layout_dirty = true;
-        }
+        // No close_panel intent (Polish Part 6): the top
+        // icon row's toggle_panel above shows/hides panels.
         if let Some(kind) = it.detach_panel {
             self.panel_stack.retain(|k| *k != kind);
             if !self.panel_detached.iter().any(|(k, _)| *k == kind) {
@@ -2085,7 +2050,7 @@ mod zone_tests {
     fn calendar_header_two_rows_at_220px_panel() {
         // 220px panel -> ~188px content. "Poush 2083" at
         // 13px bold is ~78px: fold 32 + 4 + 78 + 8 gap +
-        // arrows/"..." 112 = 234 > 188, so two rows.
+        // arrows/expand 112 = 234 > 188, so two rows.
         assert!(cal_header_two_row(188.0, 78.0, false));
         // Default 288px panel -> ~256px content fits.
         assert!(!cal_header_two_row(256.0, 78.0, false));
@@ -2155,17 +2120,18 @@ mod zone_tests {
     #[test]
     fn full_month_at_768_row_counts() {
         // Part 3 honest counts at 1365x768, full month +
-        // selected-day line + timer pinned: five-week
-        // month leaves 280px of middle zone = 4 two-line
-        // rows / 6 single-line rows; six-week leaves
-        // 248px = 3 / 5. So >= 5 to-do rows show for
-        // single-line titles in every display mode;
-        // two-line titles get 4 (3 in a six-week month).
-        // Full rows shrink 40 -> 32px here to protect
-        // those rows, so Full shows the single BS number
-        // at this height; both dates appear when the
-        // panel has room for 40px rows (taller window,
-        // folded To Do/Timer, detached panel).
+        // timer pinned, no selected-date line (Polish
+        // Part 6 freed its 20px): five-week month leaves
+        // 300px of middle zone = 4 two-line rows / 6
+        // single-line rows; six-week leaves 268px = 3 / 5.
+        // So >= 5 to-do rows show for single-line titles
+        // in every display mode; two-line titles get 4
+        // (3 in a six-week month). Full rows shrink
+        // 44 -> 32px here to protect those rows, so Full
+        // shows the single BS number at this height; the
+        // AD day appears when the panel has room for 44px
+        // rows (taller window, folded To Do/Timer,
+        // detached panel).
         for display in [0, 1, 2] {
             let m5 = middle_at(768.0, 5, display);
             assert_eq!(two_line_rows(m5), 4, "display {display} middle {m5}");

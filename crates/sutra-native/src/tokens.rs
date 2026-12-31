@@ -204,17 +204,20 @@ pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
 pub const RIGHT_CAL_SCROLL_BELOW_H: f32 = 640.0;
 /// Calendar panel header (Part 3): month on one line
 /// (18px bold) over the other calendar's range in small
-/// text, fold chevron left, prev/next arrows + "..."
-/// right with 8px gaps. 24 (title line) + 16 (range line).
+/// text, fold chevron left, prev/next arrows + the panel
+/// expand/compress icon right with 8px gaps (Polish
+/// Part 6; no "..." menu). 24 (title) + 16 (range).
 pub const CAL_HEADER_H: f32 = 40.0;
 /// Day cell (Part 3): one large number per day in 32px
 /// rows, one dot under it for days with items. "Full"
-/// display may show both dates only in 40px rows with
-/// clear space between the lines; under a tight height
-/// budget Full falls back to the single number at 32px
-/// rather than squeezing both lines in.
+/// display (Polish Part 6) shows the BS number with only
+/// the AD day under it, and only in 44px rows — tall
+/// enough that the two numbers and today's filled box
+/// never touch; under a tight height budget Full falls
+/// back to the single BS number at 32px rather than
+/// squeezing both lines in.
 pub const CAL_CELL_H: f32 = 32.0;
-pub const CAL_CELL_FULL_H: f32 = 40.0;
+pub const CAL_CELL_FULL_H: f32 = 44.0;
 pub const CAL_CELL_MIN_H: f32 = 32.0;
 /// Focus Timer progress bar (Part 5): a calm thin bar
 /// under the segmented control. The round play/pause ring
@@ -298,8 +301,9 @@ pub const TYPE_SOURCE: TypeRole = TypeRole::new(14.0, 22.0); // source and code,
 pub const TYPE_UI: TypeRole = TypeRole::new(13.0, 20.0); // chrome text
 pub const TYPE_CAPTION: TypeRole = TypeRole::new(12.0, 16.0); // meta, badges
 /// Right-calendar day numbers (Part 3): one 13px number
-/// per day; the small secondary date shows only in "Full"
-/// display at 40px rows. Secondary stays >= 11px.
+/// per day; the small AD day under it shows only in
+/// "Full" display at 44px rows (Polish Part 6).
+/// Secondary stays >= 11px.
 pub const TYPE_CAL_DAY: TypeRole = TypeRole::new(13.0, 16.0);
 pub const TYPE_CAL_SECONDARY: TypeRole = TypeRole::new(11.0, 13.0);
 /// Focus Timer large time (Round 6).
