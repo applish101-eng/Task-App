@@ -4,6 +4,32 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Spacing round: Folders + right column (2026-12-31)
+
+Layout only, no new features. Fixed spacing values live in
+`tokens.rs`; other screens keep their spacing until their
+round. Not pushed, tagged or released.
+
+- **Folders:** cards are 140px with title then one meta line
+  ("3 notes · Yesterday"); pill left, "New folder" + "New
+  note" + "..." together right; breadcrumb on the same left
+  edge as search and cards with no back arrow at the root;
+  search/sort/view one 32px row ending on the cards' right
+  edge; tooltips only for cut-off text or icon buttons;
+  scrollbar 8px clear of the card edge. Page margin equal
+  both sides (32px floor), top 24, header→toolbar 16,
+  toolbar→content 16.
+- **Right column:** panel padding 16 with one left edge for
+  panel headers, the "For <date>" line, checkboxes and the
+  timer; calendar range on its own row beside the arrows,
+  never cut at any panel width down to 220px; calendar rows
+  36px with the dot inside its cell and today's box inset;
+  the To Do fade starts below the last whole row, never
+  through its text.
+- **Layout debug:** Ctrl+Shift+D outlines the Folders and
+  right-column boxes with padding/gaps in pixels (hidden,
+  not persisted).
+
 ## 0.1.8 — Polish Parts 1–7 + Graph (2026-12-31)
 
 Version bumped to 0.1.8 locally; not pushed, tagged or

@@ -19,6 +19,7 @@ mod components;
 mod fonts;
 mod graph;
 mod icons;
+mod layout_debug;
 mod left;
 mod liveedit;
 mod manage;
@@ -173,6 +174,7 @@ impl eframe::App for SutraApp {
             toggle_search,
             toggle_outline,
             toggle_title_bar,
+            toggle_layout_debug,
         ) = ctx.input(|i| {
             let b = i.key_pressed(egui::Key::B) && i.modifiers.ctrl && i.modifiers.shift;
             let e = i.key_pressed(egui::Key::E) && i.modifiers.ctrl;
@@ -181,8 +183,13 @@ impl eframe::App for SutraApp {
             let k = i.key_pressed(egui::Key::K) && i.modifiers.ctrl;
             let o = i.key_pressed(egui::Key::O) && i.modifiers.ctrl && i.modifiers.shift;
             let title = i.key_pressed(egui::Key::H) && i.modifiers.ctrl && i.modifiers.shift;
-            (b, e, n, h, k, o, title)
+            // Hidden layout debug (spacing prompt §5).
+            let debug = i.key_pressed(egui::Key::D) && i.modifiers.ctrl && i.modifiers.shift;
+            (b, e, n, h, k, o, title, debug)
         });
+        if toggle_layout_debug {
+            layout_debug::toggle(ctx);
+        }
         if toggle_title_bar {
             let hide = !self.hide_title_bar;
             self.set_hide_title_bar(hide);
@@ -371,6 +378,8 @@ impl eframe::App for SutraApp {
             self.save_layout();
         }
         self.save_widgets(true);
+        // Layout debug outlines paint last, over the finished UI.
+        layout_debug::paint(ctx);
     }
 }
 

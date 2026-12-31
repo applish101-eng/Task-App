@@ -25,6 +25,81 @@ pub const S6: f32 = 24.0; // modal padding, header to content
 pub const S8: f32 = 32.0; // major page break
 
 // ---------------------------------------------------------------------------
+// Spacing round (Folders + right column): fixed values from the
+// spacing prompt §2. Every spacing/size/radius those two screens
+// use reads from here; other screens migrate in later rounds.
+// Gaps and padding stay on the 4/8/12/16/20/24/32 scale; heights
+// and widths that are not gaps (card height, control widths) are
+// named sizes, still defined once here.
+// ---------------------------------------------------------------------------
+
+/// Page margin, left and right equal, never below this. The
+/// Settings centre-margin slider may widen it, never narrow it
+/// under the floor on the Folders page.
+pub const PAGE_MARGIN_MIN: f32 = S8;
+/// Page top margin.
+pub const PAGE_TOP: f32 = S6;
+/// Header block (title row + breadcrumb/count row) to toolbar.
+pub const HEADER_TOOLBAR_GAP: f32 = S4;
+/// Toolbar to content (cards / rows).
+pub const TOOLBAR_CONTENT_GAP: f32 = S4;
+/// Between cards, both ways.
+pub const CARD_GAP: f32 = S3;
+/// Card padding on every side.
+pub const CARD_PAD: f32 = S3;
+/// Card: image area to title.
+pub const CARD_IMAGE_TITLE_GAP: f32 = S3;
+/// Card: title to its one meta line.
+pub const CARD_TITLE_META_GAP: f32 = S1;
+/// Card height: pad + image + gap + title + gap + meta + pad
+/// = 12 + 64 + 12 + 20 + 4 + 16 + 12 = 140.
+pub const CARD_H: f32 = 140.0;
+/// Card image/cover/icon area height (see CARD_H sum).
+pub const CARD_IMAGE_H: f32 = 64.0;
+/// Folder/note glyph centred in the card image area.
+pub const CARD_GLYPH: f32 = 40.0;
+/// Cards aim for about this width; the column count follows.
+pub const CARD_TARGET_W: f32 = 196.0;
+/// Right panel padding: one left edge for panel headers, the
+/// "For <date>" line, checkboxes and the timer.
+pub const PANEL_PAD: f32 = S4;
+/// Scrollbar clear space beside the cards, and the gutter the
+/// scroll area extends into the page margin to hold it: the
+/// bar itself plus S2 clear of the card edge.
+pub const SCROLLBAR_CLEAR: f32 = S2;
+pub const SCROLLBAR_W: f32 = S2;
+pub const SCROLL_GUTTER: f32 = SCROLLBAR_CLEAR + SCROLLBAR_W;
+/// Folders header pill (Folders | All notes) width.
+pub const PILL_SWITCH_W: f32 = 208.0;
+/// Toolbar sort dropdown width; search takes what remains so
+/// the row ends exactly on the cards' right edge.
+pub const SORT_W: f32 = 192.0;
+/// Search Clear slot, reserved while the query is empty so the
+/// first keystroke never shrinks the search box.
+pub const SEARCH_CLEAR_W: f32 = 72.0;
+/// Narrowest search box before the toolbar wraps to two rows.
+pub const SEARCH_MIN_W: f32 = 300.0;
+/// Breadcrumb segment label cap; longer names truncate with a
+/// tooltip (the only text tooltip on the page besides icons).
+pub const BREADCRUMB_LABEL_MAX_W: f32 = 220.0;
+/// List-row meta (count · date) slot on the right.
+pub const LIST_META_W: f32 = 160.0;
+/// Checkbox visual size (skill §4); hit area is HIT_MIN.
+pub const CHECKBOX: f32 = S4;
+/// Accent bar beside a banner / selected row.
+pub const ACCENT_BAR_W: f32 = 2.0;
+/// Trash row action widths (Restore / Delete forever).
+pub const TRASH_RESTORE_W: f32 = 88.0;
+pub const TRASH_DELETE_W: f32 = 132.0;
+/// Folders dialog width.
+pub const DIALOG_W: f32 = 420.0;
+/// Table column widths: edited slot, folder clamp, name floor.
+pub const TABLE_EDITED_W: f32 = 132.0;
+pub const TABLE_FOLDER_MIN_W: f32 = 104.0;
+pub const TABLE_FOLDER_MAX_W: f32 = 200.0;
+pub const TABLE_NAME_MIN_W: f32 = 120.0;
+
+// ---------------------------------------------------------------------------
 // Radius and sizing (skill §4)
 // ---------------------------------------------------------------------------
 
@@ -202,23 +277,39 @@ pub const RIGHT_MIDDLE_MIN_H: f32 = 3.0 * ROW_H;
 /// heights the whole month shows and the To Do list gets the
 /// remaining height.
 pub const RIGHT_CAL_SCROLL_BELOW_H: f32 = 640.0;
-/// Calendar panel header (Part 3): month on one line
-/// (18px bold) over the other calendar's range in small
-/// text, fold chevron left, prev/next arrows + the panel
-/// expand/compress icon right with 8px gaps (Polish
-/// Part 6; no "..." menu). 24 (title) + 16 (range).
-pub const CAL_HEADER_H: f32 = 40.0;
-/// Day cell (Part 3): one large number per day in 32px
-/// rows, one dot under it for days with items. "Full"
-/// display (Polish Part 6) shows the BS number with only
-/// the AD day under it, and only in 44px rows — tall
+/// Calendar panel header (spacing round): two rows so the
+/// other calendar's range is never cut and the arrows keep
+/// their own side at every panel width, 220px included.
+/// Row 1: month on the panel left edge, fold + expand right.
+/// Row 2: range on the same left edge, prev/next arrows
+/// right. Each row is one control tall with an S1 gap:
+/// 32 + 4 + 32 = 68. When even the widest range cannot sit
+/// beside the arrows (long BS range in AD display at 220px),
+/// the range takes its own full-width row and the arrows
+/// drop to a third row — the range is never truncated.
+pub const CAL_HEADER_H: f32 = 2.0 * CONTROL_H + S1;
+/// Day cell (spacing round): one large number per day in
+/// 36px rows, one dot inside its own cell under the number,
+/// today's box inset so it never crowds the next row.
+/// "Full" display (Polish Part 6) shows the BS number with
+/// only the AD day under it, and only in 44px rows — tall
 /// enough that the two numbers and today's filled box
 /// never touch; under a tight height budget Full falls
-/// back to the single BS number at 32px rather than
+/// back to the single BS number at 36px rather than
 /// squeezing both lines in.
-pub const CAL_CELL_H: f32 = 32.0;
+pub const CAL_CELL_H: f32 = 36.0;
 pub const CAL_CELL_FULL_H: f32 = 44.0;
-pub const CAL_CELL_MIN_H: f32 = 32.0;
+pub const CAL_CELL_MIN_H: f32 = 36.0;
+/// Today's filled box inset inside its cell, every side.
+pub const CAL_TODAY_INSET: f32 = S1;
+/// Marked-day dot radius; the dot sits inside its own cell.
+pub const CAL_DOT_R: f32 = 2.0;
+/// Timer Reset button width beside Start/Pause.
+pub const TIMER_RESET_W: f32 = 52.0;
+/// Calendar month title size step above TYPE_H3.
+pub const TYPE_CAL_TITLE: f32 = 18.0;
+/// Narrowest label/button slot before truncation.
+pub const MIN_LABEL_W: f32 = 40.0;
 /// Focus Timer progress bar (Part 5): a calm thin bar
 /// under the segmented control. The round play/pause ring
 /// is gone; Start/Pause + Reset are the controls.
@@ -251,7 +342,9 @@ pub const SETTINGS_NAV_W: f32 = 160.0;
 /// right panel; the selected BS + AD date sits under the grid.
 pub const PICKER_W: f32 = 308.0;
 pub const PICKER_CELL_W: f32 = 40.0;
-pub const PICKER_CELL_H: f32 = CAL_CELL_H;
+/// Date-picker rows keep 32px this round; only the right
+/// column's calendar moved to 36px rows (spacing round).
+pub const PICKER_CELL_H: f32 = 32.0;
 /// Divider drag hit area, centred on the panel edge.
 pub const DIVIDER_HIT: f32 = S2;
 /// Dragging this far below the minimum collapses the panel.
@@ -524,6 +617,55 @@ mod tests {
         DueState::TodaySoon,
         DueState::Neutral,
     ];
+
+    #[test]
+    fn spacing_round_fixed_values() {
+        // Prompt §2, exactly.
+        assert_eq!(PAGE_MARGIN_MIN, 32.0);
+        assert_eq!(PAGE_TOP, 24.0);
+        assert_eq!(HEADER_TOOLBAR_GAP, 16.0);
+        assert_eq!(TOOLBAR_CONTENT_GAP, 16.0);
+        assert_eq!(CARD_GAP, 12.0);
+        assert_eq!(CARD_PAD, 12.0);
+        assert_eq!(CARD_IMAGE_TITLE_GAP, 12.0);
+        assert_eq!(CARD_TITLE_META_GAP, 4.0);
+        assert_eq!(CONTROL_H, 32.0);
+        assert_eq!(CONTROL_GAP, 8.0);
+        assert_eq!(ROW_H, 32.0);
+        assert_eq!(PANEL_PAD, 16.0);
+        assert_eq!(CAL_CELL_H, 36.0);
+        assert_eq!(SCROLLBAR_CLEAR, 8.0);
+        // Card height is the sum of its parts, ~140px.
+        assert_eq!(
+            CARD_H,
+            CARD_PAD
+                + CARD_IMAGE_H
+                + CARD_IMAGE_TITLE_GAP
+                + TYPE_UI.line_height
+                + CARD_TITLE_META_GAP
+                + TYPE_CAPTION.line_height
+                + CARD_PAD
+        );
+        assert_eq!(CARD_H, 140.0);
+        // Every gap/padding token sits on the scale.
+        for v in [
+            PAGE_MARGIN_MIN,
+            PAGE_TOP,
+            HEADER_TOOLBAR_GAP,
+            TOOLBAR_CONTENT_GAP,
+            CARD_GAP,
+            CARD_PAD,
+            CARD_IMAGE_TITLE_GAP,
+            CARD_TITLE_META_GAP,
+            PANEL_PAD,
+            SCROLLBAR_CLEAR,
+        ] {
+            assert!(
+                [S1, S2, S3, S4, S5, S6, S8].contains(&v),
+                "{v} is off the spacing scale"
+            );
+        }
+    }
 
     #[test]
     fn vault_bar_is_one_40px_row_8px_padding_28px_icons() {

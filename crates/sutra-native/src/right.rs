@@ -83,6 +83,10 @@ struct PanelIntents {
     reorder: Option<(SidePanelKind, Option<SidePanelKind>)>,
     move_detached: Option<(SidePanelKind, egui::Vec2)>,
     detached_pos: Vec<(SidePanelKind, [f32; 2])>,
+    /// Screen-space bottoms of rendered panel to-do rows,
+    /// so the middle-zone fade can start below the last
+    /// whole row (spacing round §4.4).
+    todo_row_bottoms: Vec<f32>,
 }
 
 /// The one header icon every panel gets (Polish Part 6):
@@ -158,6 +162,8 @@ fn panel_todo_row(
     if action.duplicate {
         it.duplicates.push(id.clone());
     }
+    it.todo_row_bottoms
+        .push(ui.cursor().min.y - ui.spacing().item_spacing.y);
 }
 
 /// Height the pinned Focus Timer panel occupies in the right
@@ -174,13 +180,13 @@ pub fn timer_panel_reserve(
     has_count: bool,
 ) -> f32 {
     if folded {
-        return 2.0 * tokens::S1 + tokens::CONTROL_H;
+        return tokens::CONTROL_H;
     }
     // Includes egui item spacing between header / segmented
     // / progress / time row — under-reserving clipped the
     // panel at the window bottom in an early screenshot.
-    let mut h = 2.0 * tokens::S1 // card frame top+bottom
-        + tokens::CONTROL_H // header
+    // No card frame inset: panel padding is horizontal only.
+    let mut h = tokens::CONTROL_H // header
         + tokens::S1 + tokens::S1 // spacing + gap header -> body
         + tokens::CONTROL_H // segmented control
         + tokens::S1 + tokens::S1 // spacing + gap
@@ -206,34 +212,27 @@ pub fn timer_wraps(panel_width: f32) -> bool {
     panel_width < tokens::TIMER_WRAP_PANEL_W
 }
 
-/// Fixed (non-grid) height of the Calendar panel (Part 3):
-/// card frame, month-title header (month one line, other
-/// calendar's range small below) and the weekday-letter
-/// row. Grid rows add on top of this. No selected-date
+/// Fixed (non-grid) height of the Calendar panel (spacing
+/// round): two-row month/range header, gap, weekday-letter
+/// row, gap. Grid rows add on top of this. No selected-date
 /// line under the grid (Polish Part 6).
 pub fn calendar_fixed_height() -> f32 {
-    2.0 * tokens::S1 // card frame
-        + tokens::CAL_HEADER_H // month title + range line
+    tokens::CAL_HEADER_H // month row + gap + range/arrows row
         + tokens::S1 + tokens::S1 // spacing + gap header -> weekday
         + tokens::TYPE_CAPTION.line_height // weekday letters
-        + tokens::S1 + tokens::S1 // spacing + gap weekday -> grid
+        + tokens::S1 // gap weekday -> grid
 }
 
-/// Whether the Calendar panel header needs its two-row
-/// form (v0.1.7 Part A item 1): fold chevron, month title,
-/// then at least 8px, then prev/next/expand (112px) must all
-/// fit the content width. At the 220px minimum panel the
-/// content is ~188px and "Poush 2083" cannot share the row
-/// — the old code painted the title untruncated past its
-/// rect, straight into the left arrow.
-pub fn cal_header_two_row(content_w: f32, title_w: f32, folded: bool) -> bool {
-    let right_w = if folded {
-        tokens::ICON_BTN
-    } else {
-        3.0 * tokens::ICON_BTN + 2.0 * tokens::S2
-    };
-    let needed = tokens::ICON_BTN + tokens::S1 + title_w + tokens::S2 + right_w;
-    content_w < needed
+/// Whether the other calendar's range can sit beside the
+/// prev/next arrows on its own row (spacing round §4.1):
+/// widest range + 8px + arrows (72px) must fit the panel
+/// content width. At the 220px minimum panel the content
+/// is 188px; the BS range ("Dec 2026 – Jan 2027", 125px
+/// measured at caption size) does not fit beside the
+/// arrows there and takes a full-width row with the arrows
+/// below it. The range is never truncated.
+pub fn cal_range_beside_arrows(content_w: f32, widest_range_w: f32) -> bool {
+    widest_range_w + tokens::S2 + 2.0 * tokens::ICON_BTN + tokens::S2 <= content_w
 }
 
 /// Estimated height of the Calendar panel at a given cell
@@ -249,8 +248,7 @@ pub fn calendar_panel_height(weeks: usize, cell_h: f32) -> f32 {
 /// rows at the two-line panel height, under the To Do panel
 /// header and its "For <date>" line.
 pub fn todo_middle_min_height(rows: usize) -> f32 {
-    2.0 * tokens::S1 // card frame
-        + tokens::CONTROL_H // panel header
+    tokens::CONTROL_H // panel header
         + tokens::S1 // item spacing header -> body
         + tokens::S1 // body gap
         + tokens::TYPE_CAPTION.line_height // "For <date>" line
@@ -259,9 +257,9 @@ pub fn todo_middle_min_height(rows: usize) -> f32 {
         + rows.saturating_sub(1) as f32 * tokens::S1 // row spacing
 }
 
-/// Smallest day-cell height (Part 3): the 32px single-
-/// number row. Full rows shrink to this under budget
-/// pressure and drop the AD day.
+/// Smallest day-cell height (spacing round): the 36px
+/// single-number row. Full rows shrink to this under
+/// budget pressure and drop the AD day.
 pub fn calendar_min_cell_h(_display: u8) -> f32 {
     tokens::CAL_CELL_MIN_H
 }
@@ -415,13 +413,13 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
-                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
+                    .inner_margin(egui::Margin::symmetric(tokens::PANEL_PAD, tokens::S2)),
             )
             .show(ctx, |ui| {
                 // Mid-glide: full saved width, clipped (no
                 // squeezed titles midway, Part C item 1).
                 let avail = ui.available_width();
-                let layout_w = (self.right_width - 2.0 * tokens::S3).max(avail);
+                let layout_w = (self.right_width - 2.0 * tokens::PANEL_PAD).max(avail);
                 if layout_w > avail + 0.5 {
                     let clip = ui.clip_rect();
                     ui.set_width(layout_w);
@@ -618,7 +616,7 @@ impl SutraApp {
                                 RichText::new(
                                     "No panels stacked. Use the icons above to add one.",
                                 )
-                                .size(12.5)
+                                .size(tokens::TYPE_CAPTION.size)
                                 .color(pal.muted),
                             );
                         }
@@ -701,7 +699,7 @@ impl SutraApp {
                             let (zone, hover, released) =
                                 components::drop_zone::<SidePanelKind, _>(ui, |ui| {
                                     ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 24.0),
+                                        egui::vec2(ui.available_width(), tokens::S6),
                                         egui::Sense::hover(),
                                     );
                                 });
@@ -717,14 +715,24 @@ impl SutraApp {
                             }
                         }
                     });
-                // Fade when the last To Do row is cut / more
-                // sits below (Part B item 5).
-                components::scroll_fade_bottom(
+                // Fade only below the last whole To Do row,
+                // never through its text (spacing round
+                // §4.4). The gradient runs from that row's
+                // bottom into the gap above the timer.
+                let last_whole = it
+                    .todo_row_bottoms
+                    .iter()
+                    .copied()
+                    .filter(|b| *b <= middle_out.inner_rect.bottom() + 0.5)
+                    .fold(None::<f32>, |acc, b| Some(acc.map_or(b, |a| a.max(b))));
+                components::scroll_fade_below_row(
                     ui,
-                    pal.workspace,
+                    pal.sidebar,
                     middle_out.inner_rect,
                     middle_out.content_size.y,
                     middle_out.state.offset.y,
+                    last_whole,
+                    middle_out.inner_rect.bottom() + tokens::S4,
                 );
 
                 // -- bottom zone: Focus Timer, pinned --
@@ -783,8 +791,8 @@ impl SutraApp {
                 .default_width(tokens::RIGHT_PANEL_DEFAULT)
                 .frame(egui::Frame::none())
                 .show(ctx, |ui| {
-                    crate::popup::popup_frame(ui, pal, egui::Margin::same(tokens::S3), |ui, pal| {
-                        ui.set_width(ui.available_width().max(232.0));
+                    crate::popup::popup_frame(ui, pal, egui::Margin::symmetric(tokens::PANEL_PAD, tokens::S2), |ui, pal| {
+                        ui.set_width(ui.available_width().max(tokens::RIGHT_PANEL_MIN - 2.0 * tokens::PANEL_PAD));
                         // Detached calendar: full month at
                         // natural cell height (it floats).
                         let cal = CalLayout::natural(self.cal_display);
@@ -826,10 +834,14 @@ impl SutraApp {
         }
     }
 
-    /// One panel card: header (drag handle, label, extra controls,
-    /// detach/dock, close) + body. In the stack the header's
-    /// icon+label is the drag source for reordering; detached, it
-    /// drags the floating window.
+    /// One panel card: header + body, backgroundless in the
+    /// stack. Spacing round §4.3: ONE left edge — the outer
+    /// frame's PANEL_PAD (16px) — for panel headers, the
+    /// "For <date>" line, checkboxes and the timer. The card
+    /// itself adds no inset. Header label/month/range start
+    /// on that edge; fold, plus and expand/dock sit on the
+    /// right. Middle panels drag-reorder by their header;
+    /// detached panels drag by theirs.
     fn panel_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -844,162 +856,94 @@ impl SutraApp {
         // the drop zone; restore the app visuals for panel content
         // (checkboxes, inputs) inside the card.
         *ui.style_mut() = (*ui.ctx().style()).clone();
-        // One content inset for every panel, stacked or detached:
-        // outer frame S3 + card S1 on both sides, so Calendar,
-        // To Do, Today and Timer share identical left/right
-        // content edges and nothing clusters left (round 13).
-        // No background, no border in the stack; the detached
-        // window paints its own surface fill.
         let folded = self.panel_folded.contains(&kind);
-        let frame =
-            egui::Frame::none().inner_margin(egui::Margin::symmetric(tokens::S1, tokens::S1));
-        frame.show(ui, |ui| {
-            // Header: fold chevron, icon + label, then extras
-            // and the expand/compress icon on the right
-            // (Polish Part 6). Round 6: the Calendar header
-            // IS the month header — large primary month name
-            // over the secondary calendar line, prev/next
-            // chevrons top right. No Week/Month, no Today.
-            let cal_title = if kind == SidePanelKind::Calendar {
-                Some(calendar::compact_title(&self.right_cal, self.cal_display))
-            } else {
-                None
-            };
-            // Right buttons: prev + next + expand (Calendar),
-            // plus + expand (Today / To Do), expand alone
-            // else. Same count as the old "..." layout, so
-            // the reserved title width does not shift.
-            let right_buttons = if kind == SidePanelKind::Calendar && !folded {
-                3.0
-            } else if matches!(kind, SidePanelKind::Today | SidePanelKind::Todo) {
-                2.0
-            } else {
-                1.0
-            };
-            // Arrows (and expand) aligned right with 8px
-            // space between them (Part 3).
-            let right_w = right_buttons * tokens::ICON_BTN
-                + (right_buttons - 1.0) * tokens::S2;
-            let grip_w = if detached {
-                tokens::ICON_SM + tokens::S1
-            } else {
-                0.0
-            };
-            // Month title shrinks a step when a long name
-            // (December / September in AD display) would run
-            // under the chevrons: large, but never overlapping.
-            let title_avail = (ui.available_width()
-                - tokens::ICON_BTN
-                - tokens::S1
-                - grip_w
-                - tokens::S1
-                - right_w)
-                .max(60.0);
-            let cal_title_font = {
-                let mut chosen = egui::FontId::new(
-                    tokens::TYPE_H3.size,
-                    egui::FontFamily::Name("Inter-Bold".into()),
-                );
-                if let Some((primary, _)) = &cal_title {
-                    for size in [18.0, tokens::TYPE_H3.size, 14.0, tokens::TYPE_UI.size] {
-                        let font = egui::FontId::new(
-                            size,
-                            egui::FontFamily::Name("Inter-Bold".into()),
-                        );
-                        let w = ui.fonts(|f| {
-                            f.layout_no_wrap(primary.clone(), font.clone(), pal.text)
-                                .size()
-                                .x
-                        });
-                        chosen = font;
-                        if w <= title_avail {
-                            break;
-                        }
-                    }
-                }
-                chosen
-            };
-            let label_w = match &cal_title {
-                Some((primary, secondary)) => {
-                    let w = ui.fonts(|f| {
-                        let pw = f
-                            .layout_no_wrap(
-                                primary.clone(),
-                                cal_title_font.clone(),
-                                pal.text,
-                            )
-                            .size()
-                            .x;
-                        let sw = f
-                            .layout_no_wrap(
-                                secondary.clone(),
-                                tokens::TYPE_CAPTION.font_id(),
-                                pal.secondary,
-                            )
-                            .size()
-                            .x;
-                        pw.max(sw)
-                    });
-                    (w + tokens::S1).min(title_avail)
-                }
-                None => {
-                    ui.fonts(|f| {
-                        f.layout_no_wrap(
-                            kind.label().to_string(),
-                            tokens::TYPE_UI.font_id(),
-                            pal.text,
-                        )
-                        .size()
-                        .x
-                    }) + tokens::S2
-                }
-            };
-            let show_icon = kind != SidePanelKind::Calendar
-                && ui.available_width()
-                >= tokens::ICON_BTN
-                    + tokens::S1
-                    + grip_w
-                    + tokens::ICON_MD
-                    + tokens::S2
-                    + label_w
-                    + tokens::S1
-                    + right_w;
+        let content_left = ui.cursor().min.x;
+        if kind == SidePanelKind::Calendar {
+            self.calendar_panel_header(ui, pal, detached, folded, it);
+        } else {
+            self.panel_header(ui, pal, kind, detached, folded, it);
+        }
+        crate::layout_debug::record(
+            ui.ctx(),
             if kind == SidePanelKind::Calendar {
-                self.calendar_panel_header(ui, pal, detached, folded, it);
+                String::new()
             } else {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens::S1;
-                // Fold to the header (Round 3 §2.1); the choice
-                // is remembered in ui.layout.
-                let chev_tip = if folded {
-                    format!("Unfold {} panel", kind.label())
-                } else {
-                    format!("Fold {} panel", kind.label())
-                };
-                let fold_t = crate::motion::collapse_t(
-                    ui.ctx(),
-                    egui::Id::new(("panel_fold", kind.id())),
-                    !folded,
-                );
-                if components::fold_button(ui, pal, fold_t, &chev_tip).clicked() {
-                    it.fold_panel = Some(kind);
-                }
+                format!("panel {} pad {} left-edge", kind.label(), tokens::PANEL_PAD as i32)
+            },
+            egui::Rect::from_min_size(
+                egui::pos2(content_left, ui.cursor().min.y - tokens::CONTROL_H),
+                egui::vec2(ui.available_width(), tokens::CONTROL_H),
+            ),
+        );
+        // Folded = header only; the body glides shut/open
+        // with the shared panel motion.
+        crate::motion::collapsible(
+            ui,
+            egui::Id::new(("panel_fold", kind.id())),
+            !folded,
+            |ui| {
+                ui.add_space(tokens::S1);
+                self.panel_body(ui, pal, kind, data, it, cal);
+            },
+        );
+    }
+
+    /// Fold chevron for a panel header's right group. The
+    /// chevron rotates in its fixed 32px box (layout-shift
+    /// rule); only its glyph moves.
+    fn panel_fold_button(
+        &self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        kind: SidePanelKind,
+        folded: bool,
+        it: &mut PanelIntents,
+    ) {
+        let tip = if folded {
+            format!("Unfold {} panel", kind.label())
+        } else {
+            format!("Fold {} panel", kind.label())
+        };
+        let fold_t = crate::motion::collapse_t(
+            ui.ctx(),
+            egui::Id::new(("panel_fold", kind.id())),
+            !folded,
+        );
+        if components::fold_button(ui, pal, fold_t, &tip).clicked() {
+            it.fold_panel = Some(kind);
+        }
+    }
+
+    /// Non-calendar panel header: label on the panel left
+    /// edge, right group [plus] [fold] [expand/dock] with
+    /// CONTROL_GAP between buttons.
+    fn panel_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        kind: SidePanelKind,
+        detached: bool,
+        folded: bool,
+        it: &mut PanelIntents,
+    ) {
+        let mut drag_delta: Option<egui::Vec2> = None;
+        components::split_row(
+            ui,
+            |ui| {
+                let label_w = ui.fonts(|f| {
+                    f.layout_no_wrap(
+                        kind.label().to_string(),
+                        tokens::TYPE_UI.font_id(),
+                        pal.text,
+                    )
+                    .size()
+                    .x
+                });
                 if detached {
                     // Visible grip = the drag handle (skill §9).
-                    let drag_w = grip_w
-                        + if show_icon {
-                            tokens::ICON_MD + tokens::S2
-                        } else {
-                            0.0
-                        }
-                        + label_w;
-                    let header_h = if cal_title.is_some() {
-                        tokens::CAL_HEADER_H
-                    } else {
-                        tokens::CONTROL_H
-                    };
+                    let grip_w = tokens::ICON_SM + tokens::S1;
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(drag_w, header_h),
+                        egui::vec2(grip_w + label_w, tokens::CONTROL_H),
                         egui::Sense::click_and_drag(),
                     );
                     let grip_rect = egui::Rect::from_center_size(
@@ -1007,263 +951,91 @@ impl SutraApp {
                         egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
                     );
                     crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
-                    let mut text_x = rect.left() + grip_w;
-                    if show_icon {
-                        let icon_rect = egui::Rect::from_min_size(
-                            egui::pos2(text_x, rect.center().y - tokens::ICON_MD / 2.0),
-                            egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                        );
-                        crate::icons::paint(
-                            ui.painter(),
-                            kind.icon(),
-                            icon_rect,
-                            pal.secondary,
-                        );
-                        text_x += tokens::ICON_MD + tokens::S2;
-                    }
-                    if let Some((primary, secondary)) = &cal_title {
-                        ui.painter().text(
-                            egui::pos2(text_x, rect.top() + 1.0),
-                            egui::Align2::LEFT_TOP,
-                            primary,
-                            cal_title_font.clone(),
-                            pal.text,
-                        );
-                        ui.painter().text(
-                            egui::pos2(
-                                text_x,
-                                rect.top() + tokens::TYPE_H3.line_height,
-                            ),
-                            egui::Align2::LEFT_TOP,
-                            secondary,
-                            tokens::TYPE_CAPTION.font_id(),
-                            pal.secondary,
-                        );
-                    } else {
-                        ui.painter().text(
-                            egui::pos2(text_x, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            kind.label(),
-                            tokens::TYPE_UI.font_id(),
-                            pal.text,
-                        );
-                    }
+                    ui.painter().text(
+                        egui::pos2(rect.left() + grip_w, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        kind.label(),
+                        tokens::TYPE_UI.font_id(),
+                        pal.text,
+                    );
                     if resp.dragged() {
-                        it.move_detached = Some((kind, resp.drag_delta()));
+                        drag_delta = Some(resp.drag_delta());
                     }
-                    if kind == SidePanelKind::Calendar && resp.clicked() {
-                        it.go = Some(TabView::Calendar);
-                    }
-                    resp.on_hover_text(if kind == SidePanelKind::Calendar {
-                        "Drag to move panel · click title opens Calendar"
-                    } else {
-                        "Drag to move panel"
-                    });
                 } else if matches!(kind, SidePanelKind::Todo | SidePanelKind::Today) {
                     // Middle-zone panels drag to reorder among
                     // themselves (Round 3 §2.1 zones).
-                    let header_resp = ui
-                        .dnd_drag_source(
-                            egui::Id::new(("panel_drag", kind.id())),
-                            kind,
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = tokens::S2;
-                                    if show_icon {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(
-                                                tokens::ICON_MD,
-                                                tokens::CONTROL_H,
-                                            ),
-                                            egui::Sense::hover(),
-                                        );
-                                        let icon_rect =
-                                            egui::Rect::from_center_size(
-                                                rect.center(),
-                                                egui::vec2(
-                                                    tokens::ICON_MD,
-                                                    tokens::ICON_MD,
-                                                ),
-                                            );
-                                        crate::icons::paint(
-                                            ui.painter(),
-                                            kind.icon(),
-                                            icon_rect,
-                                            pal.secondary,
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(kind.label())
-                                            .size(tokens::TYPE_UI.size)
-                                            .strong()
-                                            .color(pal.text),
-                                    );
-                                });
-                            },
-                        )
-                        .response;
-                    header_resp.on_hover_text("Drag to reorder panels");
-                } else {
-                    // Calendar (top zone) and Focus Timer
-                    // (bottom zone) stay in their zones; their
-                    // headers do not drag. The Calendar title
-                    // still opens the Calendar tab (B5).
-                    let drag_w = if show_icon {
-                        tokens::ICON_MD + tokens::S2
-                    } else {
-                        0.0
-                    } + label_w;
-                    let header_h = if cal_title.is_some() {
-                        tokens::CAL_HEADER_H
-                    } else {
-                        tokens::CONTROL_H
-                    };
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(drag_w, header_h),
-                        egui::Sense::click(),
-                    );
-                    let mut text_x = rect.left();
-                    if show_icon {
-                        let icon_rect = egui::Rect::from_min_size(
-                            egui::pos2(text_x, rect.center().y - tokens::ICON_MD / 2.0),
-                            egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
-                        );
-                        crate::icons::paint(
-                            ui.painter(),
-                            kind.icon(),
-                            icon_rect,
-                            pal.secondary,
-                        );
-                        text_x += tokens::ICON_MD + tokens::S2;
-                    }
-                    if let Some((primary, secondary)) = &cal_title {
-                        ui.painter().text(
-                            egui::pos2(text_x, rect.top() + 1.0),
-                            egui::Align2::LEFT_TOP,
-                            primary,
-                            cal_title_font.clone(),
-                            pal.text,
+                    ui.dnd_drag_source(egui::Id::new(("panel_drag", kind.id())), kind, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(label_w, tokens::CONTROL_H),
+                            egui::Sense::hover(),
                         );
                         ui.painter().text(
-                            egui::pos2(
-                                text_x,
-                                rect.top() + tokens::TYPE_H3.line_height,
-                            ),
-                            egui::Align2::LEFT_TOP,
-                            secondary,
-                            tokens::TYPE_CAPTION.font_id(),
-                            pal.secondary,
-                        );
-                    } else {
-                        ui.painter().text(
-                            egui::pos2(text_x, rect.center().y),
+                            egui::pos2(rect.left(), rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             kind.label(),
                             tokens::TYPE_UI.font_id(),
                             pal.text,
                         );
-                    }
-                    if kind == SidePanelKind::Calendar && resp.clicked() {
-                        it.go = Some(TabView::Calendar);
-                    }
-                    resp.on_hover_text(if kind == SidePanelKind::Calendar {
-                        "Calendar stays at the top · click title opens Calendar"
-                    } else {
-                        "Focus Timer stays at the bottom"
                     });
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(label_w, tokens::CONTROL_H),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left(), rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        kind.label(),
+                        tokens::TYPE_UI.font_id(),
+                        pal.text,
+                    );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
-                    // One expand/compress icon (Polish Part 6);
-                    // no "..." menu, no "Close panel" — the
-                    // top icons show and hide panels.
-                    panel_expand_button(ui, pal, kind, detached, it);
-                    match kind {
-                        SidePanelKind::Calendar if !folded => {
-                            // Prev / next month, top right
-                            // (right-to-left layout: next
-                            // first, so prev lands left of it).
-                            if components::icon_button(
-                                ui,
-                                pal,
-                                Icon::ChevronRight,
-                                "Next month",
-                            )
+            },
+            |ui| {
+                // Right-to-left: expand first (rightmost),
+                // then fold, then plus.
+                panel_expand_button(ui, pal, kind, detached, it);
+                self.panel_fold_button(ui, pal, kind, folded, it);
+                match kind {
+                    SidePanelKind::Today => {
+                        if components::icon_button(ui, pal, Icon::Plus, "Add a to-do for today")
                             .clicked()
-                            {
-                                calendar::compact_step(
-                                    &mut self.right_cal,
-                                    self.cal_display,
-                                    1,
-                                );
-                            }
-                            if components::icon_button(
-                                ui,
-                                pal,
-                                Icon::ChevronLeft,
-                                "Previous month",
-                            )
-                            .clicked()
-                            {
-                                calendar::compact_step(
-                                    &mut self.right_cal,
-                                    self.cal_display,
-                                    -1,
-                                );
-                            }
+                        {
+                            it.toggle_today_add = true;
                         }
-                        SidePanelKind::Today => {
-                            if components::icon_button(
-                                ui,
-                                pal,
-                                Icon::Plus,
-                                "Add a to-do for today",
-                            )
-                            .clicked()
-                            {
-                                it.toggle_today_add = true;
-                            }
-                        }
-                        SidePanelKind::Todo => {
-                            if components::icon_button(
-                                ui,
-                                pal,
-                                Icon::Plus,
-                                "Add a to-do for this date",
-                            )
-                            .clicked()
-                            {
-                                it.toggle_quick_add = true;
-                            }
-                        }
-                        _ => {}
                     }
-                });
-            });
-            }
-            // Folded = header only; the body glides shut/open
-            // with the shared panel motion.
-            crate::motion::collapsible(
-                ui,
-                egui::Id::new(("panel_fold", kind.id())),
-                !folded,
-                |ui| {
-                    ui.add_space(tokens::S1);
-                    self.panel_body(ui, pal, kind, data, it, cal);
-                },
-            );
-        });
+                    SidePanelKind::Todo => {
+                        if components::icon_button(
+                            ui,
+                            pal,
+                            Icon::Plus,
+                            "Add a to-do for this date",
+                        )
+                        .clicked()
+                        {
+                            it.toggle_quick_add = true;
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        if let Some(delta) = drag_delta {
+            it.move_detached = Some((kind, delta));
+        }
     }
 
-    /// Calendar panel header (v0.1.7 Part A item 1): month
-    /// on the left, prev/next arrows and the expand icon on
-    /// the right, at least 8px between title and arrows at
-    /// every width from the 220px panel minimum. When one
-    /// row cannot hold fold + month + 8px + arrows/expand
-    /// the header takes two rows — fold + month + expand,
-    /// then the other calendar's range, arrows right — so
-    /// the month never runs into an arrow and is never
-    /// truncated at 220px. Title clicks open Calendar.
+    /// Calendar panel header (spacing round §4.1): two rows
+    /// so the other calendar's range is never cut and the
+    /// arrows keep their own side at every panel width,
+    /// 220px included. Row 1: month on the panel left edge,
+    /// fold + expand right. Row 2: range on the same left
+    /// edge, prev/next arrows right. If even the widest
+    /// range cannot sit beside the arrows, the range takes
+    /// the full row and the arrows drop to a third row.
+    /// Title size and header form reserve room for the
+    /// widest month/range, so stepping months never shifts
+    /// the header. Title clicks open Calendar.
     fn calendar_panel_header(
         &mut self,
         ui: &mut egui::Ui,
@@ -1277,231 +1049,170 @@ impl SutraApp {
             calendar::compact_title(&self.right_cal, self.cal_display);
         let content_w = ui.available_width();
         let grip_w = if detached { tokens::ICON_SM + tokens::S1 } else { 0.0 };
-        // Reserve space (layout-shift rule): size the title
-        // for the WIDEST month name in either calendar and
-        // for the unfolded arrow group, so stepping months
-        // with the chevrons — or folding — never changes the
-        // title size, row count or position.
-        let reserve_months: &[&str] = if self.cal_display == 1 {
-            &[
-                "January", "February", "March", "April", "May", "June", "July",
-                "August", "September", "October", "November", "December",
-            ]
-        } else {
-            &calendar::BS_MONTHS
-        };
+        // Month font: largest step whose widest month title
+        // fits row 1 beside fold + expand.
+        let title_avail = (content_w - grip_w - tokens::S2 - 2.0 * tokens::ICON_BTN - tokens::S2)
+            .max(tokens::MIN_LABEL_W);
+        let widest_title = calendar::compact_title_widest(&self.right_cal, self.cal_display);
         let mut font = egui::FontId::new(
-            tokens::TYPE_H3.size,
+            tokens::TYPE_UI.size,
             egui::FontFamily::Name("Inter-Bold".into()),
         );
-        let mut title_w = 0.0;
-        let mut fits_one_row = false;
-        for size in [18.0, tokens::TYPE_H3.size, 14.0, tokens::TYPE_UI.size] {
+        for size in [tokens::TYPE_CAL_TITLE, tokens::TYPE_H3.size, tokens::TYPE_UI.size] {
             let f = egui::FontId::new(size, egui::FontFamily::Name("Inter-Bold".into()));
-            let w = reserve_months
-                .iter()
-                .map(|m| {
-                    ui.fonts(|fonts| {
-                        fonts
-                            .layout_no_wrap(format!("{m} 2083"), f.clone(), pal.text)
-                            .size()
-                            .x
-                    })
-                })
-                .fold(0.0f32, f32::max);
-            title_w = ui.fonts(|fonts| {
-                fonts.layout_no_wrap(primary.clone(), f.clone(), pal.text).size().x
+            let w = ui.fonts(|fonts| {
+                fonts.layout_no_wrap(widest_title.clone(), f.clone(), pal.text).size().x
             });
             font = f;
-            if !cal_header_two_row(content_w - grip_w, w, false) {
-                fits_one_row = true;
+            if w <= title_avail {
                 break;
             }
         }
-        let two_row = !fits_one_row;
-        if two_row {
-            font = egui::FontId::new(
-                tokens::TYPE_H3.size,
-                egui::FontFamily::Name("Inter-Bold".into()),
-            );
-            title_w = ui.fonts(|fonts| {
-                fonts.layout_no_wrap(primary.clone(), font.clone(), pal.text).size().x
-            });
-        }
-        let fold_t = crate::motion::collapse_t(
-            ui.ctx(),
-            egui::Id::new(("panel_fold", kind.id())),
-            !folded,
-        );
-        let chev_tip = if folded {
-            "Unfold Calendar panel"
-        } else {
-            "Fold Calendar panel"
-        };
-        // Row 1: fold, (grip), month title, right controls.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = tokens::S1;
-            if components::fold_button(ui, pal, fold_t, chev_tip).clicked() {
-                it.fold_panel = Some(kind);
-            }
-            // Reserve the unfolded arrow group even when
-            // folded, so the title never shifts on fold.
-            let right_w = if two_row {
-                tokens::ICON_BTN
-            } else {
-                3.0 * tokens::ICON_BTN + 2.0 * tokens::S2
-            };
-            let label_w = (content_w
-                - tokens::ICON_BTN
-                - tokens::S1
-                - grip_w
-                - tokens::S2
-                - right_w)
-                .max(40.0);
-            let header_h = if two_row {
-                tokens::TYPE_H3.line_height
-            } else {
-                tokens::CAL_HEADER_H
-            };
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(grip_w + label_w, header_h),
-                if detached {
-                    egui::Sense::click_and_drag()
-                } else {
-                    egui::Sense::click()
-                },
-            );
-            let mut text_x = rect.left();
-            if detached {
-                let grip_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + tokens::ICON_SM / 2.0, rect.center().y),
-                    egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
-                );
-                crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
-                text_x += grip_w;
-            }
-            let clip = egui::Rect::from_min_max(
-                egui::pos2(text_x, rect.top()),
-                egui::pos2(rect.right(), rect.bottom()),
-            );
-            let painter = ui.painter().with_clip_rect(clip);
-            painter.text(
-                egui::pos2(text_x, rect.top() + 1.0),
-                egui::Align2::LEFT_TOP,
-                &primary,
-                font.clone(),
-                pal.text,
-            );
-            if !two_row {
-                painter.text(
-                    egui::pos2(text_x, rect.top() + tokens::TYPE_H3.line_height),
-                    egui::Align2::LEFT_TOP,
-                    &secondary,
+        let widest_range = calendar::compact_range_widest(&self.right_cal, self.cal_display);
+        let widest_range_w = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    widest_range,
                     tokens::TYPE_CAPTION.font_id(),
                     pal.secondary,
-                );
-            }
-            if resp.dragged() && detached {
-                it.move_detached = Some((kind, resp.drag_delta()));
-            }
-            if resp.clicked() {
-                it.go = Some(TabView::Calendar);
-            }
-            resp.on_hover_text(if title_w > label_w {
-                format!("{primary} · {secondary} — click opens Calendar")
-            } else if detached {
-                "Drag to move panel · click title opens Calendar".to_string()
-            } else {
-                "Calendar stays at the top · click title opens Calendar".to_string()
-            });
-            // At least 8px between title and the right group.
-            ui.add_space(tokens::S2 - tokens::S1);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = tokens::S2;
-                // One expand/compress icon (Polish Part 6);
-                // no "..." menu, no "Close panel".
-                panel_expand_button(ui, pal, kind, detached, it);
-                if !two_row && !folded {
-                    if components::icon_button(ui, pal, Icon::ChevronRight, "Next month")
-                        .clicked()
-                    {
-                        calendar::compact_step(&mut self.right_cal, self.cal_display, 1);
-                    }
-                    if components::icon_button(ui, pal, Icon::ChevronLeft, "Previous month")
-                        .clicked()
-                    {
-                        calendar::compact_step(&mut self.right_cal, self.cal_display, -1);
-                    }
-                }
-            });
+                )
+                .size()
+                .x
         });
-        if two_row && !folded {
-            // Row 2: other calendar's range left (aligned
-            // under the month), arrows right, 8px clear.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens::S1;
-                ui.add_space(tokens::ICON_BTN + tokens::S1 + grip_w);
-                let arrows_w = 2.0 * tokens::ICON_BTN + tokens::S2;
-                let sec_w = (content_w
-                    - tokens::ICON_BTN
-                    - tokens::S1
+        let beside_arrows = cal_range_beside_arrows(content_w - grip_w, widest_range_w);
+        let mut drag_delta: Option<egui::Vec2> = None;
+        let mut go_calendar = false;
+        // Row 1: month left, fold + expand right.
+        let (row1, _, _) = components::split_row(
+            ui,
+            |ui| {
+                let label_w = (content_w
                     - grip_w
                     - tokens::S2
-                    - arrows_w)
-                    .max(40.0);
+                    - 2.0 * tokens::ICON_BTN
+                    - tokens::S2)
+                    .max(tokens::MIN_LABEL_W);
                 let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(sec_w, tokens::ICON_BTN),
-                    egui::Sense::hover(),
-                );
-                let mut job = egui::text::LayoutJob::default();
-                job.append(
-                    &secondary,
-                    0.0,
-                    egui::TextFormat {
-                        font_id: tokens::TYPE_CAPTION.font_id(),
-                        line_height: Some(tokens::TYPE_CAPTION.line_height),
-                        color: pal.secondary,
-                        ..Default::default()
+                    egui::vec2(grip_w + label_w, tokens::CONTROL_H),
+                    if detached {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        egui::Sense::click()
                     },
                 );
-                job.wrap.max_width = rect.width();
-                job.wrap.max_rows = 1;
-                job.wrap.overflow_character = Some('…');
-                job.wrap.break_anywhere = false;
-                let galley = ui.fonts(|f| f.layout_job(job));
-                ui.painter().galley(
-                    egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    pal.secondary,
+                let mut text_x = rect.left();
+                if detached {
+                    let grip_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + tokens::ICON_SM / 2.0, rect.center().y),
+                        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                    );
+                    crate::icons::paint(ui.painter(), Icon::Grip, grip_rect, pal.muted);
+                    text_x += grip_w;
+                }
+                ui.painter().text(
+                    egui::pos2(text_x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &primary,
+                    font.clone(),
+                    pal.text,
                 );
-                resp.on_hover_text(secondary.clone());
-                ui.add_space(tokens::S2 - tokens::S1);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::S2;
-                    if components::icon_button(ui, pal, Icon::ChevronRight, "Next month")
-                        .clicked()
-                    {
-                        calendar::compact_step(&mut self.right_cal, self.cal_display, 1);
-                    }
-                    if components::icon_button(ui, pal, Icon::ChevronLeft, "Previous month")
-                        .clicked()
-                    {
-                        calendar::compact_step(&mut self.right_cal, self.cal_display, -1);
-                    }
-                });
-            });
-        } else if two_row && folded {
-            // Folded two-row: range line under the month so
-            // the folded header still names both calendars.
-            ui.horizontal(|ui| {
-                ui.add_space(tokens::ICON_BTN + tokens::S1 + grip_w);
-                ui.label(
-                    RichText::new(&secondary)
-                        .size(tokens::TYPE_CAPTION.size)
-                        .color(pal.secondary),
-                );
-            });
+                if resp.dragged() && detached {
+                    drag_delta = Some(resp.drag_delta());
+                }
+                if resp.clicked() {
+                    go_calendar = true;
+                }
+            },
+            |ui| {
+                panel_expand_button(ui, pal, kind, detached, it);
+                self.panel_fold_button(ui, pal, kind, folded, it);
+            },
+        );
+        if let Some(delta) = drag_delta {
+            it.move_detached = Some((kind, delta));
         }
+        if go_calendar {
+            it.go = Some(TabView::Calendar);
+        }
+        // Row 2: range left (never truncated), arrows right
+        // when they fit beside it; folded keeps the row so
+        // the header height never changes on fold.
+        let arrows = |ui: &mut egui::Ui, app: &mut SutraApp| {
+            if components::icon_button(ui, pal, Icon::ChevronRight, "Next month").clicked() {
+                calendar::compact_step(&mut app.right_cal, app.cal_display, 1);
+            }
+            if components::icon_button(ui, pal, Icon::ChevronLeft, "Previous month").clicked() {
+                calendar::compact_step(&mut app.right_cal, app.cal_display, -1);
+            }
+        };
+        let range_w = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(secondary.clone(), tokens::TYPE_CAPTION.font_id(), pal.secondary)
+                .size()
+                .x
+        });
+        // Range row is one control tall beside the arrows,
+        // one caption line when the arrows drop below it.
+        let row2 = if beside_arrows {
+            components::split_row(
+                ui,
+                |ui| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(grip_w + range_w, tokens::CONTROL_H),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left() + grip_w, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &secondary,
+                        tokens::TYPE_CAPTION.font_id(),
+                        pal.secondary,
+                    );
+                },
+                |ui| {
+                    if !folded {
+                        arrows(ui, self);
+                    } else {
+                        // Reserve the arrow slot while folded so
+                        // nothing shifts when unfolding.
+                        ui.allocate_exact_size(
+                            egui::vec2(2.0 * tokens::ICON_BTN + tokens::S2, tokens::CONTROL_H),
+                            egui::Sense::hover(),
+                        );
+                    }
+                },
+            )
+            .0
+        } else {
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(content_w, tokens::TYPE_CAPTION.line_height),
+                egui::Sense::hover(),
+            );
+            ui.painter().text(
+                egui::pos2(rect.left() + grip_w, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &secondary,
+                tokens::TYPE_CAPTION.font_id(),
+                pal.secondary,
+            );
+            rect
+        };
+        if !beside_arrows && !folded {
+            // Row 3: arrows on their own side, right-aligned.
+            components::split_row(
+                ui,
+                |_ui| {},
+                |ui| arrows(ui, self),
+            );
+        }
+        crate::layout_debug::record(
+            ui.ctx(),
+            format!(
+                "cal header month h{} range {}w never-cut",
+                tokens::CONTROL_H as i32, range_w as i32
+            ),
+            row1.union(row2),
+        );
     }
 
     fn panel_body(
@@ -1523,7 +1234,7 @@ impl SutraApp {
                         today_bs.map(format_bs_en).unwrap_or_default(),
                         data.today_weekday
                     ))
-                    .size(14.0)
+                    .size(tokens::TYPE_UI.size)
                     .color(pal.text),
                 );
                 ui.label(
@@ -1531,10 +1242,10 @@ impl SutraApp {
                         "AD {:04}-{:02}-{:02}",
                         today.year, today.month, today.day
                     ))
-                    .size(12.0)
+                    .size(tokens::TYPE_CAPTION.size)
                     .color(pal.secondary),
                 );
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
                 for title in &data.today_events {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
@@ -1556,14 +1267,14 @@ impl SutraApp {
                 if data.today_events.is_empty() && data.today_tasks.is_empty() {
                     ui.label(
                         RichText::new("Nothing scheduled for today.")
-                            .size(12.5)
+                            .size(tokens::TYPE_CAPTION.size)
                             .color(pal.muted),
                     );
                 }
                 // Quick-add for today (Final Phase 4: creating in
                 // Today lands in Kanban/To Do/Schedule/Calendar).
                 if self.today_add_open {
-                    ui.add_space(4.0);
+                    ui.add_space(tokens::S1);
                     let resp = components::text_input(
                         ui,
                         pal,
@@ -1583,7 +1294,7 @@ impl SutraApp {
                         self.today_task.clear();
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(tokens::S2);
                 if components::secondary_button_wide(ui, pal, "Open today's note").clicked() {
                     it.go_today_note = true;
                 }
@@ -1608,12 +1319,20 @@ impl SutraApp {
                 }
             }
             SidePanelKind::Todo => {
+                crate::layout_debug::record(
+                    ui.ctx(),
+                    "For line left-edge",
+                    egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width(), tokens::TYPE_CAPTION.line_height),
+                    ),
+                );
                 ui.label(
                     RichText::new(format!("For {}", format_bs_en(self.selected_bs)))
-                        .size(12.0)
+                        .size(tokens::TYPE_CAPTION.size)
                         .color(pal.secondary),
                 );
-                ui.add_space(4.0);
+                ui.add_space(tokens::S1);
                 for row in &data.due_tasks {
                     // A2: under "For <date>" no date badge —
                     // the heading already says the date.
@@ -1622,14 +1341,14 @@ impl SutraApp {
                 if data.due_tasks.is_empty() {
                     ui.label(
                         RichText::new("Nothing due on this date.")
-                            .size(12.5)
+                            .size(tokens::TYPE_CAPTION.size)
                             .color(pal.muted),
                     );
                 }
                 // Inline quick-add, revealed by the header +.
                 // Enter adds, Esc cancels; no permanent input row.
                 if self.quick_add_open {
-                    ui.add_space(4.0);
+                    ui.add_space(tokens::S1);
                     let resp = components::text_input(
                         ui,
                         pal,
@@ -1650,7 +1369,7 @@ impl SutraApp {
                     }
                 }
                 if !data.anytime.is_empty() {
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
                     ui.label(
                         RichText::new("Anytime")
                             .size(crate::theme::T_LABEL)
@@ -1677,6 +1396,14 @@ impl SutraApp {
                     // Segmented control is narrow: first word.
                     n.split_whitespace().next().unwrap_or(n.as_str())
                 }).collect();
+                crate::layout_debug::record(
+                    ui.ctx(),
+                    format!("timer pad {} left-edge", tokens::PANEL_PAD as i32),
+                    egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width(), tokens::CONTROL_H),
+                    ),
+                );
                 if let Some(idx) =
                     components::segmented(ui, pal, &seg_labels, current)
                 {
@@ -1685,12 +1412,12 @@ impl SutraApp {
                 ui.add_space(tokens::S1);
                 components::timer_progress(ui, pal, data.timer_frac);
                 ui.add_space(tokens::S1);
-                // Content width is panel width minus the S3
-                // outer + S1 card margins on both sides.
+                // Content width is panel width minus
+                // PANEL_PAD on both sides.
                 let panel_width =
-                    ui.available_width() + 2.0 * (tokens::S3 + tokens::S1);
+                    ui.available_width() + 2.0 * tokens::PANEL_PAD;
                 let label = if self.pomodoro.running { "Pause" } else { "Start" };
-                let reset_w = 52.0;
+                let reset_w = tokens::TIMER_RESET_W;
                 let mut toggle = false;
                 let mut reset = false;
                 if timer_wraps(panel_width) {
@@ -1704,7 +1431,7 @@ impl SutraApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         let primary_w =
-                            (ui.available_width() - reset_w - tokens::S2).max(40.0);
+                            (ui.available_width() - reset_w - tokens::S2).max(tokens::MIN_LABEL_W);
                         if components::primary_button_wide(ui, pal, label, primary_w)
                             .clicked()
                         {
@@ -1726,7 +1453,7 @@ impl SutraApp {
                                 .color(pal.text),
                         );
                         let primary_w =
-                            (ui.available_width() - reset_w - tokens::S2).max(40.0);
+                            (ui.available_width() - reset_w - tokens::S2).max(tokens::MIN_LABEL_W);
                         if components::primary_button_wide(ui, pal, label, primary_w)
                             .clicked()
                         {
@@ -1915,12 +1642,12 @@ impl SutraApp {
         let mut open = false;
         let mut it = PanelIntents::default();
         egui::SidePanel::right("right_rail")
-            .exact_width(48.0)
+            .exact_width(crate::app::RAIL_W)
             .resizable(false)
             .frame(egui::Frame::none().fill(pal.sidebar))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
+                    ui.add_space(tokens::S2);
                     if components::icon_button(
                         ui,
                         &pal,
@@ -2004,7 +1731,7 @@ impl SutraApp {
 #[cfg(test)]
 mod zone_tests {
     use super::{
-        cal_header_two_row, calendar_cell_h_for_budget, calendar_grid_cap,
+        cal_range_beside_arrows, calendar_cell_h_for_budget, calendar_grid_cap,
         calendar_min_cell_h, calendar_panel_height, middle_height,
         timer_panel_reserve, timer_wraps, todo_middle_min_height,
     };
@@ -2012,18 +1739,18 @@ mod zone_tests {
     use crate::tokens;
 
     /// Zone height available at a window height: side-panel
-    /// frame margins (8+8), icon row (32) and its gap.
+    /// frame margins (8+8), icon row (32) and its 8px gap.
     fn zones_avail(window_h: f32) -> f32 {
-        window_h - 16.0 - tokens::CONTROL_H - tokens::S1
+        window_h - 2.0 * tokens::S2 - tokens::CONTROL_H - 2.0 * tokens::S1
     }
 
     #[test]
     fn timer_reserve_covers_progress_time_start_reset() {
         // Part 5: header + segmented + thin progress bar +
-        // time/buttons row + frame, exact stack (no
-        // over-reserve, no round play ring).
+        // time/buttons row, exact stack (no over-reserve,
+        // no round play ring, no card frame inset).
         let base = timer_panel_reserve(false, false, false, false);
-        assert_eq!(base, 136.0, "reserve {base}");
+        assert_eq!(base, 128.0, "reserve {base}");
         assert!(timer_panel_reserve(false, false, true, true) > base);
         // Wrapped Start/Reset add exactly one control row.
         assert_eq!(
@@ -2033,26 +1760,30 @@ mod zone_tests {
         // Folded is header only, whatever else is set.
         assert_eq!(
             timer_panel_reserve(true, true, true, true),
-            2.0 * tokens::S1 + tokens::CONTROL_H
+            tokens::CONTROL_H
         );
     }
 
     #[test]
-    fn calendar_header_two_rows_at_220px_panel() {
-        // 220px panel -> ~188px content. "Poush 2083" at
-        // 13px bold is ~78px: fold 32 + 4 + 78 + 8 gap +
-        // arrows/expand 112 = 234 > 188, so two rows.
-        assert!(cal_header_two_row(188.0, 78.0, false));
-        // Default 288px panel -> ~256px content fits.
-        assert!(!cal_header_two_row(256.0, 78.0, false));
-        // Long AD month at default width goes two-row rather
-        // than running into the arrow.
-        assert!(cal_header_two_row(256.0, 120.0, false));
-        // Folded (no arrows) fits one row at 220px.
-        assert!(!cal_header_two_row(188.0, 95.0, true));
-        // Exact fit with the 8px gap stays one row.
-        assert!(!cal_header_two_row(234.0, 78.0, false));
-        assert!(cal_header_two_row(233.0, 78.0, false));
+    fn calendar_range_never_cut_at_220px_panel() {
+        // Spacing round §4.1: the range sits on its own row
+        // beside the arrows. 220px panel -> 188px content
+        // (PANEL_PAD both sides). The BS range
+        // "Dec 2026 – Jan 2027" is 125px at caption
+        // size (measured in the layout-debug screenshot):
+        // 125 + 8 + arrows 72 = 205 > 188, so at 220px the
+        // arrows drop to a third row and the range keeps
+        // the full row — never cut.
+        assert!(!cal_range_beside_arrows(188.0, 125.0));
+        assert!(cal_range_beside_arrows(205.0, 125.0));
+        // Default 288px panel -> 256px content fits beside.
+        assert!(cal_range_beside_arrows(256.0, 125.0));
+        // A long BS range in AD display ("Chaitra 2083 –
+        // Baisakh 2084", ~150px) does not fit beside the
+        // arrows at 220px: it takes the full row and the
+        // arrows drop below — never truncated.
+        assert!(!cal_range_beside_arrows(188.0, 150.0));
+        assert!(cal_range_beside_arrows(256.0, 150.0));
     }
 
     #[test]
@@ -2110,26 +1841,22 @@ mod zone_tests {
 
     #[test]
     fn full_month_at_768_row_counts() {
-        // Part 3 honest counts at 1365x768, full month +
-        // timer pinned, no selected-date line (Polish
-        // Part 6 freed its 20px): five-week month leaves
-        // 300px of middle zone = 4 two-line rows / 6
-        // single-line rows; six-week leaves 268px = 3 / 5.
-        // So >= 5 to-do rows show for single-line titles
-        // in every display mode; two-line titles get 4
-        // (3 in a six-week month). Full rows shrink
-        // 44 -> 32px here to protect those rows, so Full
-        // shows the single BS number at this height; the
-        // AD day appears when the panel has room for 44px
-        // rows (taller window, folded To Do/Timer,
-        // detached panel).
+        // Spacing round honest counts at 1365x768: 36px
+        // calendar rows and the two-row month/range header
+        // make the calendar taller than Part 3, so the
+        // middle zone leaves 5 single-line / 4 two-line
+        // to-do rows in a five-week month and 4 / 3 in a
+        // six-week month (was 6/5 and 5/3 at 32px rows).
+        // Full rows shrink 44 -> 36px here, so Full shows
+        // the single BS number at this height; the AD day
+        // appears when the panel has room for 44px rows.
         for display in [0, 1, 2] {
             let m5 = middle_at(768.0, 5, display);
             assert_eq!(two_line_rows(m5), 4, "display {display} middle {m5}");
-            assert!(single_line_rows(m5) >= 5, "display {display} middle {m5}");
+            assert_eq!(single_line_rows(m5), 5, "display {display} middle {m5}");
             let m6 = middle_at(768.0, 6, display);
             assert_eq!(two_line_rows(m6), 3, "display {display} middle {m6}");
-            assert!(single_line_rows(m6) >= 5, "display {display} middle {m6}");
+            assert_eq!(single_line_rows(m6), 4, "display {display} middle {m6}");
         }
     }
 

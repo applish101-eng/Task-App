@@ -5143,6 +5143,7 @@ impl SutraApp {
             ("Ctrl+B / Ctrl+I", "Bold / italic (in the editor)"),
             ("Ctrl+Shift+B", "Toggle left sidebar"),
             ("Ctrl+Shift+H", "Hide / show title bar"),
+            ("Ctrl+Shift+D", "Layout debug outlines (spacing in px)"),
             ("Click in a note", "Type where you clicked; symbols show on that line"),
             ("/ in a note", "Insert menu (heading, list, table, image…)"),
             ("[[ in a note", "Link to a note, or create it"),

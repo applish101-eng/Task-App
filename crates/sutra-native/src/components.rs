@@ -1729,7 +1729,16 @@ fn task_row_impl(
     let draw_t = tick.map(|ph| ph.draw).unwrap_or(if done { 1.0 } else { 0.0 });
     let title_color = motion::lerp(pal.text, pal.secondary, draw_t);
     let row_w = ui.available_width();
-    let title_offset = tokens::S2 + 16.0 + tokens::S2;
+    // Panel rows (spacing round): the checkbox sits on the
+    // panel's one left edge, title one gap after it; the
+    // hover fill extends S2 left of the edge (into the panel
+    // padding) so fill never touches the box. Inline rows
+    // keep the S2 row inner padding.
+    let title_offset = if panel {
+        tokens::CHECKBOX + tokens::S2
+    } else {
+        tokens::S2 + tokens::CHECKBOX + tokens::S2
+    };
     let reserve = if panel {
         tokens::S2
     } else if meta.is_some() {
@@ -1751,10 +1760,13 @@ fn task_row_impl(
     );
     job.wrap.max_width = wrap_w;
     job.wrap.max_rows = if panel { 2 } else { 1 };
-    if panel {
-        job.wrap.overflow_character = Some('…');
-    }
+    job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
+    let title_cut_off = !title.contains('…')
+        && galley
+            .rows
+            .iter()
+            .any(|row| row.glyphs.iter().any(|g| g.chr == '…'));
     let title_lines = galley.rows.len().max(1);
     let title_h = title_lines as f32 * tokens::TYPE_UI.line_height;
     // Panel rows grow for a second title line and/or the date
@@ -1786,6 +1798,16 @@ fn task_row_impl(
         alloc_rect.min + egui::vec2(slide_x, 0.0),
         egui::vec2(alloc_rect.width(), full_h),
     );
+    // Panel hover/selected fill reaches S2 into the panel
+    // padding; content stays on the panel left edge.
+    let bg_rect = if panel {
+        Rect::from_min_max(
+            egui::pos2(rect.left() - tokens::S2, rect.top()),
+            rect.max,
+        )
+    } else {
+        rect
+    };
     if glow > 0.0 {
         ui.painter().rect_filled(
             alloc_rect,
@@ -1796,7 +1818,7 @@ fn task_row_impl(
     paint_row_bg(
         ui,
         row_resp.id,
-        rect,
+        bg_rect,
         pal,
         selected,
         ui.rect_contains_pointer(rect),
@@ -1821,7 +1843,12 @@ fn task_row_impl(
     let optical_y = galley_baseline(&galley)
         .map(|b| title_y + b - optical_centre_above_baseline(tokens::TYPE_UI.size))
         .unwrap_or(rect.center().y);
-    let cb_center = egui::pos2(rect.left() + tokens::S2 + 8.0, optical_y);
+    let cb_center = egui::pos2(
+        rect.left()
+            + if panel { 0.0 } else { tokens::S2 }
+            + tokens::CHECKBOX / 2.0,
+        optical_y,
+    );
     let hit = Rect::from_center_size(
         egui::pos2(cb_center.x, rect.top() + tokens::ROW_H / 2.0),
         egui::vec2(tokens::HIT_MIN, tokens::HIT_MIN),
@@ -1831,7 +1858,10 @@ fn task_row_impl(
     // centre lists (QA T3 — modal opened instead of ticking).
     // The row response alone decides, by click position below.
     let cb_hovered = ui.rect_contains_pointer(hit);
-    let box_rect = Rect::from_center_size(cb_center, egui::vec2(16.0, 16.0));
+    let box_rect = Rect::from_center_size(
+        cb_center,
+        egui::vec2(tokens::CHECKBOX, tokens::CHECKBOX),
+    );
     paint_checkbox_t(
         ui,
         pal,
@@ -1903,15 +1933,10 @@ fn task_row_impl(
             Stroke::new(1.0_f32, pal.secondary),
         );
     }
-    // Panel rows always carry the full title as a tooltip
-    // (A2); inline rows only when truncated (Final Phase 3:
-    // long titles truncate, never clip silently).
-    let natural_w = ui.fonts(|f| {
-        f.layout_no_wrap(title.to_string(), tokens::TYPE_UI.font_id(), title_color)
-            .size()
-            .x
-    });
-    if panel || natural_w > wrap_w {
+    // Tooltip only when the title is actually cut off
+    // (spacing round: never repeat visible text). The
+    // overflow ellipsis in the laid-out galley is the proof.
+    if title_cut_off {
         let title_rect = Rect::from_min_max(
             egui::pos2(title_x, rect.top()),
             egui::pos2(rect.right() - tokens::S2, rect.bottom()),
@@ -2416,6 +2441,131 @@ pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
         })
         .inner_margin(egui::Margin::same(tokens::S3))
         .show(ui, body);
+}
+
+/// One split row (spacing round): left group on the page's
+/// left edge, right group ending exactly on the right edge,
+/// CONTROL_GAP between controls in each group, one centre
+/// line. Page headers and toolbars compose this instead of
+/// hand-rolling horizontal + right_to_left each time.
+/// Returns the row rect (full available width).
+pub fn split_row<L, R>(
+    ui: &mut Ui,
+    left: impl FnOnce(&mut Ui) -> L,
+    right: impl FnOnce(&mut Ui) -> R,
+) -> (Rect, L, R) {
+    let mut left_out = None;
+    let mut right_out = None;
+    let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
+        left_out = Some(left(ui));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = tokens::CONTROL_GAP;
+            right_out = Some(right(ui));
+        });
+    });
+    (
+        resp.response.rect,
+        left_out.expect("left group ran"),
+        right_out.expect("right group ran"),
+    )
+}
+
+/// Slots inside one item card (spacing round): image area,
+/// one title line, one meta line, all reserved at fixed
+/// offsets from the card rect so every card is identical.
+pub struct CardSlots {
+    pub inner: Rect,
+    pub image: Rect,
+    pub title: Rect,
+    pub meta: Rect,
+}
+
+/// Paint one item-card surface (elevated, hairline, card
+/// radius; selected/hover change colour only) and return its
+/// content slots. Geometry comes from tokens: CARD_PAD
+/// padding, CARD_IMAGE_H image, CARD_IMAGE_TITLE_GAP,
+/// title line, CARD_TITLE_META_GAP, meta line.
+pub fn item_card(
+    ui: &Ui,
+    pal: &Palette,
+    rect: Rect,
+    selected: bool,
+    hovered: bool,
+) -> CardSlots {
+    let fill = if selected { pal.accent_bg } else { pal.elevated };
+    ui.painter().rect(
+        rect,
+        tokens::RADIUS_CARD,
+        fill,
+        Stroke::new(
+            1.0,
+            if selected { pal.accent } else { pal.border },
+        ),
+    );
+    if hovered && !selected {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CARD, pal.hover);
+    }
+    let inner = rect.shrink(tokens::CARD_PAD);
+    let image = Rect::from_min_size(inner.min, egui::vec2(inner.width(), tokens::CARD_IMAGE_H));
+    let title = Rect::from_min_size(
+        egui::pos2(inner.left(), image.bottom() + tokens::CARD_IMAGE_TITLE_GAP),
+        egui::vec2(inner.width(), tokens::TYPE_UI.line_height),
+    );
+    let meta = Rect::from_min_size(
+        egui::pos2(inner.left(), title.bottom() + tokens::CARD_TITLE_META_GAP),
+        egui::vec2(inner.width(), tokens::TYPE_CAPTION.line_height),
+    );
+    CardSlots {
+        inner,
+        image,
+        title,
+        meta,
+    }
+}
+
+/// Fade below the last whole row of a scroll area (spacing
+/// round, right To Do list): the gradient starts at
+/// `last_whole_bottom` — never through a whole row's text —
+/// and runs to `fade_bottom` (the viewport bottom, or a
+/// little into the gap below it when the viewport ends
+/// exactly on a row boundary). No fade when everything fits
+/// or the end is reached.
+pub fn scroll_fade_below_row(
+    ui: &Ui,
+    color: Color32,
+    inner_rect: Rect,
+    content_h: f32,
+    offset_y: f32,
+    last_whole_bottom: Option<f32>,
+    fade_bottom: f32,
+) {
+    if content_h <= inner_rect.height() + 1.0
+        || offset_y + inner_rect.height() >= content_h - 1.0
+    {
+        return;
+    }
+    let Some(top) = last_whole_bottom else {
+        return;
+    };
+    let top = top.clamp(inner_rect.top(), fade_bottom);
+    let h = fade_bottom - top;
+    if h < 2.0 {
+        return;
+    }
+    for i in 0..6 {
+        let t = (i + 1) as f32 / 6.0;
+        let y0 = top + h * i as f32 / 6.0;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                egui::pos2(inner_rect.left(), y0),
+                egui::pos2(inner_rect.right(), y0 + h / 6.0 + 1.0),
+            ),
+            0.0,
+            color.gamma_multiply(t * 0.95),
+        );
+    }
 }
 
 /// Constrain content to a comfortable reading width, centered.
