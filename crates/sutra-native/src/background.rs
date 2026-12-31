@@ -469,6 +469,57 @@ impl BgState {
         painter.rect_filled(rect, 0.0, overlay);
     }
 
+    /// Paint the custom background into one rect (Home
+    /// hero, overhaul Pass 1): cover-fit image or solid
+    /// colour, rounded corners. Returns false when no
+    /// custom background is set/ready, so the caller can
+    /// paint its muted gradient instead. The hero adds
+    /// its own dim for title contrast.
+    pub fn paint_hero(&self, ui: &egui::Ui, rect: egui::Rect) -> bool {
+        if !self.active() {
+            return false;
+        }
+        match self.kind {
+            BgKind::Solid => {
+                ui.painter().rect_filled(
+                    rect,
+                    crate::tokens::RADIUS_CARD,
+                    Color32::from_rgb(self.solid[0], self.solid[1], self.solid[2]),
+                );
+                true
+            }
+            BgKind::Image => match &self.texture {
+                Some(tex) => {
+                    let (u0, v0, u1, v1) = cover_uv(
+                        self.tex_size[0] as f32,
+                        self.tex_size[1] as f32,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    // Rounded corners: egui images are square,
+                    // so clip to a slightly inset rect and let
+                    // the caller's border stroke finish the
+                    // corner (same trick as note covers).
+                    let clip = rect.shrink(1.0);
+                    let prev = ui.clip_rect();
+                    let painter = ui.painter().with_clip_rect(prev.intersect(clip));
+                    painter.image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(
+                            egui::pos2(u0, v0),
+                            egui::pos2(u1, v1),
+                        ),
+                        Color32::WHITE,
+                    );
+                    true
+                }
+                None => false,
+            },
+            BgKind::Theme => false,
+        }
+    }
+
     /// Popup surface for the chosen background (Polish
     /// Part 3): frosted crop of the already-blurred texture
     /// for a picture, tinted surface for a solid colour, the

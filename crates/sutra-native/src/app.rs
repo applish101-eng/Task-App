@@ -688,6 +688,17 @@ pub struct SutraApp {
     // Layout (persisted in the settings table, scope 'device')
     pub left_open: bool,
     pub right_open: bool,
+    /// Middle column (overhaul Pass 1): note/object list
+    /// between the sidebar and the open note. Closed by
+    /// default, remembered in ui.layout (`middle_open`).
+    pub middle_open: bool,
+    /// Transient: an overlay middle column (narrow window)
+    /// dismissed by opening a note / Esc / outside click.
+    /// The saved `middle_open` choice is untouched, so
+    /// widening the window brings the column back.
+    pub middle_overlay_closed: bool,
+    /// Middle column search/filter text (not persisted).
+    pub middle_query: String,
     pub left_width: f32,
     pub right_width: f32,
     pub dark: bool,
@@ -1068,6 +1079,11 @@ impl SutraApp {
             status: String::new(),
             left_open: true,
             right_open: true,
+            // QA hook: SUTRA_MIDDLE=1|0 forces the middle
+            // column for screenshots (wins over saved).
+            middle_open: std::env::var("SUTRA_MIDDLE").as_deref() == Ok("1"),
+            middle_overlay_closed: false,
+            middle_query: String::new(),
             left_width: tokens::LEFT_PANEL_DEFAULT,
             right_width: tokens::RIGHT_PANEL_DEFAULT,
             hide_title_bar: false,
@@ -1873,6 +1889,11 @@ impl SutraApp {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
                 self.left_open = v["left_open"].as_bool().unwrap_or(true);
                 self.right_open = v["right_open"].as_bool().unwrap_or(true);
+                if std::env::var("SUTRA_MIDDLE").is_err() {
+                    // Closed by default (overhaul Pass 1).
+                    self.middle_open =
+                        v["middle_open"].as_bool().unwrap_or(false);
+                }
                 // Clamp to the Phase 3 ranges: a width saved by an
                 // older build (or edited by hand) can never strand
                 // a panel outside what the divider allows.
@@ -2163,6 +2184,7 @@ impl SutraApp {
         let json = serde_json::json!({
             "left_open": self.left_open,
             "right_open": self.right_open,
+            "middle_open": self.middle_open,
             "left_width": self.left_width,
             "right_width": self.right_width,
             "hide_title_bar": self.hide_title_bar,
@@ -3815,6 +3837,30 @@ impl SutraApp {
         self.open_view(TabView::Note(rel));
     }
 
+    /// Home widget placeholder action (overhaul Pass 1):
+    /// create (or open) a real named object, e.g. "Habit
+    /// Tracker" tagged `habit`. Never overwrites: an
+    /// existing file just opens.
+    pub fn create_named_object(&mut self, title: &str, tag: &str) {
+        let Some(vault) = self.vault.clone() else {
+            self.new_note();
+            return;
+        };
+        let rel = format!("{title}.md");
+        if !vault.note_exists(&rel) {
+            let seed = format!(
+                "---\ntags: [{tag}]\n---\n# {title}\n\n"
+            );
+            if let Err(e) = vault.write_note_atomic(&rel, &seed) {
+                self.status = format!("Could not create {title}: {e}");
+                return;
+            }
+            self.rescan_vault();
+            self.all_notes.index_stale = true;
+        }
+        self.open_view(TabView::Note(rel));
+    }
+
     pub fn load_note(&mut self, rel_path: &str) {
         self.open_page_id = None;
         self.open_note = Some(rel_path.to_string());
@@ -5140,6 +5186,7 @@ impl SutraApp {
             ("Ctrl+Shift+O", "Note outline"),
             ("Ctrl+B / Ctrl+I", "Bold / italic (in the editor)"),
             ("Ctrl+Shift+B", "Toggle left sidebar"),
+            ("Ctrl+Shift+L", "Toggle notes list (middle column)"),
             ("Ctrl+Shift+H", "Hide / show title bar"),
             ("Ctrl+Shift+D", "Layout debug outlines (spacing in px)"),
             ("Click in a note", "Type where you clicked; symbols show on that line"),

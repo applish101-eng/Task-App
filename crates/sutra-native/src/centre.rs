@@ -16,7 +16,7 @@ use crate::components;
 use crate::theme::Palette;
 use crate::tokens::{self, DueState};
 
-fn due_label(iso: &str) -> Option<String> {
+pub(crate) fn due_label(iso: &str) -> Option<String> {
     let mut parts = iso.split('-');
     let y: i32 = parts.next()?.parse().ok()?;
     let m: u32 = parts.next()?.parse().ok()?;
@@ -34,7 +34,7 @@ const SPLIT_PANE_MIN: f32 = 360.0;
 /// Home/Tasks content column.
 const LIST_COL_W: f32 = 860.0;
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         one.to_string()
     } else {
@@ -42,7 +42,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn count_vault_notes(entries: &[crate::vault::VaultEntry]) -> usize {
+pub(crate) fn count_vault_notes(entries: &[crate::vault::VaultEntry]) -> usize {
     entries
         .iter()
         .map(|e| match e {
@@ -55,7 +55,7 @@ fn count_vault_notes(entries: &[crate::vault::VaultEntry]) -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TaskGroup {
+pub(crate) enum TaskGroup {
     Overdue,
     Today,
     Upcoming,
@@ -64,7 +64,7 @@ enum TaskGroup {
 }
 
 impl TaskGroup {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             TaskGroup::Overdue => "Overdue",
             TaskGroup::Today => "Today",
@@ -77,7 +77,7 @@ impl TaskGroup {
 
 /// Which group a task belongs in. ISO dates compare
 /// lexicographically, so no parsing is needed here.
-fn task_group(done: bool, due: Option<&str>, today_iso: &str) -> TaskGroup {
+pub(crate) fn task_group(done: bool, due: Option<&str>, today_iso: &str) -> TaskGroup {
     if done {
         return TaskGroup::Completed;
     }
@@ -117,7 +117,7 @@ pub(crate) fn due_state(done: bool, due: Option<&str>, today_iso: &str) -> Optio
 
 /// Group header: label + count, quiet. Caller adds the gap
 /// before it; S2 follows before the rows.
-fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count: usize) {
+pub(crate) fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count: usize) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = tokens::S2;
         ui.add_space(tokens::S2);
@@ -138,7 +138,7 @@ fn group_header(ui: &mut egui::Ui, pal: &Palette, label: &str, count: usize) {
 
 /// Page title at the TYPE_TITLE role (28/36), one left edge,
 /// truncated to `width`.
-fn page_title(ui: &mut egui::Ui, pal: &Palette, text: &str, width: f32) {
+pub(crate) fn page_title(ui: &mut egui::Ui, pal: &Palette, text: &str, width: f32) {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         text,
@@ -190,7 +190,7 @@ mod home_overdue_tests {
 /// One segment of Home's compact stats line (§2.4): bold count
 /// + label, hover fill, click goes to the relevant place.
 /// Replaces the three large tiles.
-fn stat_segment(
+pub(crate) fn stat_segment(
     ui: &mut egui::Ui,
     pal: &Palette,
     value: &str,
@@ -1460,508 +1460,10 @@ impl SutraApp {
     }
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal();
-        let today = today_ad();
-        let today_iso = format!("{}-{:02}-{:02}", today.year, today.month, today.day);
-        // Collect first; actions apply after the scroll closure.
-        // Vault notes only (QA F4): adding SQLite pages double-
-        // counted imported pages and mislabelled the tile.
-        let notes_n = count_vault_notes(&self.vault_tree);
-        let open_n = self.tasks.iter().filter(|t| t.status != "done").count();
-        let events_today: Vec<String> = self
-            .events
-            .iter()
-            .filter(|e| e.start_date == today_iso)
-            .map(|e| e.title.clone())
-            .collect();
-        // A row mid-tick (§3) stays in Overdue until the
-        // slide-to-Completed switch point, so the pop/draw/
-        // strike plays where the user ticked it; deleted
-        // ghosts fade in their old place.
-        let ctx = ui.ctx().clone();
-        let mut overdue: Vec<(String, String, Option<String>, bool)> = self
-            .tasks
-            .iter()
-            .filter(|t| {
-                let done = t.status == "done";
-                task_group(done, t.due_date.as_deref(), &today_iso) == TaskGroup::Overdue
-                    || (crate::motion::tick_holding_from(&ctx, &t.id) == Some(false)
-                        && t.due_date.as_deref().is_some_and(|d| d < today_iso.as_str()))
-            })
-            .map(|t| {
-                (
-                    t.id.clone(),
-                    t.title.clone(),
-                    t.due_date.clone(),
-                    t.status == "done",
-                )
-            })
-            .collect();
-        for (ghost, _) in crate::motion::delete_ghosts(&ctx) {
-            if !ghost.done
-                && ghost
-                    .due
-                    .as_deref()
-                    .is_some_and(|d| d < today_iso.as_str())
-            {
-                overdue.push((ghost.id, ghost.title, ghost.due, false));
-            }
-        }
-        overdue.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
-        let overdue_total = overdue.len();
-        // §2.4: at most 5 overdue rows, then "Show all".
-        let overdue_shown =
-            home_overdue_shown(overdue_total, self.home_show_all_overdue);
-        let mut due_today: Vec<(String, String, bool, Option<String>)> = self
-            .tasks
-            .iter()
-            .filter(|t| t.due_date.as_deref() == Some(today_iso.as_str()))
-            .map(|t| {
-                (
-                    t.id.clone(),
-                    t.title.clone(),
-                    t.status == "done",
-                    t.due_date.clone(),
-                )
-            })
-            .collect();
-        for (ghost, _) in crate::motion::delete_ghosts(&ctx) {
-            if ghost.due.as_deref() == Some(today_iso.as_str()) {
-                due_today.push((ghost.id, ghost.title, ghost.done, ghost.due));
-            }
-        }
-        due_today.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
-        // B9: Recently opened lists vault notes only. Recents
-        // entries are `note:<rel>`; bare ids are old SQLite
-        // pages (not in the vault tree) and are filtered out,
-        // as are notes that no longer exist in the vault.
-        fn vault_has_note(entries: &[crate::vault::VaultEntry], rel: &str) -> bool {
-            entries.iter().any(|e| match e {
-                crate::vault::VaultEntry::Note { rel_path, .. } => rel_path == rel,
-                crate::vault::VaultEntry::Folder { children, .. } => {
-                    vault_has_note(children, rel)
-                }
-            })
-        }
-        let recents: Vec<(String, String)> = self
-            .recents
-            .iter()
-            .filter_map(|id| id.strip_prefix("note:"))
-            .filter(|rel| vault_has_note(&self.vault_tree, rel))
-            .take(8)
-            .map(|rel| {
-                let stem = rel
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(rel)
-                    .trim_end_matches(".md")
-                    .to_string();
-                (rel.to_string(), stem)
-            })
-            .collect();
-
-        #[derive(PartialEq)]
-        enum Act {
-            None,
-            SearchNotes,
-            Tasks,
-            Calendar,
-            NewNote,
-            OpenNote(String),
-            ToggleOverdue,
-            QuickAdd,
-        }
-        let mut act = Act::None;
-        let mut toggles: Vec<(String, bool)> = Vec::new();
-        let mut opens: Vec<String> = Vec::new();
-        let mut deletes: Vec<(String, String)> = Vec::new();
-        let mut duplicates: Vec<String> = Vec::new();
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::none()
-                    .inner_margin(egui::Margin {
-                        left: 0.0,
-                        right: tokens::S4,
-                        top: 0.0,
-                        bottom: 0.0,
-                    })
-                    .show(ui, |ui| {
-                        components::canvas(ui, LIST_COL_W, |ui| {
-                            // Home opens (§3): sections stagger
-                            // 30ms apart, at most 6, 300ms total.
-                            crate::motion::stagger_section(ui, 0, |ui| {
-                            ui.add_space(tokens::S4);
-                            page_title(ui, &pal, "My Workspace", ui.available_width());
-                            // §2.4 order: date, quick-add, Overdue,
-                            // Today, Recent notes. The three tiles
-                            // are one compact clickable line under
-                            // the date; each segment goes to its
-                            // place (notes search / To Do / Calendar).
-                            ui.add_space(tokens::S1);
-                            let bs = ad_to_bs(today).ok();
-                            ui.label(
-                                RichText::new(format!(
-                                    "Today · {} · AD {}-{:02}-{:02}",
-                                    bs.map(format_bs_en).unwrap_or_default(),
-                                    today.year,
-                                    today.month,
-                                    today.day
-                                ))
-                                .size(tokens::TYPE_UI.size)
-                                .color(pal.secondary),
-                            );
-                            ui.add_space(tokens::S2);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = tokens::S1;
-                                if stat_segment(
-                                    ui,
-                                    &pal,
-                                    &notes_n.to_string(),
-                                    &plural(notes_n, "note", "notes"),
-                                    "Search notes (Ctrl+K)",
-                                )
-                                .clicked()
-                                {
-                                    act = Act::SearchNotes;
-                                }
-                                ui.label(
-                                    RichText::new("·")
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(pal.meta),
-                                );
-                                if stat_segment(
-                                    ui,
-                                    &pal,
-                                    &open_n.to_string(),
-                                    &plural(open_n, "open to-do", "open to-dos"),
-                                    "Open To Do",
-                                )
-                                .clicked()
-                                {
-                                    act = Act::Tasks;
-                                }
-                                ui.label(
-                                    RichText::new("·")
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(pal.meta),
-                                );
-                                if stat_segment(
-                                    ui,
-                                    &pal,
-                                    &events_today.len().to_string(),
-                                    &plural(
-                                        events_today.len(),
-                                        "event today",
-                                        "events today",
-                                    ),
-                                    "Open Calendar",
-                                )
-                                .clicked()
-                                {
-                                    act = Act::Calendar;
-                                }
-                            });
-                            ui.add_space(tokens::S3);
-                            });
-                            crate::motion::stagger_section(ui, 1, |ui| {
-                            // Quick-add (§2.4): Enter creates a
-                            // to-do due today, so it lands in the
-                            // Today list below (and everywhere
-                            // else — one dataset).
-                            let quick_resp = components::text_input(
-                                ui,
-                                &pal,
-                                &mut self.home_quick_task,
-                                "Add a to-do for today…",
-                                f32::INFINITY,
-                            );
-                            if quick_resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                && !self.home_quick_task.trim().is_empty()
-                            {
-                                act = Act::QuickAdd;
-                                quick_resp.request_focus();
-                            }
-                            });
-                            crate::motion::stagger_section(ui, 2, |ui| {
-                            // Overdue first: it is the work that
-                            // needs attention, and "nothing
-                            // scheduled" must never hide it.
-                            if overdue_total > 0 {
-                                ui.add_space(tokens::S6);
-                                group_header(ui, &pal, "Overdue", overdue_total);
-                                for (id, title, due, done) in
-                                    overdue.iter().take(overdue_shown)
-                                {
-                                    let meta = due.as_deref().and_then(due_label);
-                                    let action = components::task_row_due(
-                                        ui,
-                                        &pal,
-                                        id,
-                                        title,
-                                        *done,
-                                        meta.as_deref(),
-                                        due_state(*done, due.as_deref(), &today_iso),
-                                    );
-                                    if let Some(new_done) = action.toggle {
-                                        toggles.push((id.clone(), new_done));
-                                    }
-                                    if action.open {
-                                        opens.push(id.clone());
-                                    }
-                                    if action.delete {
-                                        deletes.push((id.clone(), title.clone()));
-                                    }
-                                    if action.duplicate {
-                                        duplicates.push(id.clone());
-                                    }
-                                }
-                                if overdue_total > 5 {
-                                    let label = if self.home_show_all_overdue {
-                                        "Show less".to_string()
-                                    } else {
-                                        format!(
-                                            "Show all {} overdue",
-                                            overdue_total
-                                        )
-                                    };
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), tokens::ROW_H),
-                                        Sense::click(),
-                                    );
-                                    let t = crate::motion::hover_t(
-                                        ui,
-                                        resp.id,
-                                        resp.hovered(),
-                                    );
-                                    if t > 0.0 {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            tokens::RADIUS_CONTROL,
-                                            crate::motion::lerp(
-                                                egui::Color32::TRANSPARENT,
-                                                pal.hover,
-                                                t,
-                                            ),
-                                        );
-                                    }
-                                    if resp.hovered() {
-                                        ui.ctx().set_cursor_icon(
-                                            egui::CursorIcon::PointingHand,
-                                        );
-                                    }
-                                    ui.painter().text(
-                                        egui::pos2(
-                                            rect.left() + tokens::S2 + 16.0 + tokens::S2,
-                                            rect.center().y,
-                                        ),
-                                        egui::Align2::LEFT_CENTER,
-                                        label,
-                                        tokens::TYPE_UI.font_id(),
-                                        pal.secondary,
-                                    );
-                                    if resp.clicked() {
-                                        act = Act::ToggleOverdue;
-                                    }
-                                }
-                            }
-                            });
-                            crate::motion::stagger_section(ui, 3, |ui| {
-                            ui.add_space(tokens::S6);
-                            group_header(
-                                ui,
-                                &pal,
-                                "Today",
-                                due_today.len() + events_today.len(),
-                            );
-                            for (id, title, done, due) in &due_today {
-                                let meta = due.as_deref().and_then(due_label);
-                                let action = components::task_row_due(
-                                    ui,
-                                    &pal,
-                                    id,
-                                    title,
-                                    *done,
-                                    meta.as_deref(),
-                                    due_state(*done, due.as_deref(), &today_iso),
-                                );
-                                if let Some(new_done) = action.toggle {
-                                    toggles.push((id.clone(), new_done));
-                                }
-                                if action.open {
-                                    opens.push(id.clone());
-                                }
-                                if action.delete {
-                                    deletes.push((id.clone(), title.clone()));
-                                }
-                            }
-                            for title in &events_today {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), tokens::ROW_H),
-                                    Sense::hover(),
-                                );
-                                ui.painter().circle_filled(
-                                    egui::pos2(
-                                        rect.left() + tokens::S2 + 8.0,
-                                        rect.center().y,
-                                    ),
-                                    tokens::S1,
-                                    pal.accent,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(
-                                        rect.left() + tokens::S2 + 16.0 + tokens::S2,
-                                        rect.center().y,
-                                    ),
-                                    egui::Align2::LEFT_CENTER,
-                                    title,
-                                    tokens::TYPE_UI.font_id(),
-                                    pal.text,
-                                );
-                            }
-                            if due_today.is_empty() && events_today.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(tokens::S2);
-                                    ui.label(
-                                        RichText::new("Nothing scheduled for today.")
-                                            .size(tokens::TYPE_UI.size)
-                                            .color(pal.secondary),
-                                    );
-                                });
-                            }
-
-                            });
-                            crate::motion::stagger_section(ui, 4, |ui| {
-                            ui.add_space(tokens::S6);
-                            group_header(ui, &pal, "Recent notes", recents.len());
-                            if recents.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(tokens::S2);
-                                    ui.label(
-                                        RichText::new(
-                                            "Notes you open will appear here.",
-                                        )
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(pal.secondary),
-                                    );
-                                });
-                            }
-                            for (id, title) in &recents {
-                                // Recent notes show their own
-                                // icon (Step 3), same row
-                                // metrics as nav_row.
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(
-                                        ui.available_width(),
-                                        tokens::ROW_H,
-                                    ),
-                                    Sense::click(),
-                                );
-                                if resp.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        tokens::RADIUS_CONTROL,
-                                        pal.hover,
-                                    );
-                                    ui.ctx().set_cursor_icon(
-                                        egui::CursorIcon::PointingHand,
-                                    );
-                                }
-                                let icon_rect = Rect::from_min_size(
-                                    rect.min
-                                        + egui::vec2(
-                                            tokens::S2,
-                                            (tokens::ROW_H
-                                                - crate::icons::ICON_MD)
-                                                / 2.0,
-                                        ),
-                                    egui::vec2(
-                                        crate::icons::ICON_MD,
-                                        crate::icons::ICON_MD,
-                                    ),
-                                );
-                                self.paint_note_icon(
-                                    ui,
-                                    icon_rect,
-                                    id,
-                                    pal.secondary,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(
-                                        rect.left() + tokens::S8,
-                                        rect.center().y,
-                                    ),
-                                    egui::Align2::LEFT_CENTER,
-                                    title,
-                                    tokens::TYPE_UI.font_id(),
-                                    if resp.hovered() {
-                                        pal.text
-                                    } else {
-                                        pal.secondary
-                                    },
-                                );
-                                if resp.clicked() {
-                                    act = Act::OpenNote(id.clone());
-                                }
-                            }
-                            });
-                            crate::motion::stagger_section(ui, 5, |ui| {
-                            ui.add_space(tokens::S6);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = tokens::S2;
-                                if components::primary_button(ui, &pal, "New note")
-                                    .clicked()
-                                {
-                                    act = Act::NewNote;
-                                }
-                                if components::secondary_button(ui, &pal, "Open To Do")
-                                    .clicked()
-                                {
-                                    act = Act::Tasks;
-                                }
-                            });
-                            ui.add_space(tokens::S6);
-                            });
-                        });
-                    });
-            });
-
-        for (id, done) in toggles {
-            self.toggle_task(&id, done);
-        }
-        for id in opens {
-            self.todo_selected = Some(id.clone());
-            self.open_card_detail(&id);
-        }
-        for (id, title) in deletes {
-            self.pending_delete_todo = Some((id, title));
-        }
-        for id in duplicates {
-            self.duplicate_todo(&id);
-        }
-        match act {
-            Act::None => {}
-            Act::SearchNotes => {
-                self.search_open = true;
-                self.search_focus = true;
-            }
-            Act::Tasks => self.open_view(TabView::Tasks),
-            Act::Calendar => self.open_view(TabView::Calendar),
-            Act::NewNote => self.new_note(),
-            Act::OpenNote(rel) => self.open_view(TabView::Note(rel)),
-            Act::ToggleOverdue => {
-                self.home_show_all_overdue = !self.home_show_all_overdue;
-            }
-            Act::QuickAdd => {
-                let title = self.home_quick_task.trim().to_string();
-                self.home_quick_task.clear();
-                if !title.is_empty() {
-                    self.create_todo_everywhere(&title, Some(&today_iso));
-                }
-            }
-        }
+        // Overhaul Pass 1: lofi dashboard (home.rs) —
+        // hero, collections, Overview, Calendar +
+        // Upcoming, widgets, all from real data.
+        self.home_dashboard(ui);
     }
 
     fn page_view(&mut self, ui: &mut egui::Ui) {

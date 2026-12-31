@@ -413,7 +413,7 @@ pub fn edited_labels(mtime: i64, today_days: i64) -> (String, String) {
     (label, format!("Last edited {ad_label}"))
 }
 
-fn today_days() -> i64 {
+pub(crate) fn today_days() -> i64 {
     let t = today_ad();
     crate::schedule::days_from_civil(t.year, t.month, t.day)
 }
@@ -425,7 +425,7 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn links_label(count: usize) -> String {
+pub(crate) fn links_label(count: usize) -> String {
     match count {
         0 => "No links".to_string(),
         1 => "1 link".to_string(),
@@ -457,7 +457,7 @@ pub struct AllNotesState {
     row_index: HashMap<String, usize>,
     index_fingerprint: u64,
     index_root: Option<std::path::PathBuf>,
-    index_stale: bool,
+    pub(crate) index_stale: bool,
     index_ms: f64,
     pub(crate) was_active: bool,
     // Search (off-thread, debounced)
@@ -472,6 +472,13 @@ pub struct AllNotesState {
     search_focused: bool,
     // Tab / layout / sort (remembered in ui.layout)
     pub tab: ObjectTab,
+    /// Home collection card filter (overhaul Pass 1): only
+    /// objects carrying one of these tag/collection labels
+    /// show (a bucket like Daily may span daily+journal).
+    /// Cleared from the toolbar chip; not persisted.
+    pub collection_filter: Option<Vec<String>>,
+    /// Display name for the active collection filter.
+    pub collection_label: Option<String>,
     pub layout: NotesLayout,
     pub sort_col: SortCol,
     pub sort_asc: bool,
@@ -515,6 +522,8 @@ impl Default for AllNotesState {
             search_ms: None,
             search_focused: false,
             tab: ObjectTab::All,
+            collection_filter: None,
+            collection_label: None,
             layout: NotesLayout::Gallery,
             sort_col: SortCol::Edited,
             sort_asc: false,
@@ -634,7 +643,7 @@ impl AllNotesState {
 
     fn refresh_view(&mut self, pinned: &HashSet<String>, recents: &[String]) {
         if self.view_dirty {
-            self.view_cache = view_items(
+            let mut items = view_items(
                 &self.rows,
                 self.tab,
                 pinned,
@@ -644,6 +653,18 @@ impl AllNotesState {
                 self.sort_asc,
                 now_secs(),
             );
+            if let Some(labels) = &self.collection_filter {
+                let labels: Vec<String> =
+                    labels.iter().map(|l| l.to_lowercase()).collect();
+                items.retain(|rel| {
+                    self.row(rel).is_some_and(|r| {
+                        r.tag_labels().iter().any(|t| {
+                            labels.contains(&t.to_lowercase())
+                        })
+                    })
+                });
+            }
+            self.view_cache = items;
             self.view_dirty = false;
         }
     }
@@ -671,6 +692,42 @@ struct Intents {
 // ---------------------------------------------------------------------------
 
 impl SutraApp {
+    /// The shared object index (rows with tags/links/mtimes),
+    /// rebuilt only when the vault tree changed — the same
+    /// index All notes uses, so Home collections and the
+    /// middle column agree with the gallery. Cloned out so
+    /// callers can paint while holding `&mut self`.
+    pub fn object_index(&mut self) -> Vec<NoteRow> {
+        let mut st = std::mem::take(&mut self.all_notes);
+        let fp = AllNotesState::fingerprint(self);
+        if st.index_stale || fp != st.index_fingerprint {
+            st.index_fingerprint = fp;
+            st.rebuild_index(self);
+        }
+        let rows = st.rows.clone();
+        self.all_notes = st;
+        rows
+    }
+
+    /// Home collection card click: All notes filtered to
+    /// one tag/collection label (overhaul Pass 1).
+    pub fn open_collection(&mut self, label: &str, labels: &[String]) {
+        self.all_notes.collection_filter = Some(labels.to_vec());
+        self.all_notes.collection_label = Some(label.to_string());
+        self.all_notes.tab = ObjectTab::All;
+        self.all_notes.view_dirty = true;
+        self.open_view(TabView::AllNotes);
+    }
+
+    /// Home Pinned/Recent/Unlinked card click.
+    pub fn open_objects_tab(&mut self, tab: ObjectTab) {
+        self.all_notes.collection_filter = None;
+        self.all_notes.collection_label = None;
+        self.all_notes.tab = tab;
+        self.all_notes.view_dirty = true;
+        self.open_view(TabView::AllNotes);
+    }
+
     pub fn all_notes_view(&mut self, ui: &mut egui::Ui) {
         // Page margin floor: left and right equal, at least
         // PAGE_MARGIN_MIN. The centre-margin slider may
@@ -734,7 +791,7 @@ impl SutraApp {
             } else {
                 format!("{n} deleted items. Restore puts them in the vault root.")
             }
-        } else if searching {
+        } else if searching || st.collection_filter.is_some() {
             format!("{shown} of {total} objects")
         } else {
             match st.tab {
@@ -1026,6 +1083,26 @@ impl SutraApp {
                 self.all_notes_sort_menu(ui, pal, st, tokens::SORT_W);
             });
         });
+        // Home collection filter (overhaul Pass 1): one
+        // quiet row naming the filter, with its clear
+        // action. Only present while filtered.
+        if let Some(label) = st.collection_label.clone() {
+            ui.add_space(tokens::S2);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::S2;
+                ui.label(
+                    RichText::new(format!("Collection: {label}"))
+                        .size(tokens::TYPE_C_BODY.size)
+                        .strong()
+                        .color(pal.text),
+                );
+                if components::ghost_button_c(ui, pal, "Clear filter").clicked() {
+                    st.collection_filter = None;
+                    st.collection_label = None;
+                    st.view_dirty = true;
+                }
+            });
+        }
     }
 
     fn all_notes_search(

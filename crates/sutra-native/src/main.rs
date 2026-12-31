@@ -18,11 +18,13 @@ mod centre;
 mod components;
 mod fonts;
 mod graph;
+mod home;
 mod icons;
 mod layout_debug;
 mod left;
 mod liveedit;
 mod manage;
+mod middle;
 #[allow(dead_code)]
 mod markdown;
 mod motion;
@@ -168,6 +170,7 @@ impl eframe::App for SutraApp {
         // Ctrl+N new note.
         let (
             toggle_left,
+            toggle_middle,
             toggle_mode,
             new_note,
             go_home,
@@ -185,7 +188,9 @@ impl eframe::App for SutraApp {
             let title = i.key_pressed(egui::Key::H) && i.modifiers.ctrl && i.modifiers.shift;
             // Hidden layout debug (spacing prompt §5).
             let debug = i.key_pressed(egui::Key::D) && i.modifiers.ctrl && i.modifiers.shift;
-            (b, e, n, h, k, o, title, debug)
+            // Middle column (overhaul Pass 1): Ctrl+Shift+L.
+            let l = i.key_pressed(egui::Key::L) && i.modifiers.ctrl && i.modifiers.shift;
+            (b, l, e, n, h, k, o, title, debug)
         });
         if toggle_layout_debug {
             layout_debug::toggle(ctx);
@@ -232,6 +237,9 @@ impl eframe::App for SutraApp {
         if toggle_left {
             self.left_open = !self.left_open;
             self.layout_dirty = true;
+        }
+        if toggle_middle {
+            self.toggle_middle();
         }
 
         // Debounced autosave, ~600ms after typing stops (claims
@@ -337,12 +345,30 @@ impl eframe::App for SutraApp {
         } else {
             self.show_left_rail(ctx);
         }
+        // Middle column (overhaul Pass 1): inline between
+        // the sidebar and the centre while the centre keeps
+        // its minimum; an overlay over the centre when it
+        // would squeeze (800px). Closed by default.
+        let middle_overlay = self.middle_open
+            && middle::middle_is_overlay(
+                width,
+                left_disp,
+                right_disp,
+                app::CENTRE_MIN,
+            );
+        if self.middle_open && !middle_overlay {
+            self.middle_overlay_closed = false;
+            self.show_middle(ctx);
+        }
         if right_full {
             self.show_right(ctx, right_disp);
         } else {
             self.show_right_rail(ctx);
         }
         self.show_centre(ctx);
+        if middle_overlay && !self.middle_overlay_closed {
+            self.show_middle_overlay(ctx, left_disp);
+        }
         // Divider drag strips over the panel edges (not while a
         // modal is up — the modal owns the pointer then).
         if !self.settings_open

@@ -450,6 +450,7 @@ impl SutraApp {
             std::collections::HashSet::new();
         let mut it = Intents::default();
         let mut toggle_left = false;
+        let mut toggle_middle = false;
         let mut open_settings = false;
         let mut switcher_rect: Option<Rect> = None;
         let mut switcher_clicked = false;
@@ -495,9 +496,24 @@ impl SutraApp {
                 // ---- Search field (fixed) ----
                 // Clicking or focusing it opens the Ctrl+K
                 // search; it never takes typed text itself.
+                // Search field + middle-column toggle
+                // (overhaul Pass 1): the toggle slot is
+                // always reserved, so opening the column
+                // never shifts the sidebar.
+                let search_row_w = ui.available_width();
                 let (srect, sresp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), tokens::CONTROL_H),
+                    egui::vec2(
+                        search_row_w - tokens::ICON_BTN - tokens::S2,
+                        tokens::CONTROL_H,
+                    ),
                     egui::Sense::click(),
+                );
+                let middle_btn_rect = Rect::from_min_size(
+                    egui::pos2(
+                        srect.right() + tokens::S2,
+                        srect.top(),
+                    ),
+                    egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
                 );
                 ui.painter().rect(
                     srect,
@@ -539,6 +555,26 @@ impl SutraApp {
                 if sresp.clicked() || sresp.gained_focus() {
                     it.open_search = true;
                 }
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new().max_rect(middle_btn_rect),
+                    |ui| {
+                        if components::icon_button_active(
+                            ui,
+                            &pal,
+                            Icon::List,
+                            if self.middle_open {
+                                "Close notes list (Ctrl+Shift+L)"
+                            } else {
+                                "Open notes list (Ctrl+Shift+L)"
+                            },
+                            self.middle_open,
+                        )
+                        .clicked()
+                        {
+                            toggle_middle = true;
+                        }
+                    },
+                );
 
                 // ---- Destinations (Part 6: order/hide/rename
                 // in Settings → Manage; Home via Ctrl+H always) ----
@@ -1131,6 +1167,9 @@ impl SutraApp {
             self.left_open = false;
             self.layout_dirty = true;
         }
+        if toggle_middle {
+            self.toggle_middle();
+        }
         if it.vault_open_picker {
             self.open_vault_picker();
         }
@@ -1237,6 +1276,7 @@ impl SutraApp {
         let mut open_search = false;
         let mut open_settings = false;
         let mut expand = false;
+        let mut toggle_middle = false;
         egui::SidePanel::left("left_rail")
             .exact_width(48.0)
             .resizable(false)
@@ -1265,6 +1305,21 @@ impl SutraApp {
                     .clicked()
                     {
                         open_search = true;
+                    }
+                    if components::icon_button_active(
+                        ui,
+                        &pal,
+                        Icon::List,
+                        if self.middle_open {
+                            "Close notes list (Ctrl+Shift+L)"
+                        } else {
+                            "Open notes list (Ctrl+Shift+L)"
+                        },
+                        self.middle_open,
+                    )
+                    .clicked()
+                    {
+                        toggle_middle = true;
                     }
                     // Same five destinations as the open
                     // sidebar, active state included.
@@ -1314,6 +1369,9 @@ impl SutraApp {
         if expand {
             self.left_open = true;
             self.layout_dirty = true;
+        }
+        if toggle_middle {
+            self.toggle_middle();
         }
         if open_search {
             self.open_search();

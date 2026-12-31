@@ -4,6 +4,38 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Overhaul Pass 1: middle column + Home dashboard (2026-12-31)
+
+Not pushed, tagged or released — awaiting approval.
+Editor, calendar and graph behaviour unchanged.
+
+- **Middle column:** note/object list between the left
+  sidebar and the open note, **closed by default**,
+  toggled from the sidebar list button or Ctrl+Shift+L
+  and remembered. Compact rows (title, edited date,
+  one-line preview, pin mark, reserved ⋮), selected
+  highlight, click opens, search/filter inside the
+  column, Pinned → Recent → last-edited ordering. At
+  narrow widths (800px) it overlays the centre instead
+  of squeezing the note; Esc, outside click or opening
+  a note dismisses the overlay without forgetting the
+  saved choice.
+- **Home dashboard (lofi style):** cover hero (custom
+  background when set, else a muted warm gradient) with
+  a big title, then collection cards — Daily / Planners
+  / Personal / Goals when real tagged objects back them,
+  otherwise the largest real collections, then Pinned /
+  Recent / Unlinked / All objects. Cards use the
+  All-notes language (cover, title + ⋮, object/link
+  counts, linked objects under the card); click opens
+  All notes filtered to that collection. Below:
+  Overview (real dated to-dos + quick-add, Overdue and
+  Today kept), Calendar + Upcoming (real events and
+  due to-dos, next 7 days), and Habit / Meal / Shopping
+  / Finance widget cards **only when a real object
+  backs them** — otherwise an honest empty card with a
+  Create action. No dummy data anywhere.
+
 ## Unreleased — Anytype objects: All notes redesign (2026-12-31)
 
 All notes scope only; other screens unchanged. Not

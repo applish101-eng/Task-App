@@ -1025,7 +1025,7 @@ impl SutraApp {
     /// Gradient cover as a small generated texture so the
     /// corners round like an image cover (a mesh cannot
     /// clip to a rounded rect).
-    fn paint_gradient_rounded(
+    pub(crate) fn paint_gradient_rounded(
         &mut self,
         ui: &egui::Ui,
         rect: egui::Rect,

@@ -197,6 +197,19 @@ pub const OBJECT_LIST_TWO_COL_MIN_W: f32 = 720.0;
 /// row; calendar day rows are 30 with the dot inside the cell.
 pub const PANEL_HEADER_H: f32 = COMPACT_CONTROL_H;
 pub const CAL_ROW_H: f32 = 30.0;
+/// Middle column (overhaul Pass 1): note/object list between
+/// the left sidebar and the open note, closed by default.
+/// Compact rows: title line + one preview/meta line, tight.
+pub const MIDDLE_W: f32 = 264.0;
+pub const MIDDLE_ROW_H: f32 = 48.0;
+pub const MIDDLE_PAD: f32 = S3;
+/// Home dashboard (overhaul Pass 1, lofi style): cover hero,
+/// collection cards in the All-notes card language (cover,
+/// title + ⋮, meta, linked objects), widget cards below.
+pub const HOME_HERO_H: f32 = 168.0;
+pub const HOME_COLLECTION_CARD_H: f32 = OBJECT_CARD_H + S8;
+pub const HOME_WIDGET_CARD_H: f32 = 132.0;
+pub const HOME_SECTION_GAP: f32 = S8;
 
 // ---------------------------------------------------------------------------
 // Motion (Round 3 §3, skill §10): visible, ease-out, tiny
