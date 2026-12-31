@@ -69,21 +69,19 @@ pub const PANEL_PAD: f32 = S3; // compact: one left edge at 12
 pub const SCROLLBAR_CLEAR: f32 = S2;
 pub const SCROLLBAR_W: f32 = S2;
 pub const SCROLL_GUTTER: f32 = SCROLLBAR_CLEAR + SCROLLBAR_W;
-/// Folders header pill (Folders | All notes) width.
-pub const PILL_SWITCH_W: f32 = 128.0; // compact pill
+/// All notes object tabs pill (All | Pinned | Recent |
+/// Unlinked) width.
+pub const OBJECT_TAB_PILL_W: f32 = 264.0;
 /// Toolbar sort dropdown width; search takes what remains so
 /// the row ends exactly on the cards' right edge.
-pub const SORT_W: f32 = 140.0; // compact sort dropdown
+pub const SORT_W: f32 = 164.0; // compact sort dropdown
 /// Search Clear slot, reserved while the query is empty so the
 /// first keystroke never shrinks the search box.
 pub const SEARCH_CLEAR_W: f32 = 56.0;
 /// Narrowest search box before the toolbar wraps to two rows.
 pub const SEARCH_MIN_W: f32 = 110.0; // below this the header wraps
-/// Breadcrumb segment label cap; longer names truncate with a
-/// tooltip (the only text tooltip on the page besides icons).
-pub const BREADCRUMB_LABEL_MAX_W: f32 = 120.0;
-/// List-row meta (count · date) slot on the right.
-pub const LIST_META_W: f32 = 140.0;
+/// Object list-row meta (links · date) slot on the right.
+pub const LIST_META_W: f32 = 96.0;
 /// Checkbox visual size (skill §4); hit area is HIT_MIN.
 pub const CHECKBOX: f32 = S4;
 /// Accent bar beside a banner / selected row.
@@ -93,10 +91,12 @@ pub const TRASH_RESTORE_W: f32 = 88.0;
 pub const TRASH_DELETE_W: f32 = 132.0;
 /// Folders dialog width.
 pub const DIALOG_W: f32 = 420.0;
-/// Table column widths: edited slot, folder clamp, name floor.
+/// Table column widths: edited/links slots, collection
+/// (tag) clamp, name floor.
 pub const TABLE_EDITED_W: f32 = 132.0;
-pub const TABLE_FOLDER_MIN_W: f32 = 104.0;
-pub const TABLE_FOLDER_MAX_W: f32 = 200.0;
+pub const TABLE_LINKS_W: f32 = 72.0;
+pub const TABLE_TAG_MIN_W: f32 = 104.0;
+pub const TABLE_TAG_MAX_W: f32 = 200.0;
 pub const TABLE_NAME_MIN_W: f32 = 120.0;
 
 // ---------------------------------------------------------------------------
@@ -162,14 +162,39 @@ pub const COMPACT_PAD_X: f32 = S2;
 pub const COMPACT_RADIUS: f32 = 6.0;
 pub const COMPACT_ROW_H: f32 = 28.0;
 pub const COMPACT_ICON_BTN: f32 = 28.0;
-/// Finder grid cell (Folders / All notes Grid): fixed cell,
-/// 48px folder/note icon, centred name up to two lines, count
-/// or date in small muted text under it. No card, no border,
-/// no grey thumbnail box.
-pub const GRID_CELL_W: f32 = 112.0;
-pub const GRID_CELL_H: f32 = 100.0;
-pub const GRID_GAP: f32 = S2;
-pub const GRID_ICON: f32 = 48.0;
+/// Anytype object gallery (All notes, 2026-12-31): dark
+/// cards, cover on top, title/preview/tag pills/meta below.
+/// Cards aim for OBJECT_CARD_TARGET_W; columns follow the
+/// width and cards stretch equally. Height is the sum of
+/// its reserved slots (pad + header + gap + cover + gap +
+/// title + gap + preview 1 line + gap + tag pills + gap +
+/// meta + pad), so nothing shifts when a cover or preview
+/// lands. NOT a Finder/file-manager icon grid.
+pub const OBJECT_CARD_TARGET_W: f32 = 176.0;
+pub const OBJECT_CARD_GAP: f32 = S2;
+pub const OBJECT_CARD_PAD: f32 = S2;
+pub const OBJECT_CARD_HEADER_H: f32 = 24.0; // icon+label; ⋮ hit slot stays 28
+pub const OBJECT_COVER_H: f32 = 56.0;
+pub const OBJECT_TAG_PILL_H: f32 = 18.0;
+pub const OBJECT_CARD_H: f32 = OBJECT_CARD_PAD
+    + OBJECT_CARD_HEADER_H
+    + S2
+    + OBJECT_COVER_H
+    + S2
+    + 16.0 // title, TYPE_C_BODY line
+    + S1
+    + 14.0 // preview, one TYPE_C_META line
+    + S2
+    + OBJECT_TAG_PILL_H
+    + S2
+    + 14.0 // meta, TYPE_C_META line
+    + OBJECT_CARD_PAD;
+/// Object list (Integrations style): icon tile left, title
+/// + one-line muted description, chevron right; two
+/// columns once the centre is wide enough.
+pub const OBJECT_ROW_H: f32 = 52.0;
+pub const OBJECT_ROW_ICON_TILE: f32 = 36.0;
+pub const OBJECT_LIST_TWO_COL_MIN_W: f32 = 720.0;
 /// Right column: panel headers and To Do rows are one compact
 /// row; calendar day rows are 30 with the dot inside the cell.
 pub const PANEL_HEADER_H: f32 = COMPACT_CONTROL_H;
@@ -663,10 +688,11 @@ mod tests {
         assert_eq!(COMPACT_PAD_X, 8.0);
         assert_eq!(COMPACT_RADIUS, 6.0);
         assert_eq!(COMPACT_ROW_H, 28.0);
-        assert_eq!(GRID_CELL_W, 112.0);
-        assert_eq!(GRID_CELL_H, 100.0);
-        assert_eq!(GRID_GAP, 8.0);
-        assert_eq!(GRID_ICON, 48.0);
+        assert_eq!(OBJECT_CARD_TARGET_W, 176.0);
+        assert_eq!(OBJECT_CARD_GAP, 8.0);
+        assert_eq!(OBJECT_COVER_H, 56.0);
+        assert_eq!(OBJECT_CARD_H, 194.0);
+        assert_eq!(OBJECT_ROW_H, 52.0);
         assert_eq!(TYPE_C_TITLE.size, 20.0);
         assert_eq!(TYPE_C_BODY.size, 13.0);
         assert_eq!(TYPE_C_CONTROL.size, 12.0);

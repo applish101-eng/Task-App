@@ -4,6 +4,35 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Anytype objects: All notes redesign (2026-12-31)
+
+All notes scope only; other screens unchanged. Not
+pushed, tagged or released — awaiting approval.
+
+- **No folders, no file-manager grid:** the Finder grid
+  and Folders view are gone. Everything is an object
+  (note) linked with `[[wikilinks]]`; folders on disk
+  are untouched storage and appear only as a small
+  collection/tag label. Frontmatter `tags:` win when
+  present.
+- **Gallery:** tight dark cards (176px target, 194px
+  high, 8px gaps/padding) — icon + type header, cover
+  on top (real cover, else a muted warm gradient +
+  icon), title, one-line preview, tag pills, link
+  count · edited date, ⋮ menu. 4 columns at 1365px,
+  3 at 800px.
+- **List:** Integrations style — icon tile, title,
+  one-line muted description, links/date meta, chevron;
+  two columns when wide, one when narrow. **Table:**
+  name, collection, links, edited.
+- **Tabs** All / Pinned / Recent / Unlinked with search,
+  sort (incl. links) and view switcher in one compact
+  toolbar; count beside the tabs. Click opens the
+  object, Ctrl+click multi-selects. ⋮ menu: open/pin,
+  Links & backlinks detail, local graph,
+  rename/duplicate/export, delete to Trash last.
+  Saved folder-era view/layout/sort choices migrate.
+
 ## Unreleased — Compact density: Folders / All notes / right column (2026-12-31)
 
 Layout only, no new features, and only those screens — the

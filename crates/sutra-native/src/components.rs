@@ -448,7 +448,7 @@ pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) ->
 }
 
 // Compact-density button family (28/12/8/radius 6), used
-// only on Folders / All notes / the right column.
+// only on All notes / the right column.
 pub fn primary_button_c(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     painted_button_compact(ui, label, primary_tone(pal), None)
 }
@@ -2285,8 +2285,8 @@ pub fn more_menu_button<R>(
     more_menu_popup(ui, pal, rect, &resp, tooltip, true, body)
 }
 
-/// Same ⋮ menu anchored to a caller-reserved rect (grid
-/// cell corner, row end). The slot is always reserved so
+/// Same ⋮ menu anchored to a caller-reserved rect (card
+/// header, row end). The slot is always reserved so
 /// nothing shifts; `paint` controls whether the glyph/fill
 /// show this frame (hover/selected/open), the hit area and
 /// popup work either way.
@@ -2540,7 +2540,7 @@ pub fn pill_switch(
     segmented_sized(ui, pal, labels, selected, width, tokens::CONTROL_H / 2.0, false)
 }
 
-/// Compact pill switch (Folders | All notes): 28 high,
+/// Compact pill switch (object tabs): 28 high,
 /// 12px labels, fully round ends.
 pub fn pill_switch_c(
     ui: &mut Ui,
@@ -2655,7 +2655,7 @@ pub fn icon_segmented(
     icon_segmented_impl(ui, pal, items, selected, false)
 }
 
-/// Compact icon segmented (Grid/List/Table): 28px segments,
+/// Compact icon segmented (Gallery/List/Table): 28px segments,
 /// radius 6, 16px icons.
 pub fn icon_segmented_c(
     ui: &mut Ui,

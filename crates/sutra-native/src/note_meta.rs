@@ -29,6 +29,10 @@ pub struct NoteMeta {
     /// to 1.0 (bottom). Only written when set.
     pub cover_y: Option<f32>,
     pub description: Option<String>,
+    /// Frontmatter `tags:` (inline `[a, b]`, comma list, or
+    /// a `- item` block). Read-only here: LifeOS never
+    /// rewrites the user's tags. Empty when unset.
+    pub tags: Vec<String>,
     /// First body lines as plain text (Polish Part 5
     /// Grid/List previews). Read from the file head only;
     /// never written back to frontmatter.
@@ -41,6 +45,7 @@ impl NoteMeta {
             && self.cover.is_none()
             && self.cover_y.is_none()
             && self.description.is_none()
+            && self.tags.is_empty()
             && self.preview.is_none()
     }
 }
@@ -173,14 +178,43 @@ fn parse_scalar(raw: &str) -> Option<String> {
     }
 }
 
-/// Parse the four LifeOS keys. Other keys are ignored here
-/// and preserved untouched by `set_frontmatter_value`.
+/// One tag value, cleaned: quotes and a leading `#` go,
+/// empty values drop out.
+fn clean_tag(raw: &str) -> Option<String> {
+    let tag = parse_scalar(raw)?;
+    let tag = tag.trim().trim_start_matches('#').trim().to_string();
+    (!tag.is_empty()).then_some(tag)
+}
+
+/// Parse the LifeOS keys plus read-only `tags:`. Other keys
+/// are ignored here and preserved untouched by
+/// `set_frontmatter_value`.
 pub fn parse_meta(text: &str) -> NoteMeta {
     let mut meta = NoteMeta::default();
     let Some(fm) = frontmatter(text) else {
         return meta;
     };
+    let mut in_tags_block = false;
     for line in text[fm.start..fm.close_start].lines().skip(1) {
+        // `tags:` block list:
+        //   tags:
+        //     - design
+        //     - career
+        if in_tags_block {
+            let item = line.trim();
+            if let Some(rest) = item.strip_prefix("- ") {
+                if let Some(tag) = clean_tag(rest) {
+                    if !meta.tags.contains(&tag) {
+                        meta.tags.push(tag);
+                    }
+                }
+                continue;
+            }
+            if item == "-" {
+                continue;
+            }
+            in_tags_block = false;
+        }
         let Some((key, raw)) = key_of(line) else {
             continue;
         };
@@ -188,6 +222,25 @@ pub fn parse_meta(text: &str) -> NoteMeta {
             "icon" => meta.icon = parse_scalar(raw),
             "cover" => meta.cover = parse_scalar(raw),
             "description" => meta.description = parse_scalar(raw),
+            "tags" | "tag" => {
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    in_tags_block = true;
+                } else {
+                    // [a, b] / a, b / single value.
+                    let inner = raw
+                        .strip_prefix('[')
+                        .and_then(|r| r.strip_suffix(']'))
+                        .unwrap_or(raw);
+                    for part in inner.split(',') {
+                        if let Some(tag) = clean_tag(part) {
+                            if !meta.tags.contains(&tag) {
+                                meta.tags.push(tag);
+                            }
+                        }
+                    }
+                }
+            }
             "cover_y" => {
                 meta.cover_y = parse_scalar(raw)
                     .and_then(|s| s.parse::<f32>().ok())
@@ -377,6 +430,18 @@ pub fn preview_from_body(text: &str) -> Option<String> {
         let chars: Vec<char> = clean.chars().collect();
         let mut i = 0;
         while i < chars.len() {
+            if chars[i] == '[' && chars.get(i + 1) == Some(&'[') {
+                // [[target|alias]] keeps the alias/target only.
+                if let Some(close) = (i + 2..chars.len().saturating_sub(1))
+                    .find(|&j| chars[j] == ']' && chars[j + 1] == ']')
+                {
+                    let inner: String = chars[i + 2..close].iter().collect();
+                    let inner = inner.rsplit('|').next().unwrap_or(&inner);
+                    words.push_str(inner);
+                    i = close + 2;
+                    continue;
+                }
+            }
             if chars[i] == '[' {
                 if let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == ']') {
                     let inner: String = chars[i + 1..close].iter().collect();
@@ -1122,6 +1187,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tags_parse_inline_comma_and_block_forms() {
+        let inline = parse_meta("---\ntags: [design, \"career move\", #lifeos]\n---\nBody\n");
+        assert_eq!(inline.tags, vec!["design", "career move", "lifeos"]);
+        let comma = parse_meta("---\ntags: design, career\n---\nBody\n");
+        assert_eq!(comma.tags, vec!["design", "career"]);
+        let block = parse_meta(
+            "---\ndescription: \"One line\"\ntags:\n  - design\n  - career\nicon: \"emoji:x\"\n---\nBody\n",
+        );
+        assert_eq!(block.tags, vec!["design", "career"]);
+        assert_eq!(block.description.as_deref(), Some("One line"));
+        assert!(parse_meta("# No frontmatter\n").tags.is_empty());
+    }
+
+    #[test]
     fn preview_skips_frontmatter_title_and_markers() {
         let text = "---\ndescription: \"One line\"\n---\n# Billing UI\n\nRebuilding the **billing** flow as a [case study](https://example.com).\n\n- tokens first\n- then screens\n";
         assert_eq!(
@@ -1129,6 +1208,11 @@ mod tests {
             Some("Rebuilding the billing flow as a case study. tokens first then screens")
         );
         assert_eq!(preview_from_body("# Only a title\n"), None);
+        assert_eq!(
+            preview_from_body("See [[Career Map]] and [[Billing UI|the case study]].\n")
+                .as_deref(),
+            Some("See Career Map and the case study.")
+        );
         assert_eq!(preview_from_body(""), None);
     }
 

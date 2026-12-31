@@ -443,6 +443,30 @@ impl SutraApp {
         }
     }
 
+    /// Tasteful cover placeholder for an object with no
+    /// cover set (Anytype gallery): a warm gradient picked
+    /// deterministically from the object name, with its
+    /// icon centred on it. Never a grey thumbnail box.
+    pub fn paint_object_cover_placeholder(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        rel: &str,
+        pal: &Palette,
+    ) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        rel.hash(&mut h);
+        let def = &note_meta::GRADIENTS
+            [(h.finish() % note_meta::GRADIENTS.len() as u64) as usize];
+        self.paint_gradient_rounded(ui, rect, def.name);
+        let icon_rect = Rect::from_center_size(
+            rect.center(),
+            egui::vec2(tokens::S6, tokens::S6),
+        );
+        self.paint_note_icon(ui, icon_rect, rel, pal.text);
+    }
+
     pub fn folder_icon_value(&self, rel: &str) -> Option<String> {
         self.widgets.folder_icons.get(rel).cloned()
     }

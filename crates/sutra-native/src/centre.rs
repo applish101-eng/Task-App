@@ -500,7 +500,7 @@ impl SutraApp {
                 } else {
                     crate::motion::view_t(ui.ctx(), &view_key)
                 };
-                // Compact density: Folders / All notes use a
+                // Compact density: All notes uses a
                 // fixed 20px page margin; other views keep
                 // the Settings centre-margin slider.
                 let centre_margin = if view == TabView::AllNotes {

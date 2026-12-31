@@ -1926,14 +1926,12 @@ impl SutraApp {
                 // All notes view / layout / sort choices are
                 // remembered (Polish Part 5; sort since Part 2).
                 // QA env hooks win over the saved choice.
-                if std::env::var("SUTRA_QA_ALLNOTES_VIEW").is_err()
-                    && std::env::var("SUTRA_QA_ALLNOTES_FOLDER").is_err()
-                {
-                    if let Some(view) = v["all_notes_view"]
+                if std::env::var("SUTRA_QA_ALLNOTES_VIEW").is_err() {
+                    if let Some(tab) = v["all_notes_view"]
                         .as_str()
-                        .and_then(crate::allnotes::NotesView::from_name)
+                        .and_then(crate::allnotes::ObjectTab::from_name)
                     {
-                        self.all_notes.view_mode = view;
+                        self.all_notes.tab = tab;
                     }
                 }
                 if std::env::var("SUTRA_QA_ALLNOTES_LAYOUT").is_err() {
@@ -2184,7 +2182,7 @@ impl SutraApp {
             "board_mode": self.board_mode,
             "cal_mode": self.cal_mode,
             "schedule_show_completed": self.schedule_show_completed,
-            "all_notes_view": self.all_notes.view_mode.name(),
+            "all_notes_view": self.all_notes.tab.name(),
             "all_notes_layout": self.all_notes.layout.name(),
             "all_notes_sort": self.all_notes.sort_col.name(),
             "all_notes_sort_asc": self.all_notes.sort_asc,
