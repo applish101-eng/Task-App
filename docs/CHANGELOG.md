@@ -4,6 +4,43 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## 0.1.10 — Home/cards fix round (2026-12-31)
+
+Version bumped to 0.1.10 locally; not pushed, tagged or
+released — awaiting approval. No exe sent.
+
+- **Home hero image:** Add/Change/Remove hero image on
+  hover (and right-click). The chosen PNG/JPEG is copied
+  into the vault `assets/` (never overwrites, same copy
+  path as note covers/icons), stored as a vault-relative
+  path in ui.layout, cover-fit cropped with a title
+  contrast scrim (white title ≥4.5:1 over any pixel).
+- **Home order:** Recent notes moved to the top (where
+  the vault title + collection cards were) with New note
+  / Open To Do on the right of its header; collection
+  cards row removed; no dash before Overview / Calendar
+  / Upcoming headings.
+- **Widget cards:** S3 padding, create button full inner
+  width — "Create Habit Tracker" etc. fit whole; empty
+  copy wraps instead of truncating.
+- **Frosted cards:** All-notes cards, Home widget cards
+  and note surfaces use the submenu's subtle frosted
+  transparency over a picture background (blurred crop +
+  same tint, no live blur, never opaque black); plain/
+  solid themes get a tinted surface. Buttons/inputs over
+  a custom background are tinted steps of the same
+  surface. Text measured ≥4.5:1 over the worst pixel.
+- **Tag pills:** greyish neutral warm grey in every
+  theme (never theme red/clay), ≥4.5:1.
+- **Icon bottom-left:** object icon badge at the card
+  cover's bottom-left and overlapping the note cover's
+  bottom edge at the title edge; per-object cover shows
+  on the card, note header and behind the description
+  (contrast scrim).
+- **Row ⋮:** middle-column and sidebar note rows show ⋮
+  on hover anywhere on the row area (reserved slot, no
+  layout shift).
+
 ## 0.1.9 — Overhaul Pass 2: app-wide design consistency (2026-12-31)
 
 Version bumped to 0.1.9 locally; not pushed, tagged or

@@ -1260,10 +1260,10 @@ impl SutraApp {
             let extra = (title_lines - 1) as f32 * tokens::TYPE_TITLE.line_height;
             let block_top = if has_cover { top + cover_h } else { top };
             let block = Rect::from_min_max(
-                egui::pos2(left - tokens::S3, block_top),
+                egui::pos2(left - tokens::S2, block_top),
                 egui::pos2(
-                    left + width + tokens::S3,
-                    top + header_h + extra + tokens::S1,
+                    left + width + tokens::S2,
+                    top + header_h + extra + tokens::S3,
                 ),
             );
             crate::popup::paint_card_surface(
@@ -1674,9 +1674,9 @@ impl SutraApp {
                         strip,
                         tokens::RADIUS_CONTROL,
                         if pal.dark {
-                            egui::Color32::from_black_alpha(165)
+                            egui::Color32::from_black_alpha(145)
                         } else {
-                            egui::Color32::from_white_alpha(185)
+                            egui::Color32::from_white_alpha(170)
                         },
                     );
                 }

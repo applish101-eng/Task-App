@@ -994,12 +994,13 @@ impl SutraApp {
             self.paint_gradient_rounded(ui, rect, "ember");
         }
         // Title contrast scrim (image or gradient alike):
-        // black alpha 128 over any pixel keeps white title
-        // text ≥4.5:1 (worst case white image → mid grey).
+        // black alpha 150 over any pixel keeps white title
+        // text ≥4.5:1 (worst case white image → #696969,
+        // 5.49:1 measured).
         ui.painter().rect_filled(
             rect,
             tokens::RADIUS_CARD,
-            egui::Color32::from_black_alpha(128),
+            egui::Color32::from_black_alpha(150),
         );
         ui.painter().rect_stroke(
             rect,
