@@ -7243,7 +7243,7 @@ mod tests {
         // below; small images never upscale; height cap.
         assert_eq!(
             whole_image_geometry([1360, 720], 680.0, true, None, ImgAlign::Left),
-            (680.0, 360.0, 380.0, 0.0)
+            (680.0, 360.0, 378.0, 0.0) // + caption 11/14 + S1
         );
         assert_eq!(
             whole_image_geometry([200, 100], 680.0, false, None, ImgAlign::Left),

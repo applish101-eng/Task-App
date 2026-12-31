@@ -4,6 +4,40 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## 0.1.9 — Overhaul Pass 2: app-wide design consistency (2026-12-31)
+
+Version bumped to 0.1.9 locally; not pushed, tagged or
+released — awaiting approval. No behaviour or data
+changes; every screen now speaks the one compact system
+that All notes / the right column proved first.
+
+- **Compact density everywhere:** Home, To Do, Kanban,
+  Schedule, List, Calendar, All notes, note, Graph,
+  search, settings, drawers, menus and the sidebar use
+  28px controls, 12px control text, 8px side padding,
+  radius 6, 28px rows, 14-16px icons, page title 20 /
+  body 13 / meta 11, page margin 20, top 12, gaps 8,
+  sections 12. Note text stays 15/24. The base tokens
+  are the compact values; the `*_c` variants are aliases
+  of the same metrics — one system, not two. Spacing
+  comes from the tokens module only.
+- **Vertical ⋮ everywhere:** one shared 28x28 menu
+  button in headers, cards and rows (to-do rows, Kanban
+  column headers and cards, Schedule/List cards,
+  sidebar Pinned/Recent, note header), slot always
+  reserved, glyph on hover/selection, grouped menu with
+  destructive last, same items as right-click. No
+  horizontal "..." anywhere.
+- **One card language:** cover on top when present,
+  title + ⋮ at the right of the title row, meta below,
+  no "Note" type header, border reserved so hover
+  changes colour only. Popups/drawers/menus/search/
+  settings stay themed/frosted. One left edge per
+  column; hover never shifts layout.
+- Sidebar rows 28px; centre margin default 20px (app
+  views fixed at 20, note/page keep the Settings
+  slider); drawer padding 20; Sync window tokenised.
+
 ## Unreleased — Overhaul Pass 1: middle column + Home dashboard (2026-12-31)
 
 Not pushed, tagged or released — awaiting approval.
