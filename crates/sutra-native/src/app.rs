@@ -665,6 +665,13 @@ pub struct SutraApp {
     pub update: crate::update::UpdateUi,
     /// Home quick-add to-do input (§2.4; creates due today).
     pub home_quick_task: String,
+    /// Home hero image (2026-12-31 fix round): vault-relative
+    /// `assets/…` path copied in by the hero picker (never
+    /// overwrites, same copy path as note covers/icons),
+    /// persisted in ui.layout. None = background/gradient.
+    pub home_hero: Option<String>,
+    pub home_hero_error: Option<String>,
+    pub home_hero_qa_done: bool,
     /// Home Overdue "Show all" expanded past the 5 cap (§2.4).
     pub home_show_all_overdue: bool,
     /// Vault switcher popup (bottom of sidebar): hover opens,
@@ -1059,6 +1066,9 @@ impl SutraApp {
             update_auto: false,
             update: crate::update::UpdateUi::default(),
             home_quick_task: String::new(),
+            home_hero: None,
+            home_hero_error: None,
+            home_hero_qa_done: false,
             home_show_all_overdue: false,
             // QA hook: SUTRA_OPEN_VAULT_MENU=1 pins it open.
             vault_popup: {
@@ -2057,6 +2067,12 @@ impl SutraApp {
                         }
                     }
                 }
+                // Home hero image (vault-relative assets path).
+                if let Some(h) = v["home_hero"].as_str() {
+                    if !h.is_empty() {
+                        self.home_hero = Some(h.to_string());
+                    }
+                }
                 // Part 6 manage state.
                 {
                     let m = &v["manage"];
@@ -2219,6 +2235,7 @@ impl SutraApp {
                 "code": self.font_choices.code,
             },
             "cal_display": self.cal_display,
+            "home_hero": self.home_hero.clone().unwrap_or_default(),
             "background": {
                 "kind": self.bg.kind.name(),
                 "color": crate::background::format_hex(self.bg.solid),

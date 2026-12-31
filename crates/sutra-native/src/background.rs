@@ -557,9 +557,12 @@ impl BgState {
     }
 
     /// Palette over the custom background: panel fills transparent
-    /// so the background shows through; cards/popovers/inputs
-    /// (surface/elevated/well) stay opaque; text roles measured
-    /// against the worst-case dimmed background.
+    /// so the background shows through; cards paint the frosted
+    /// crop (`popup::paint_card_surface`), and the opaque
+    /// surface/elevated/well roles are tinted steps of that
+    /// same frosted surface (2026-12-31 fix round — no opaque
+    /// black cards/buttons/inputs over a picture); text roles
+    /// measured against the worst-case dimmed background.
     pub fn palette(&self, appearance: Appearance) -> Palette {
         let base = theme::palette_for(appearance);
         let Some(read) = self.readability() else {
@@ -585,6 +588,26 @@ impl BgState {
         // over pure red measured 4.12:1). Opaque steps toward
         // black (cream text) or white (ink text) can only
         // improve the measured ratio.
+        // Tinted opaque steps of the frosted card surface, so
+        // buttons, tiles and inputs match the cards/submenu
+        // instead of stock black/grey. Measured below with
+        // every other background text can sit on.
+        {
+            let popup = self.popup_theme(appearance);
+            let card = popup.card_surface;
+            pal.surface = card;
+            pal.elevated = blend(
+                [card.r(), card.g(), card.b()],
+                if read.light_text { [0xf8, 0xf8, 0xf6] } else { [0x14, 0x14, 0x13] },
+                0.06,
+            );
+            pal.well = blend(
+                [card.r(), card.g(), card.b()],
+                if read.light_text { [0, 0, 0] } else { [255, 255, 255] },
+                0.18,
+            );
+            pal.border = popup.border;
+        }
         let extreme = if read.light_text { [0, 0, 0] } else { [255, 255, 255] };
         let worst = [read.worst_bg.r(), read.worst_bg.g(), read.worst_bg.b()];
         pal.faint = blend(worst, extreme, 0.10);

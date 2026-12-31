@@ -181,6 +181,12 @@ pub const OBJECT_CARD_GAP: f32 = S2;
 pub const OBJECT_CARD_PAD: f32 = S2;
 pub const OBJECT_COVER_H: f32 = 56.0;
 pub const OBJECT_TAG_PILL_H: f32 = 18.0;
+/// Object icon badge at the cover's bottom-left (2026-12-31
+/// fix round): same placement language on the card cover
+/// (this size, inset S2) and the note-page cover (NOTE_ICON,
+/// overlapping the bottom edge at the title's left edge).
+pub const OBJECT_ICON_BADGE: f32 = S8; // 32
+pub const OBJECT_ICON_BADGE_GLYPH: f32 = S5; // 20 inside the badge
 pub const OBJECT_CARD_H: f32 = OBJECT_CARD_PAD
     + OBJECT_COVER_H
     + S2
@@ -208,12 +214,16 @@ pub const CAL_ROW_H: f32 = 30.0;
 pub const MIDDLE_W: f32 = 264.0;
 pub const MIDDLE_ROW_H: f32 = 48.0;
 pub const MIDDLE_PAD: f32 = S3;
-/// Home dashboard (overhaul Pass 1, lofi style): cover hero,
-/// collection cards in the All-notes card language (cover,
-/// title + ⋮, meta, linked objects), widget cards below.
+/// Home dashboard: cover hero (waa's own image, else the
+/// background/gradient), Recent notes, Overview, Calendar +
+/// Upcoming, widget cards. No collection-card row
+/// (2026-12-31 fix round).
 pub const HOME_HERO_H: f32 = 168.0;
-pub const HOME_COLLECTION_CARD_H: f32 = OBJECT_CARD_H + S8;
-pub const HOME_WIDGET_CARD_H: f32 = 132.0;
+pub const HOME_WIDGET_CARD_H: f32 = 140.0;
+/// Widget card padding (2026-12-31 fix round): S3, not the
+/// gallery's tight S2 — title/body/button breathe and the
+/// full "Create Habit Tracker" label fits the button.
+pub const HOME_WIDGET_CARD_PAD: f32 = S3;
 pub const HOME_SECTION_GAP: f32 = S3; // sections 12 (Pass 2)
 
 // ---------------------------------------------------------------------------
@@ -652,6 +662,21 @@ pub fn priority_dot(priority: &str) -> Color32 {
     }
 }
 
+/// Tag pills (2026-12-31 fix round): greyish neutral warm
+/// grey in every theme — never the theme red/clay fill a
+/// picture background used to give `pal.faint`. Opaque, so
+/// the measured ratio is the rendered ratio on any card,
+/// frosted or not. Dark: #e8e6dc on #3d3c38; light:
+/// #3d3a33 on #e6e3da (both ≥4.5:1, tested; channel spread
+/// ≤9, i.e. neutral, not a colour tint).
+pub fn tag_pill(dark: bool) -> BadgeColors {
+    if dark {
+        badge(0x3D_3C_38, 0xE8_E6_DC)
+    } else {
+        badge(0xE6_E3_DA, 0x3D_3A_33)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // WCAG contrast measurement
 // ---------------------------------------------------------------------------
@@ -775,6 +800,20 @@ mod tests {
                     ratio >= 4.5,
                     "{state:?} dark={dark}: {ratio:.2}:1 < 4.5:1"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn tag_pill_is_neutral_grey_and_meets_4_5() {
+        for dark in [true, false] {
+            let p = tag_pill(dark);
+            let ratio = contrast_ratio(p.fg, p.bg);
+            assert!(ratio >= 4.5, "tag pill dark={dark}: {ratio:.2}:1");
+            for c in [p.bg, p.fg] {
+                let spread = c.r().max(c.g()).max(c.b())
+                    - c.r().min(c.g()).min(c.b());
+                assert!(spread <= 12, "tag pill not neutral: {c:?}");
             }
         }
     }

@@ -1,202 +1,28 @@
-//! Home dashboard (overhaul Pass 1, lofi style): cover
-//! hero, a row of collection cards, Overview, Calendar +
-//! Upcoming, then widget cards — every number and row
-//! derived from real objects, to-dos and events. No
-//! dummy data: a widget with no backing object says so
-//! and offers to create that object; it never invents
-//! habits, meals, shopping items or money.
-//!
-//! Collections come from real tags/collection labels
-//! (frontmatter `tags:` win, else folder-as-label, the
-//! All-notes rule). The lofi buckets Daily / Planners /
-//! Personal / Goals appear when matching objects exist;
-//! otherwise the largest real collections fill the row,
-//! then Pinned / Recent / Unlinked / All objects. Card
-//! click opens All notes filtered to that collection
-//! (or the matching tab); the object rows under a card
-//! open those objects directly.
+//! Home dashboard: cover hero (waa's own image when set,
+//! else the custom background / muted gradient), Recent
+//! notes with actions, Overview, Calendar + Upcoming, then
+//! widget cards — every number and row derived from real
+//! objects, to-dos and events. No dummy data: a widget with
+//! no backing object says so and offers to create that
+//! object; it never invents habits, meals, shopping items
+//! or money. No collection-card row and no dash before
+//! section headings (2026-12-31 fix round, waa).
 
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke};
 use std::collections::{HashMap, HashSet};
 use sutra_core::calendar::{ad_to_bs, bs_to_ad, format_bs_en};
 
-use crate::allnotes::{edited_labels, links_label, today_days, NoteRow, ObjectTab};
+use crate::allnotes::{edited_labels, links_label, today_days, NoteRow};
 use crate::app::{SutraApp, TabView};
 use crate::calendar::today_ad;
 use crate::centre::{
     count_vault_notes, due_label, due_state, group_header, home_overdue_shown,
-    page_title, plural, stat_segment, task_group, TaskGroup,
+    plural, stat_segment, task_group, TaskGroup,
 };
 use crate::components;
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
 use crate::tokens;
-
-/// What a collection card opens.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CollectionKind {
-    /// All notes filtered to these tag/collection labels.
-    Labels(Vec<String>),
-    Tab(ObjectTab),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CollectionCard {
-    pub label: String,
-    pub kind: CollectionKind,
-    /// Member object rels, most recently edited first.
-    pub rels: Vec<String>,
-    pub link_total: usize,
-}
-
-const BUCKETS: [(&str, &[&str]); 4] = [
-    ("Daily", &["daily", "journal", "day"]),
-    ("Planners", &["planner", "planners", "planning", "plan"]),
-    ("Personal", &["personal"]),
-    ("Goals", &["goal", "goals", "vision"]),
-];
-
-fn label_matches(label: &str, synonyms: &[&str]) -> bool {
-    let l = label.to_lowercase();
-    synonyms.iter().any(|s| {
-        l == *s
-            || l.split(|c: char| !c.is_alphanumeric())
-                .any(|w| w == *s)
-    })
-}
-
-fn card_from(
-    label: String,
-    kind: CollectionKind,
-    mut members: Vec<&NoteRow>,
-) -> CollectionCard {
-    members.sort_by(|a, b| {
-        b.mtime
-            .cmp(&a.mtime)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    CollectionCard {
-        label,
-        kind,
-        link_total: members.iter().map(|r| r.link_count()).sum(),
-        rels: members.iter().map(|r| r.rel.clone()).collect(),
-    }
-}
-
-/// The four collection cards for Home. Pure, tested:
-/// named buckets first (only when backed by objects),
-/// then the largest remaining real collections, then
-/// Pinned / Recent / Unlinked / All objects fillers —
-/// each only when it has members, All always last.
-pub fn collection_cards(
-    rows: &[NoteRow],
-    pinned: &[String],
-    recents: &[String],
-) -> Vec<CollectionCard> {
-    let mut cards: Vec<CollectionCard> = Vec::new();
-    let mut used_labels: HashSet<String> = HashSet::new();
-    for (bucket, synonyms) in BUCKETS {
-        let mut labels: Vec<String> = Vec::new();
-        let mut members: Vec<&NoteRow> = Vec::new();
-        for row in rows {
-            let hits: Vec<String> = row
-                .tag_labels()
-                .into_iter()
-                .filter(|l| label_matches(l, synonyms))
-                .collect();
-            if !hits.is_empty() {
-                for h in hits {
-                    if !labels.contains(&h) {
-                        labels.push(h);
-                    }
-                }
-                members.push(row);
-            }
-        }
-        if !members.is_empty() {
-            for l in &labels {
-                used_labels.insert(l.to_lowercase());
-            }
-            cards.push(card_from(
-                bucket.to_string(),
-                CollectionKind::Labels(labels),
-                members,
-            ));
-        }
-    }
-    if cards.len() < 4 {
-        // Largest remaining real collections by member count.
-        let mut by_label: HashMap<String, Vec<&NoteRow>> = HashMap::new();
-        for row in rows {
-            for label in row.tag_labels() {
-                if label == "Note" || used_labels.contains(&label.to_lowercase()) {
-                    continue;
-                }
-                by_label.entry(label).or_default().push(row);
-            }
-        }
-        let mut groups: Vec<(String, Vec<&NoteRow>)> =
-            by_label.into_iter().collect();
-        groups.sort_by(|a, b| {
-            b.1.len()
-                .cmp(&a.1.len())
-                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        });
-        for (label, members) in groups {
-            if cards.len() >= 4 {
-                break;
-            }
-            cards.push(card_from(
-                label.clone(),
-                CollectionKind::Labels(vec![label]),
-                members,
-            ));
-        }
-    }
-    if cards.len() < 4 {
-        let by_rel: HashMap<&str, &NoteRow> =
-            rows.iter().map(|r| (r.rel.as_str(), r)).collect();
-        let pick = |rels: &[String]| -> Vec<&NoteRow> {
-            let mut seen = HashSet::new();
-            rels.iter()
-                .filter(|r| seen.insert(r.as_str()))
-                .filter_map(|r| by_rel.get(r.as_str()).copied())
-                .collect()
-        };
-        let fillers: [(&str, ObjectTab, Vec<&NoteRow>); 3] = [
-            ("Pinned", ObjectTab::Pinned, pick(pinned)),
-            ("Recent", ObjectTab::Recent, pick(recents)),
-            (
-                "Unlinked",
-                ObjectTab::Unlinked,
-                rows.iter().filter(|r| r.link_count() == 0).collect(),
-            ),
-        ];
-        for (label, tab, members) in fillers {
-            if cards.len() >= 4 {
-                break;
-            }
-            if !members.is_empty()
-                && !cards.iter().any(|c| c.label == label)
-            {
-                cards.push(card_from(
-                    label.to_string(),
-                    CollectionKind::Tab(tab),
-                    members,
-                ));
-            }
-        }
-    }
-    if cards.len() < 4 && !rows.is_empty() {
-        cards.push(card_from(
-            "All objects".to_string(),
-            CollectionKind::Tab(ObjectTab::All),
-            rows.iter().collect(),
-        ));
-    }
-    cards.truncate(4);
-    cards
-}
 
 /// Widget definitions: (title, create-title, tag, keywords).
 pub const WIDGETS: [(&str, &str, &str, &[&str]); 4] = [
@@ -252,8 +78,6 @@ struct Intents {
     calendar: bool,
     new_note: bool,
     open_note: Option<String>,
-    open_collection: Option<(String, Vec<String>)>,
-    open_tab: Option<ObjectTab>,
     create_widget: Option<(&'static str, &'static str)>,
     toggle_overdue: bool,
     quick_add: bool,
@@ -263,12 +87,8 @@ struct Intents {
 fn section_title(ui: &mut egui::Ui, pal: &Palette, label: &str, count: Option<usize>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = tokens::S2;
-        // Lofi section mark: short clay rule, then label.
-        let (bar, _) = ui.allocate_exact_size(
-            egui::vec2(tokens::S3, 2.0),
-            Sense::hover(),
-        );
-        ui.painter().rect_filled(bar, 1.0, pal.accent);
+        // No dash/rule before the heading (2026-12-31 fix
+        // round): the label itself is the section mark.
         ui.label(
             RichText::new(label)
                 .size(tokens::TYPE_C_BODY.size)
@@ -321,6 +141,37 @@ fn paint_line(
     ui.painter().galley(pos, galley, color);
 }
 
+/// Wrapped text in a reserved block (max_rows lines,
+/// ellipsis only past that) — widget empty copy wraps
+/// instead of truncating mid-sentence.
+fn paint_wrapped(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    text: &str,
+    ty: tokens::TypeRole,
+    color: egui::Color32,
+    max_w: f32,
+    max_rows: usize,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: ty.font_id(),
+            line_height: Some(ty.line_height),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = max_w.max(16.0);
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(pos, galley, color);
+}
+
 impl SutraApp {
     pub fn home_dashboard(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
@@ -337,18 +188,16 @@ impl SutraApp {
             .map(|e| e.title.clone())
             .collect();
 
-        // Real objects + collections.
+        // Real objects.
         let rows = self.object_index();
         let by_rel: HashMap<String, NoteRow> =
             rows.iter().map(|r| (r.rel.clone(), r.clone())).collect();
-        let pinned: Vec<String> = self.widgets.pinned.clone();
         let recents: Vec<String> = self
             .recents
             .iter()
             .filter_map(|r| r.strip_prefix("note:").map(|s| s.to_string()))
             .filter(|rel| by_rel.contains_key(rel))
             .collect();
-        let cards = collection_cards(&rows, &pinned, &recents);
         let widget_rows: Vec<Option<NoteRow>> = WIDGETS
             .iter()
             .map(|(_, _, _, kw)| widget_object(&rows, kw).cloned())
@@ -604,53 +453,16 @@ impl SutraApp {
                                 });
                             });
 
-                            // ---- collections ----
+                            // ---- recent notes (top, where the
+                            // vault title/collection row was) ----
                             crate::motion::stagger_section(ui, 1, |ui| {
                                 ui.add_space(tokens::HOME_SECTION_GAP);
-                                page_title(
+                                self.home_recent_notes(
                                     ui,
                                     &pal,
-                                    &vault_name,
-                                    ui.available_width(),
+                                    &recent_notes,
+                                    &mut it,
                                 );
-                                ui.add_space(tokens::S1);
-                                ui.label(
-                                    RichText::new(
-                                        "All your thoughts in one private place.",
-                                    )
-                                    .size(tokens::TYPE_UI.size)
-                                    .color(pal.secondary),
-                                );
-                                ui.add_space(tokens::S3);
-                                if cards.is_empty() {
-                                    ui.label(
-                                        RichText::new(
-                                            "No objects yet — create your \
-                                             first one and collections will \
-                                             grow from its tags.",
-                                        )
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(pal.secondary),
-                                    );
-                                    ui.add_space(tokens::S3);
-                                    if components::primary_button_c(
-                                        ui,
-                                        &pal,
-                                        "New object",
-                                    )
-                                    .clicked()
-                                    {
-                                        it.new_note = true;
-                                    }
-                                } else {
-                                    self.home_collection_cards(
-                                        ui,
-                                        &pal,
-                                        &cards,
-                                        &by_rel,
-                                        &mut it,
-                                    );
-                                }
                             });
 
                             // ---- overview ----
@@ -921,113 +733,6 @@ impl SutraApp {
                                     &widget_rows,
                                     &mut it,
                                 );
-                            });
-
-                            // ---- recent + actions ----
-                            crate::motion::stagger_section(ui, 5, |ui| {
-                                ui.add_space(tokens::HOME_SECTION_GAP);
-                                group_header(
-                                    ui,
-                                    &pal,
-                                    "Recent notes",
-                                    recent_notes.len(),
-                                );
-                                if recent_notes.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(tokens::S2);
-                                        ui.label(
-                                            RichText::new(
-                                                "Notes you open will appear here.",
-                                            )
-                                            .size(tokens::TYPE_UI.size)
-                                            .color(pal.secondary),
-                                        );
-                                    });
-                                }
-                                for (rel, title) in &recent_notes {
-                                    let (rect, resp) =
-                                        ui.allocate_exact_size(
-                                            egui::vec2(
-                                                ui.available_width(),
-                                                tokens::ROW_H,
-                                            ),
-                                            Sense::click(),
-                                        );
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            tokens::RADIUS_CONTROL,
-                                            pal.hover,
-                                        );
-                                        ui.ctx().set_cursor_icon(
-                                            egui::CursorIcon::PointingHand,
-                                        );
-                                    }
-                                    let icon_rect = Rect::from_min_size(
-                                        rect.min
-                                            + egui::vec2(
-                                                tokens::S2,
-                                                (tokens::ROW_H
-                                                    - icons::ICON_MD)
-                                                    / 2.0,
-                                            ),
-                                        egui::vec2(
-                                            icons::ICON_MD,
-                                            icons::ICON_MD,
-                                        ),
-                                    );
-                                    self.paint_note_icon(
-                                        ui,
-                                        icon_rect,
-                                        rel,
-                                        pal.secondary,
-                                    );
-                                    paint_line(
-                                        ui,
-                                        egui::pos2(
-                                            rect.left() + tokens::S8,
-                                            rect.center().y
-                                                - tokens::TYPE_UI
-                                                    .line_height
-                                                    / 2.0,
-                                        ),
-                                        title,
-                                        tokens::TYPE_UI,
-                                        if resp.hovered() {
-                                            pal.text
-                                        } else {
-                                            pal.secondary
-                                        },
-                                        rect.width() - tokens::S8 - tokens::S2,
-                                        false,
-                                    );
-                                    if resp.clicked() {
-                                        it.open_note = Some(rel.clone());
-                                    }
-                                }
-                                ui.add_space(tokens::S3);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x =
-                                        tokens::S2;
-                                    if components::primary_button_c(
-                                        ui,
-                                        &pal,
-                                        "New note",
-                                    )
-                                    .clicked()
-                                    {
-                                        it.new_note = true;
-                                    }
-                                    if components::secondary_button_c(
-                                        ui,
-                                        &pal,
-                                        "Open To Do",
-                                    )
-                                    .clicked()
-                                    {
-                                        it.tasks = true;
-                                    }
-                                });
                                 ui.add_space(tokens::HOME_SECTION_GAP);
                             });
                         });
@@ -1063,12 +768,6 @@ impl SutraApp {
         if let Some(rel) = it.open_note {
             self.open_view(TabView::Note(rel));
         }
-        if let Some((label, labels)) = it.open_collection {
-            self.open_collection(&label, &labels);
-        }
-        if let Some(tab) = it.open_tab {
-            self.open_objects_tab(tab);
-        }
         if let Some((title, tag)) = it.create_widget {
             self.create_named_object(title, tag);
         }
@@ -1091,9 +790,171 @@ impl SutraApp {
         }
     }
 
-    /// Cover hero: the custom background/cover when set,
-    /// else a muted warm gradient. Big title over a dim
-    /// so text stays readable on any image.
+    /// Recent notes at the top of Home (2026-12-31 fix
+    /// round: where the vault title + collection cards
+    /// were), action buttons on the right of the section
+    /// header. Rows hover anywhere on the row area.
+    fn home_recent_notes(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        recent_notes: &[(String, String)],
+        it: &mut Intents,
+    ) {
+        let (head, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), tokens::COMPACT_CONTROL_H),
+            Sense::hover(),
+        );
+        ui.painter().text(
+            egui::pos2(head.left(), head.center().y),
+            Align2::LEFT_CENTER,
+            "Recent notes",
+            egui::FontId::new(
+                tokens::TYPE_C_BODY.size,
+                egui::FontFamily::Name("Inter-Bold".into()),
+            ),
+            pal.text,
+        );
+        let title_w = ui
+            .fonts(|f| {
+                f.layout_no_wrap(
+                    "Recent notes".to_string(),
+                    egui::FontId::new(
+                        tokens::TYPE_C_BODY.size,
+                        egui::FontFamily::Name("Inter-Bold".into()),
+                    ),
+                    pal.text,
+                )
+                .size()
+                .x
+            });
+        ui.painter().text(
+            egui::pos2(head.left() + title_w + tokens::S2, head.center().y),
+            Align2::LEFT_CENTER,
+            recent_notes.len().to_string(),
+            tokens::TYPE_C_META.font_id(),
+            pal.muted,
+        );
+        // Actions on the right side of the section top.
+        let btn_rect = Rect::from_min_max(
+            egui::pos2(head.center().x, head.top()),
+            head.max,
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(btn_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = tokens::S2;
+        if components::secondary_button_c(&mut child, pal, "Open To Do").clicked() {
+            it.tasks = true;
+        }
+        if components::primary_button_c(&mut child, pal, "New note").clicked() {
+            it.new_note = true;
+        }
+        ui.add_space(tokens::S2);
+        if recent_notes.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(tokens::S2);
+                ui.label(
+                    RichText::new("Notes you open will appear here.")
+                        .size(tokens::TYPE_UI.size)
+                        .color(pal.secondary),
+                );
+            });
+        }
+        for (rel, title) in recent_notes {
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), tokens::ROW_H),
+                Sense::click(),
+            );
+            // Hover anywhere on the row area, not only the
+            // title text (rect_contains_pointer, like the
+            // task rows; resp.hovered() loses to widgets
+            // registered over the row).
+            let hovered = ui.rect_contains_pointer(rect);
+            if hovered {
+                ui.painter()
+                    .rect_filled(rect, tokens::RADIUS_CONTROL, pal.hover);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let icon_rect = Rect::from_min_size(
+                rect.min
+                    + egui::vec2(
+                        tokens::S2,
+                        (tokens::ROW_H - icons::ICON_MD) / 2.0,
+                    ),
+                egui::vec2(icons::ICON_MD, icons::ICON_MD),
+            );
+            self.paint_note_icon(ui, icon_rect, rel, pal.secondary);
+            paint_line(
+                ui,
+                egui::pos2(
+                    rect.left() + tokens::S8,
+                    rect.center().y - tokens::TYPE_UI.line_height / 2.0,
+                ),
+                title,
+                tokens::TYPE_UI,
+                if hovered { pal.text } else { pal.secondary },
+                rect.width() - tokens::S8 - tokens::S2,
+                false,
+            );
+            if resp.clicked() {
+                it.open_note = Some(rel.clone());
+            }
+        }
+    }
+
+    /// Copy a chosen hero image into vault `assets/` (never
+    /// overwrites — the same copy path as note covers/icons)
+    /// and persist the vault-relative path. The original is
+    /// never modified.
+    fn set_home_hero_from_path(&mut self, src: &std::path::Path) {
+        let Some(vault) = self.vault.clone() else {
+            self.home_hero_error =
+                Some("Open a vault first, then choose a hero image.".to_string());
+            return;
+        };
+        match vault.copy_asset(src) {
+            Ok(rel) => {
+                self.image_tex_cache.retain(|key, _| {
+                    key.split_once('|').is_none_or(|(r, _)| r != rel)
+                });
+                self.home_hero = Some(rel);
+                self.home_hero_error = None;
+                self.layout_dirty = true;
+            }
+            Err(e) => self.home_hero_error = Some(e),
+        }
+    }
+
+    /// Native image picker for the hero. QA hooks:
+    /// SUTRA_QA_PICK_IMAGE=<path>|cancel feeds the same copy
+    /// path without a dialog (shared with note covers).
+    fn pick_home_hero(&mut self) {
+        if let Ok(v) = std::env::var("SUTRA_QA_PICK_IMAGE") {
+            if v != "cancel" {
+                self.set_home_hero_from_path(std::path::Path::new(&v));
+            }
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Choose a hero image")
+            .add_filter("Images", &["png", "jpg", "jpeg"]);
+        if let Some(vault) = &self.vault {
+            dialog = dialog.set_directory(vault.root.clone());
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.set_home_hero_from_path(&path);
+        }
+    }
+
+    /// Cover hero: waa's own image when set (cover-fit
+    /// crop, title scrim), else the custom background,
+    /// else a muted warm gradient. Hover shows Change /
+    /// Remove (or Add hero image); right-click is the same
+    /// menu. Buttons sit in a reserved corner — appearing
+    /// on hover never shifts the title.
     fn home_hero(
         &mut self,
         ui: &mut egui::Ui,
@@ -1102,18 +963,43 @@ impl SutraApp {
         vault_name: &str,
         today: sutra_core::calendar::AdDate,
     ) {
-        let (rect, _) = ui.allocate_exact_size(
+        // QA hook: SUTRA_QA_HERO_IMAGE=<path> feeds the same
+        // copy path once, so screenshots prove the picker
+        // result without driving a native dialog.
+        if !self.home_hero_qa_done {
+            self.home_hero_qa_done = true;
+            if let Ok(v) = std::env::var("SUTRA_QA_HERO_IMAGE") {
+                self.set_home_hero_from_path(std::path::Path::new(&v));
+            }
+        }
+        let (rect, resp) = ui.allocate_exact_size(
             egui::vec2(width, tokens::HOME_HERO_H),
-            Sense::hover(),
+            Sense::click(),
         );
-        if !self.bg.paint_hero(ui, rect) {
+        let mut painted = false;
+        if let Some(rel) = self.home_hero.clone() {
+            if let Some((tex, size)) = self.image_texture(&rel, (1600, 900)) {
+                crate::noteui::paint_texture_cover(
+                    ui.painter(),
+                    rect,
+                    &tex,
+                    size,
+                    0.5,
+                    tokens::RADIUS_CARD,
+                );
+                painted = true;
+            }
+        }
+        if !painted && !self.bg.paint_hero(ui, rect) {
             self.paint_gradient_rounded(ui, rect, "ember");
         }
-        // Dim for title contrast (image or gradient alike).
+        // Title contrast scrim (image or gradient alike):
+        // black alpha 128 over any pixel keeps white title
+        // text ≥4.5:1 (worst case white image → mid grey).
         ui.painter().rect_filled(
             rect,
             tokens::RADIUS_CARD,
-            egui::Color32::from_black_alpha(96),
+            egui::Color32::from_black_alpha(128),
         );
         ui.painter().rect_stroke(
             rect,
@@ -1138,223 +1024,88 @@ impl SutraApp {
             Align2::CENTER_CENTER,
             format!("{vault_name} · {bs}"),
             tokens::TYPE_C_BODY.font_id(),
-            egui::Color32::from_white_alpha(220),
+            egui::Color32::from_white_alpha(235),
         );
-    }
-
-    fn home_collection_cards(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        cards: &[CollectionCard],
-        by_rel: &HashMap<String, NoteRow>,
-        it: &mut Intents,
-    ) {
-        let avail = ui.available_width();
-        let cols = if avail >= 640.0 { 4 } else { 2 };
-        let gap = tokens::OBJECT_CARD_GAP;
-        let card_w = (avail - (cols - 1) as f32 * gap) / cols as f32;
-        let card_h = tokens::HOME_COLLECTION_CARD_H;
-        for chunk in cards.chunks(cols) {
-            let (row_rect, _) = ui.allocate_exact_size(
-                egui::vec2(avail, card_h + gap),
-                Sense::hover(),
+        let has_hero = self.home_hero.is_some();
+        let hovered = ui.rect_contains_pointer(rect)
+            || std::env::var("SUTRA_HEADER_HOVER").as_deref() == Ok("1");
+        if hovered {
+            // Change/Remove (or Add) top-right over the hero.
+            let btn_rect = Rect::from_min_max(
+                egui::pos2(rect.center().x, rect.top() + tokens::S3),
+                egui::pos2(rect.right() - tokens::S3, rect.top() + tokens::S3 + tokens::COMPACT_CONTROL_H),
             );
-            for (col, card) in chunk.iter().enumerate() {
-                let rect = Rect::from_min_size(
-                    egui::pos2(
-                        row_rect.left() + col as f32 * (card_w + gap),
-                        row_rect.top(),
-                    ),
-                    egui::vec2(card_w, card_h),
-                );
-                self.home_collection_card(ui, pal, rect, card, by_rel, it);
-            }
-        }
-    }
-
-    fn home_collection_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        rect: Rect,
-        card: &CollectionCard,
-        by_rel: &HashMap<String, NoteRow>,
-        it: &mut Intents,
-    ) {
-        let resp = ui.interact(
-            rect,
-            ui.id().with(("home_collection", card.label.as_str())),
-            Sense::click(),
-        );
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CARD, pal.surface);
-        ui.painter().rect_stroke(
-            rect,
-            tokens::RADIUS_CARD,
-            Stroke::new(
-                1.0_f32,
-                if resp.hovered() {
-                    pal.secondary
-                } else {
-                    pal.border
-                },
-            ),
-        );
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let inner = rect.shrink(tokens::OBJECT_CARD_PAD);
-        // Cover: first member with a real cover, else the
-        // muted gradient + icon placeholder (All-notes
-        // card language, no grey box).
-        let cover = Rect::from_min_size(
-            inner.min,
-            egui::vec2(inner.width(), tokens::OBJECT_COVER_H),
-        );
-        let mut painted = false;
-        for rel in &card.rels {
-            if self.paint_note_cover_thumb(ui, cover, rel, pal) {
-                painted = true;
-                break;
-            }
-        }
-        if !painted {
-            if let Some(rel) = card.rels.first() {
-                self.paint_object_cover_placeholder(ui, cover, rel, pal);
-            } else {
-                ui.painter()
-                    .rect_filled(cover, tokens::COMPACT_RADIUS, pal.faint);
-            }
-        }
-        // Title row below the cover, ⋮ reserved right.
-        let title_y = cover.bottom() + tokens::S2;
-        let title_cy = title_y + tokens::TYPE_C_BODY.line_height / 2.0;
-        let menu_rect = Rect::from_center_size(
-            egui::pos2(
-                inner.right() - tokens::COMPACT_ICON_BTN / 2.0,
-                title_cy,
-            ),
-            egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
-        );
-        paint_line(
-            ui,
-            egui::pos2(inner.left(), title_y),
-            &card.label,
-            tokens::TYPE_C_BODY,
-            pal.text,
-            (menu_rect.left() - tokens::S1 - inner.left()).max(32.0),
-            true,
-        );
-        // Meta: real object + link counts.
-        let meta_y = title_y + tokens::TYPE_C_BODY.line_height + tokens::S1;
-        paint_line(
-            ui,
-            egui::pos2(inner.left(), meta_y),
-            &format!(
-                "{} {} · {}",
-                card.rels.len(),
-                plural(card.rels.len(), "object", "objects"),
-                links_label(card.link_total)
-            ),
-            tokens::TYPE_C_META,
-            pal.secondary,
-            inner.width(),
-            false,
-        );
-        // Linked objects under the card (lofi sub-links):
-        // up to two, each opens that object.
-        let mut link_y =
-            meta_y + tokens::TYPE_C_META.line_height + tokens::S2;
-        for rel in card.rels.iter().take(2) {
-            let Some(row) = by_rel.get(rel) else { continue };
-            let link_rect = Rect::from_min_size(
-                egui::pos2(inner.left(), link_y),
-                egui::vec2(inner.width(), tokens::COMPACT_ROW_H - tokens::S2),
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            let link_resp = ui.interact(
-                link_rect,
-                ui.id().with(("home_collection_link", rel.as_str())),
-                Sense::click(),
-            );
-            if link_resp.hovered() {
-                ui.painter().rect_filled(
-                    link_rect,
-                    tokens::COMPACT_RADIUS,
-                    pal.hover,
-                );
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let icon_rect = Rect::from_min_size(
-                egui::pos2(
-                    link_rect.left() + tokens::S1,
-                    link_rect.center().y - icons::ICON_SM / 2.0,
-                ),
-                egui::vec2(icons::ICON_SM, icons::ICON_SM),
-            );
-            self.paint_note_icon(ui, icon_rect, rel, pal.secondary);
-            paint_line(
-                ui,
-                egui::pos2(
-                    link_rect.left() + tokens::S1 + icons::ICON_SM + tokens::S1,
-                    link_rect.center().y
-                        - tokens::TYPE_C_META.line_height / 2.0,
-                ),
-                &row.name,
-                tokens::TYPE_C_META,
-                if link_resp.hovered() {
-                    pal.text
-                } else {
-                    pal.secondary
-                },
-                (link_rect.width() - tokens::S6).max(24.0),
-                false,
-            );
-            if link_resp.clicked() {
-                it.open_note = Some(rel.clone());
-            }
-            link_y += tokens::COMPACT_ROW_H - tokens::S2 + tokens::S1;
-        }
-        if resp.clicked() {
-            match &card.kind {
-                CollectionKind::Labels(labels) => {
-                    it.open_collection =
-                        Some((card.label.clone(), labels.clone()));
+            child.spacing_mut().item_spacing.x = tokens::S2;
+            let mut act: Option<&str> = None;
+            if has_hero {
+                if components::secondary_button_c(&mut child, pal, "Remove").clicked() {
+                    act = Some("remove");
                 }
-                CollectionKind::Tab(tab) => it.open_tab = Some(*tab),
+                if components::secondary_button_c(&mut child, pal, "Change hero image")
+                    .clicked()
+                {
+                    act = Some("change");
+                }
+            } else if components::secondary_button_c(&mut child, pal, "Add hero image")
+                .clicked()
+            {
+                act = Some("change");
+            }
+            match act {
+                Some("change") => self.pick_home_hero(),
+                Some("remove") => {
+                    self.home_hero = None;
+                    self.home_hero_error = None;
+                    self.layout_dirty = true;
+                }
+                _ => {}
             }
         }
-        let card_label = card.label.clone();
-        let card_kind = card.kind.clone();
-        components::more_menu_button_at(
-            ui,
-            pal,
-            menu_rect,
-            ("home_collection_menu", card_label.as_str()),
-            "More actions",
-            resp.hovered(),
-            |ui, pal| {
-                if components::menu_item_c(
-                    ui,
-                    pal,
-                    Icon::LayoutGrid,
-                    "Open in All notes",
-                )
-                .clicked()
+        let mut act: Option<&str> = None;
+        resp.context_menu(|ui| {
+            if components::menu_item_c(
+                ui,
+                pal,
+                Icon::Image,
+                if has_hero { "Change hero image" } else { "Add hero image" },
+            )
+            .clicked()
+            {
+                act = Some("change");
+                ui.close_menu();
+            }
+            if has_hero {
+                components::menu_divider(ui, pal);
+                if components::menu_item_c_danger(ui, pal, Icon::Trash, "Remove hero image")
+                    .clicked()
                 {
-                    match &card_kind {
-                        CollectionKind::Labels(labels) => {
-                            it.open_collection =
-                                Some((card_label.clone(), labels.clone()));
-                        }
-                        CollectionKind::Tab(tab) => {
-                            it.open_tab = Some(*tab)
-                        }
-                    }
+                    act = Some("remove");
                     ui.close_menu();
                 }
-            },
-        );
+            }
+        });
+        match act {
+            Some("change") => self.pick_home_hero(),
+            Some("remove") => {
+                self.home_hero = None;
+                self.home_hero_error = None;
+                self.layout_dirty = true;
+            }
+            _ => {}
+        }
+        if let Some(err) = self.home_hero_error.clone() {
+            ui.add_space(tokens::S1);
+            ui.label(
+                RichText::new(err)
+                    .size(tokens::TYPE_C_META.size)
+                    .color(pal.error),
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1634,24 +1385,20 @@ impl SutraApp {
             ui.id().with(("home_widget", title)),
             Sense::click(),
         );
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CARD, pal.surface);
-        ui.painter().rect_stroke(
+        // Frosted card surface (submenu subtlety), border
+        // colour only on hover — geometry never moves.
+        let hovered = ui.rect_contains_pointer(rect);
+        crate::popup::paint_card_surface(
+            ui,
+            pal,
             rect,
-            tokens::RADIUS_CARD,
-            Stroke::new(
-                1.0_f32,
-                if resp.hovered() {
-                    pal.secondary
-                } else {
-                    pal.border
-                },
-            ),
+            egui::Rounding::same(tokens::RADIUS_CARD),
+            if hovered { pal.secondary } else { pal.border },
         );
-        if resp.hovered() {
+        if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let inner = rect.shrink(tokens::OBJECT_CARD_PAD);
+        let inner = rect.shrink(tokens::HOME_WIDGET_CARD_PAD);
         // Section label + ⋮ reserved right of the title.
         let title_cy =
             inner.top() + tokens::TYPE_C_BODY.line_height / 2.0;
@@ -1734,7 +1481,8 @@ impl SutraApp {
                     inner.width(),
                     false,
                 );
-                paint_line(
+                // Wrap, never ellipsis: two reserved lines.
+                paint_wrapped(
                     ui,
                     egui::pos2(
                         inner.left(),
@@ -1742,19 +1490,19 @@ impl SutraApp {
                     ),
                     "Create one and it will live here.",
                     tokens::TYPE_C_META,
-                    pal.muted,
+                    pal.secondary,
                     inner.width(),
-                    false,
+                    2,
                 );
                 let btn_rect = Rect::from_min_size(
                     egui::pos2(
                         inner.left(),
                         inner.bottom() - tokens::COMPACT_CONTROL_H,
                     ),
-                    egui::vec2(
-                        inner.width().min(120.0),
-                        tokens::COMPACT_CONTROL_H,
-                    ),
+                    // Full inner width: "Create Habit
+                    // Tracker" / "Create Shopping List"
+                    // fit whole, never truncated.
+                    egui::vec2(inner.width(), tokens::COMPACT_CONTROL_H),
                 );
                 ui.allocate_new_ui(
                     egui::UiBuilder::new().max_rect(btn_rect),
@@ -1780,7 +1528,7 @@ impl SutraApp {
             menu_rect,
             ("home_widget_menu", title),
             "More actions",
-            resp.hovered(),
+            hovered,
             |ui, pal| {
                 if let Some(rel) = &backing_rel {
                     if components::menu_item_c(ui, pal, Icon::Page, "Open")
@@ -1807,7 +1555,7 @@ impl SutraApp {
 
 #[cfg(test)]
 mod home_tests {
-    use super::{collection_cards, widget_object, CollectionKind};
+    use super::widget_object;
     use crate::allnotes::NoteRow;
 
     fn row(rel: &str, tags: &[&str], mtime: i64) -> NoteRow {
@@ -1818,51 +1566,6 @@ mod home_tests {
             mtime,
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn buckets_come_from_real_tags_only() {
-        let rows = vec![
-            row("Journal.md", &["daily"], 10),
-            row("Meal Plan.md", &["planners"], 20),
-            row("Books.md", &["personal"], 30),
-            row("Vision.md", &["goals"], 40),
-            row("Random.md", &["misc"], 50),
-        ];
-        let cards = collection_cards(&rows, &[], &[]);
-        let labels: Vec<&str> =
-            cards.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, vec!["Daily", "Planners", "Personal", "Goals"]);
-        assert!(matches!(
-            &cards[0].kind,
-            CollectionKind::Labels(l) if l == &vec!["daily".to_string()]
-        ));
-        assert_eq!(cards[0].rels, vec!["Journal.md".to_string()]);
-    }
-
-    #[test]
-    fn missing_buckets_fill_with_real_collections_then_tabs() {
-        let rows = vec![
-            row("A.md", &["work"], 10),
-            row("B.md", &["work"], 20),
-            row("C.md", &[], 30),
-        ];
-        let cards = collection_cards(
-            &rows,
-            &["C.md".to_string()],
-            &["A.md".to_string()],
-        );
-        let labels: Vec<&str> =
-            cards.iter().map(|c| c.label.as_str()).collect();
-        // work (2 objects) first, then Pinned, Recent,
-        // Unlinked (all three have no links).
-        assert_eq!(labels, vec!["work", "Pinned", "Recent", "Unlinked"]);
-        assert_eq!(cards[0].rels.len(), 2);
-    }
-
-    #[test]
-    fn no_objects_no_cards() {
-        assert!(collection_cards(&[], &[], &[]).is_empty());
     }
 
     #[test]

@@ -59,6 +59,16 @@ pub struct PopupTheme {
     pub shadow: egui::epaint::Shadow,
     pub dark: bool,
     pub frost: Option<Frost>,
+    /// Card surface (2026-12-31 fix round): the same subtle
+    /// frosted transparency as the submenu waa likes, for
+    /// All-notes/Home cards and note surfaces — never an
+    /// opaque black card over a picture background. With a
+    /// picture this is the tint over the representative
+    /// pixel (the painted card uses the real frost crop +
+    /// the same tint, so this is its measured stand-in);
+    /// solid/plain themes get a tinted surface of that
+    /// colour, a step subtler than the popup surface.
+    pub card_surface: Color32,
 }
 
 const THEME_ID: &str = "lifeos_popup_theme";
@@ -96,11 +106,18 @@ fn shadow(dark: bool) -> egui::epaint::Shadow {
     }
 }
 
-fn finish(surface: Color32, worst: Color32, dark: bool, frost: Option<Frost>) -> PopupTheme {
+fn finish(
+    surface: Color32,
+    worst: Color32,
+    dark: bool,
+    frost: Option<Frost>,
+    card_surface: Color32,
+) -> PopupTheme {
     let text = if dark { color::TEXT } else { color::INK };
     PopupTheme {
         surface,
         worst,
+        card_surface,
         // Soft border: the surface stepped toward the text
         // colour — visible on any crop, never a hard line.
         border: blend(surface, text, 0.20),
@@ -118,11 +135,14 @@ pub fn for_appearance(appearance: Appearance) -> PopupTheme {
     match appearance {
         Appearance::Dark => {
             let surface = blend(color::CANVAS, color::TEXT, 0.13);
-            finish(surface, surface, true, None)
+            // Cards sit a step quieter than popups on plain
+            // dark: a tinted lift of the canvas, not black.
+            let card = blend(color::CANVAS, color::TEXT, 0.07);
+            finish(surface, surface, true, None, card)
         }
         Appearance::Light => {
             let surface = blend(color::IVORY, Color32::WHITE, 0.70);
-            finish(surface, surface, false, None)
+            finish(surface, surface, false, None, surface)
         }
         Appearance::Glass => {
             // Translucent elevated ivory: the warm backdrop
@@ -132,7 +152,8 @@ pub fn for_appearance(appearance: Appearance) -> PopupTheme {
             // ivory over the backdrop's darkest clay field.
             let surface = Color32::from_rgba_unmultiplied(0xFF, 0xFE, 0xFA, 232);
             let worst = composite(surface, color::CLAY);
-            let mut theme = finish(composite(surface, color::IVORY), worst, false, None);
+            let mut theme =
+                finish(composite(surface, color::IVORY), worst, false, None, surface);
             theme.surface = surface;
             theme
         }
@@ -153,7 +174,7 @@ pub fn for_solid(rgb: [u8; 3], light_text: bool) -> PopupTheme {
     loop {
         let surface = blend(solid, base, t);
         if tokens::contrast_ratio(text, surface) >= 4.5 || t >= 0.9 {
-            return finish(surface, surface, light_text, None);
+            return finish(surface, surface, light_text, None, surface);
         }
         t += 0.04;
     }
@@ -184,6 +205,7 @@ pub fn for_image(
         worst,
         light_text,
         Some(Frost { texture, tex_size, tint }),
+        surface,
     )
 }
 
@@ -341,6 +363,45 @@ fn frost_mesh(frost: &Frost, rect: Rect, rounding: Rounding, screen: Rect) -> eg
     mesh
 }
 
+/// Paint a card/note surface in the submenu's subtle
+/// frosted transparency (2026-12-31 fix round, waa: "likes
+/// sub menu subtle transparent style — match that exact
+/// subtlety for frosted cards, don't make cards
+/// heavy/opaque"): with a picture background, the matching
+/// crop of the already-blurred texture + the popup tint
+/// (same alpha as the menu); solid/plain themes get the
+/// tinted `card_surface`. No live blur, no shadow (cards
+/// are level 1, popups level 2). `stroke` is the caller's
+/// border colour (hover/selection change colour only —
+/// geometry never moves). Text contrast: primary text is
+/// built to clear 4.5:1 over `worst` (the tint over the
+/// extreme pixel); secondary/muted/meta are measured
+/// against the same worst case in `background::palette`
+/// and `inner_palette`.
+pub fn paint_card_surface(
+    ui: &Ui,
+    pal: &Palette,
+    rect: Rect,
+    rounding: Rounding,
+    stroke: Color32,
+) {
+    let theme = of(ui.ctx()).unwrap_or_else(|| {
+        for_appearance(if pal.dark { Appearance::Dark } else { Appearance::Light })
+    });
+    let painter = ui.painter();
+    match &theme.frost {
+        Some(frost) => {
+            let mesh = frost_mesh(frost, rect, rounding, ui.ctx().screen_rect());
+            painter.add(egui::Shape::Mesh(mesh));
+            painter.rect_filled(rect, rounding, frost.tint);
+        }
+        None => {
+            painter.rect_filled(rect, rounding, theme.card_surface);
+        }
+    }
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, stroke));
+}
+
 /// The one popup frame: shadow, frosted crop or tinted
 /// surface, theme tint, soft border — 12px radius unless the
 /// caller passes drawer rounding. Content receives the
@@ -466,6 +527,46 @@ mod tests {
         assert_ne!(dark.surface, color::RAISED);
         let scrimmed = Color32::from_rgb(0x10, 0x0F, 0x0F);
         assert!(tokens::contrast_ratio(dark.surface, scrimmed) >= 1.5);
+    }
+
+    #[test]
+    fn card_surface_text_passes_and_stays_subtle() {
+        // Plain themes: card is a tinted lift, text roles pass.
+        for appearance in [Appearance::Dark, Appearance::Light, Appearance::Glass] {
+            let theme = for_appearance(appearance);
+            let pal = palette_for(appearance);
+            let card = composite(
+                theme.card_surface,
+                if theme.dark { color::CANVAS } else { color::IVORY },
+            );
+            for fg in [pal.text, pal.secondary] {
+                assert!(
+                    tokens::contrast_ratio(fg, card) >= 4.5,
+                    "{} card text {fg:?} on {card:?}",
+                    appearance.name()
+                );
+            }
+        }
+        // Picture: the card tint is exactly the submenu tint
+        // (same alpha — subtle, not heavy/opaque), and text
+        // passes over the worst pixel it can cover.
+        for light_text in [true, false] {
+            let theme = for_image(
+                egui::TextureId::default(),
+                [1365, 768],
+                [160, 32, 32],
+                light_text,
+            );
+            let frost = theme.frost.expect("frosted");
+            assert!(frost.tint.a() < 210, "card tint too heavy: {}", frost.tint.a());
+            let text = if light_text { color::TEXT } else { color::INK };
+            assert!(tokens::contrast_ratio(text, theme.worst) >= 4.5);
+            assert!(tokens::contrast_ratio(text, theme.card_surface) >= 4.5);
+        }
+        // Solid red (waa's background family): tinted, not black.
+        let theme = for_solid([0x8a, 0x10, 0x10], true);
+        assert!(theme.card_surface.r() > theme.card_surface.b() + 8);
+        assert!(tokens::contrast_ratio(color::TEXT, theme.card_surface) >= 4.5);
     }
 
     #[test]
