@@ -87,22 +87,19 @@ impl SutraApp {
             .unwrap_or_default();
 
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("sync_window"));
+        crate::popup::scrim(ctx, "sync_scrim", (115.0 * fade) as u8);
         egui::Window::new("")
             .id(egui::Id::new("sync_window"))
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(520.0, 560.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(crate::theme::R_LG)
-                    .inner_margin(egui::Margin::same(18.0)),
-            )
+            .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(18.0), |ui, pal| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sync").size(19.0).strong().color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,6 +267,7 @@ impl SutraApp {
                             });
                         }
                     }
+                });
                 });
             });
 

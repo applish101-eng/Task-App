@@ -3988,25 +3988,13 @@ impl SutraApp {
             self.settings_open = false;
             return;
         }
-        // Round 6: Settings was too dark — on dark, the modal
-        // gets its own brighter surface steps (tokens::color::
-        // MODAL*) so it stands clear of the scrim and the
-        // section list stays readable. Light/glass already
-        // sit on white and keep their palette. 720x560 and
-        // the section list are unchanged.
-        let mut pal = self.pal();
-        if pal.dark {
-            pal.elevated = tokens::color::MODAL;
-            pal.surface = tokens::color::MODAL_RAISED;
-            pal.hover = tokens::color::MODAL_RAISED;
-            pal.accent_bg = tokens::color::MODAL_RAISED;
-            pal.faint = tokens::color::MODAL_WELL;
-            pal.well = tokens::color::MODAL_WELL;
-            pal.border = tokens::color::MODAL_BORDER;
-            pal.secondary = tokens::color::MODAL_TEXT_2;
-            pal.muted = tokens::color::MODAL_MUTED;
-            pal.meta = tokens::color::MODAL_MUTED;
-        }
+        // Polish Part 3: Settings follows the chosen
+        // background (frosted crop or tinted surface via
+        // popup_frame, which also derives the inner control
+        // steps and measured text roles). The old flat-grey
+        // MODAL* surface steps are gone. 720x560 and the
+        // section list are unchanged.
+        let pal = self.pal();
         // Fade and small rise (150ms); scrim fades with it.
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("settings_window"));
         scrim(ctx, "settings_scrim", (128.0 * fade) as u8);
@@ -4023,21 +4011,10 @@ impl SutraApp {
                 screen.center().x - width / 2.0,
                 screen.center().y - height / 2.0 + rise,
             ))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 12.0),
-                        blur: 32.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    }),
-            )
+            .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S6), |ui, pal| {
                 ui.set_width(width - tokens::S6 * 2.0);
                 ui.set_height(height - tokens::S6 * 2.0);
                 ui.horizontal_top(|ui| {
@@ -4185,6 +4162,7 @@ impl SutraApp {
                                     });
                             });
                     });
+                });
                 });
             });
         // Click on the scrim closes — but not clicks into a font
@@ -5026,17 +5004,32 @@ impl SutraApp {
                     slot.clone()
                 };
                 let combo_w = (ui.available_width() - tokens::S2).max(160.0);
-                components::dropdown(ui, pal, ("font_role", label), &shown, combo_w, |ui| {
+                components::dropdown(ui, pal, ("font_role", label), &shown, combo_w, |ui, pal| {
                         if allow_default
-                            && ui
-                                .selectable_label(slot.is_empty(), "Default mono")
-                                .clicked()
+                            && components::check_menu_button(
+                                ui,
+                                pal,
+                                Icon::Type,
+                                slot.is_empty(),
+                                "Default mono",
+                                true,
+                            )
+                            .clicked()
                         {
                             slot.clear();
                             font_changed = true;
                         }
                         for name in families.iter() {
-                            if ui.selectable_label(slot == name, name).clicked() {
+                            if components::check_menu_button(
+                                ui,
+                                pal,
+                                Icon::Type,
+                                slot == name,
+                                name,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 *slot = name.clone();
                                 font_changed = true;
                             }
@@ -5589,18 +5582,7 @@ impl SutraApp {
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S3))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 12.0),
-                        blur: 32.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S3), |ui, pal| {
                         ui.set_width(width - tokens::S3 * 2.0);
                         ui.horizontal(|ui| {
                             let (icon_rect, _) = ui.allocate_exact_size(
@@ -5698,8 +5680,11 @@ impl SutraApp {
                                                 );
                                             }
                                         }
-                                        // Note hits show the
-                                        // note's own icon (Step 3).
+                                        // Icon slot reserved on
+                                        // every row: note hits show
+                                        // the note's own icon
+                                        // (Step 3), others their
+                                        // kind icon.
                                         let text_x = if let Some(rel) =
                                             &hit.note_rel
                                         {
@@ -5727,7 +5712,33 @@ impl SutraApp {
                                                 + tokens::ICON_MD
                                                 + tokens::S2
                                         } else {
-                                            rect.left() + tokens::S2
+                                            let icon = match hit.kind {
+                                                "View" => Icon::Compass,
+                                                "Recent" => Icon::Clock,
+                                                "Page" => Icon::Page,
+                                                _ => Icon::ListTodo,
+                                            };
+                                            crate::icons::paint(
+                                                ui.painter(),
+                                                icon,
+                                                Rect::from_min_size(
+                                                    egui::pos2(
+                                                        rect.left()
+                                                            + tokens::S2,
+                                                        rect.top()
+                                                            + tokens::S1,
+                                                    ),
+                                                    egui::vec2(
+                                                        tokens::ICON_MD,
+                                                        tokens::ICON_MD,
+                                                    ),
+                                                ),
+                                                pal.secondary,
+                                            );
+                                            rect.left()
+                                                + tokens::S2
+                                                + tokens::ICON_MD
+                                                + tokens::S2
                                         };
                                         let text_w =
                                             rect.width() - tokens::S4 * 2.0 - 56.0;
@@ -5768,7 +5779,7 @@ impl SutraApp {
                                             });
                                             ui.painter().galley(
                                                 egui::pos2(
-                                                    rect.left() + tokens::S2,
+                                                    text_x,
                                                     rect.top()
                                                         + tokens::S1
                                                         + tokens::TYPE_UI.line_height,

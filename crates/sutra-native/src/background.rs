@@ -469,6 +469,42 @@ impl BgState {
         painter.rect_filled(rect, 0.0, overlay);
     }
 
+    /// Popup surface for the chosen background (Polish
+    /// Part 3): frosted crop of the already-blurred texture
+    /// for a picture, tinted surface for a solid colour, the
+    /// plain theme tint otherwise. Published per frame by
+    /// main; egui-native menus use its opaque surface.
+    pub fn popup_theme(&self, appearance: Appearance) -> crate::popup::PopupTheme {
+        if self.active() {
+            if let Some(read) = self.readability() {
+                match self.kind {
+                    BgKind::Solid => {
+                        return crate::popup::for_solid(self.solid, read.light_text);
+                    }
+                    BgKind::Image => {
+                        if let (Some(tex), Some(stats)) = (&self.texture, self.stats) {
+                            // Representative pixel: mid of the
+                            // dark/bright percentiles.
+                            let rep = [
+                                ((stats.dark[0] as u16 + stats.bright[0] as u16) / 2) as u8,
+                                ((stats.dark[1] as u16 + stats.bright[1] as u16) / 2) as u8,
+                                ((stats.dark[2] as u16 + stats.bright[2] as u16) / 2) as u8,
+                            ];
+                            return crate::popup::for_image(
+                                tex.id(),
+                                self.tex_size,
+                                rep,
+                                read.light_text,
+                            );
+                        }
+                    }
+                    BgKind::Theme => {}
+                }
+            }
+        }
+        crate::popup::for_appearance(appearance)
+    }
+
     /// Palette over the custom background: panel fills transparent
     /// so the background shows through; cards/popovers/inputs
     /// (surface/elevated/well) stay opaque; text roles measured
@@ -510,9 +546,14 @@ impl BgState {
         // (Today button hover, segmented track, selected row),
         // and the category tints composited likewise. Roles
         // blend toward the primary text colour only as far as
-        // needed, so hierarchy survives where it can.
+        // needed, so hierarchy survives where it can. Polish
+        // Part 3 adds the popup surface and its worst-case
+        // frosted crop: menu/search/drawer text sits there.
+        let popup = self.popup_theme(appearance);
         let bgs = [
             read.worst_bg,
+            popup.surface,
+            popup.worst,
             pal.surface,
             pal.elevated,
             pal.well,

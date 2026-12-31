@@ -1160,18 +1160,7 @@ impl SutraApp {
             .fixed_pos(pop_pos + egui::vec2(0.0, rise))
             .show(ui.ctx(), |ui| {
                 ui.set_opacity(fade);
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 6.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(90),
-                    })
-                    .inner_margin(egui::Margin::same(tokens::S4))
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S4), |ui, pal| {
                         let inner_w = OUTLINE_POPOVER_W - 2.0 * tokens::S4;
                         ui.set_width(inner_w);
                         let (viewport, _) = ui.allocate_exact_size(
@@ -1233,6 +1222,29 @@ impl SutraApp {
                                 } else {
                                     pal.secondary
                                 };
+                                // Icon slot reserved on every
+                                // row (Polish Part 3 menus).
+                                crate::icons::paint(
+                                    ui.painter(),
+                                    crate::icons::Icon::Hash,
+                                    Rect::from_center_size(
+                                        egui::pos2(
+                                            rect.left()
+                                                + indent
+                                                + tokens::ICON_SM / 2.0,
+                                            rect.center().y,
+                                        ),
+                                        egui::vec2(
+                                            tokens::ICON_SM,
+                                            tokens::ICON_SM,
+                                        ),
+                                    ),
+                                    if i == current {
+                                        pal.accent
+                                    } else {
+                                        pal.secondary
+                                    },
+                                );
                                 let mut job = egui::text::LayoutJob::default();
                                 job.append(
                                     &e.text,
@@ -1244,15 +1256,22 @@ impl SutraApp {
                                         ..Default::default()
                                     },
                                 );
-                                job.wrap.max_width =
-                                    (rect.width() - indent - tokens::S2).max(40.0);
+                                job.wrap.max_width = (rect.width()
+                                    - indent
+                                    - tokens::ICON_SM
+                                    - tokens::S2
+                                    - tokens::S2)
+                                    .max(40.0);
                                 job.wrap.max_rows = 1;
                                 job.wrap.break_anywhere = true;
                                 job.wrap.overflow_character = Some('…');
                                 let galley = ui.fonts(|f| f.layout_job(job));
                                 ui.painter().galley(
                                     egui::pos2(
-                                        rect.left() + indent,
+                                        rect.left()
+                                            + indent
+                                            + tokens::ICON_SM
+                                            + tokens::S2,
                                         rect.center().y - galley.size().y / 2.0,
                                     ),
                                     galley,
@@ -2326,14 +2345,26 @@ impl SutraApp {
                                         .color(pal.text),
                                     );
                                     let columns = self.board_columns.clone();
-                                    ui.menu_button("Move to…", |ui| {
-                                        for col in &columns {
-                                            if ui.button(&col.name).clicked() {
-                                                bulk_move = Some(col.id.clone());
-                                                ui.close_menu();
+                                    components::popup_menu_button(
+                                        ui,
+                                        &pal,
+                                        "Move to…",
+                                        |ui, pal| {
+                                            for col in &columns {
+                                                if components::menu_item(
+                                                    ui,
+                                                    pal,
+                                                    crate::icons::Icon::Board,
+                                                    &col.name,
+                                                )
+                                                .clicked()
+                                                {
+                                                    bulk_move =
+                                                        Some(col.id.clone());
+                                                }
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
                                     if components::ghost_button(ui, &pal, "Delete…")
                                         .clicked()
                                     {

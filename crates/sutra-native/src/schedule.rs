@@ -650,11 +650,12 @@ impl SutraApp {
                                                 *open_task = Some(t.id.clone());
                                             }
                                             inner.response.context_menu(|ui| {
-                                                if ui.button("Open").clicked() {
+                                                if crate::components::menu_item(ui, &pal, crate::icons::Icon::ListTodo, "Open").clicked() {
                                                     *open_task = Some(t.id.clone());
                                                     ui.close_menu();
                                                 }
-                                                if ui.button("Delete to-do…").clicked() {
+                                                crate::components::menu_divider(ui, &pal);
+                                                if crate::components::menu_item_danger(ui, &pal, crate::icons::Icon::Trash, "Delete to-do…").clicked() {
                                                     *delete_task = Some((
                                                         t.id.clone(),
                                                         t.title.clone(),
@@ -833,11 +834,12 @@ impl SutraApp {
                                 open_task = Some(card.task_id.clone());
                             }
                             resp.context_menu(|ui| {
-                                if ui.button("Open").clicked() {
+                                if crate::components::menu_item(ui, &pal, crate::icons::Icon::ListTodo, "Open").clicked() {
                                     open_task = Some(card.task_id.clone());
                                     ui.close_menu();
                                 }
-                                if ui.button("Delete to-do…").clicked() {
+                                crate::components::menu_divider(ui, &pal);
+                                if crate::components::menu_item_danger(ui, &pal, crate::icons::Icon::Trash, "Delete to-do…").clicked() {
                                     delete_task = Some((
                                         card.task_id.clone(),
                                         card.title.clone(),

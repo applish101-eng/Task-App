@@ -3730,27 +3730,16 @@ fn popover(
     id: &str,
     pos: egui::Pos2,
     width: f32,
-    body: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui, &Palette),
 ) -> Rect {
     let area = egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(ctx.screen_rect())
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(pal.elevated)
-                .stroke(Stroke::new(1.0, pal.border))
-                .rounding(tokens::RADIUS_CARD)
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 4.0),
-                    blur: 16.0,
-                    spread: 0.0,
-                    color: egui::Color32::from_black_alpha(90),
-                })
-                .inner_margin(egui::Margin::same(tokens::S1))
-                .show(ui, |ui| {
+            crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S1), |ui, pal| {
                     ui.set_width(width);
-                    body(ui);
+                    body(ui, pal);
                 });
         });
     area.response.rect
@@ -6038,7 +6027,7 @@ impl SutraApp {
                             "lifeos_cont_img_toolbar",
                             egui::pos2(bar_x, bar_y),
                             bar_w,
-                            |ui| {
+                            |ui, pal| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = tokens::S1;
                                     for (label, align) in [
@@ -6410,7 +6399,7 @@ impl SutraApp {
                 popup.pos.x.min((ctx.screen_rect().right() - width - tokens::S2).max(0.0)),
                 popup.pos.y.min((ctx.screen_rect().bottom() - 220.0).max(0.0)),
             );
-            let rect = popover(&ctx, pal, "lifeos_cont_link_popup", pos, width, |ui| {
+            let rect = popover(&ctx, pal, "lifeos_cont_link_popup", pos, width, |ui, pal| {
                 if popup.editing {
                     if popup.link.kind != LinkKind::Url {
                         ui.label(
@@ -6467,30 +6456,51 @@ impl SutraApp {
                             .color(pal.muted),
                     );
                     ui.add_space(tokens::S1);
-                    for (label, act) in [
-                        (if popup.link.missing { "Create note…" } else { "Open" }, "open"),
-                        ("Edit link…", "edit"),
-                        ("Copy link", "copy"),
-                        ("Remove link", "remove"),
-                    ] {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), tokens::ROW_H],
-                                egui::Button::new(
-                                    egui::RichText::new(label)
-                                        .size(tokens::TYPE_UI.size)
-                                        .color(if act == "remove" {
-                                            pal.error
-                                        } else {
-                                            pal.text
-                                        }),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            action = Some(act);
-                        }
+                    // Grouped: open; edit/copy; remove last
+                    // in the warning colour.
+                    let open_label =
+                        if popup.link.missing { "Create note…" } else { "Open" };
+                    let open_icon = if popup.link.missing {
+                        crate::icons::Icon::Plus
+                    } else {
+                        crate::icons::Icon::ExternalLink
+                    };
+                    if crate::components::menu_item(ui, pal, open_icon, open_label)
+                        .clicked()
+                    {
+                        action = Some("open");
+                    }
+                    crate::components::menu_divider(ui, pal);
+                    if crate::components::menu_item(
+                        ui,
+                        pal,
+                        crate::icons::Icon::Pencil,
+                        "Edit link…",
+                    )
+                    .clicked()
+                    {
+                        action = Some("edit");
+                    }
+                    if crate::components::menu_item(
+                        ui,
+                        pal,
+                        crate::icons::Icon::Copy,
+                        "Copy link",
+                    )
+                    .clicked()
+                    {
+                        action = Some("copy");
+                    }
+                    crate::components::menu_divider(ui, pal);
+                    if crate::components::menu_item_danger(
+                        ui,
+                        pal,
+                        crate::icons::Icon::Trash,
+                        "Remove link",
+                    )
+                    .clicked()
+                    {
+                        action = Some("remove");
                     }
                 }
             });
@@ -6598,7 +6608,7 @@ impl SutraApp {
                         .is_some_and(|m| m.notes_stage);
                     let mut clicked_row: Option<usize> = None;
                     let mut hover_row: Option<usize> = None;
-                    popover(&ctx, pal, "lifeos_cont_menu", pos, tokens::BLOCK_MENU_W, |ui| {
+                    popover(&ctx, pal, "lifeos_cont_menu", pos, tokens::BLOCK_MENU_W, |ui, pal| {
                         if notes_stage {
                             ui.label(
                                 egui::RichText::new("Link to note — type to filter")
@@ -6648,7 +6658,7 @@ impl SutraApp {
         if let Some((title, pos, _)) = self.cont.create_offer.clone() {
             let mut create = false;
             let mut cancel = false;
-            let rect = popover(&ctx, pal, "lifeos_cont_create_offer", pos, 280.0, |ui| {
+            let rect = popover(&ctx, pal, "lifeos_cont_create_offer", pos, 280.0, |ui, pal| {
                 ui.label(
                     egui::RichText::new(format!("\"{title}\" does not exist yet"))
                         .size(tokens::TYPE_UI.size)
@@ -6762,7 +6772,7 @@ impl SutraApp {
         if let Some(mut prompt) = self.cont.link_prompt.take() {
             let mut apply = false;
             let mut cancel = false;
-            popover(&ctx, pal, "lifeos_cont_toolbar", pos, 280.0, |ui| {
+            popover(&ctx, pal, "lifeos_cont_toolbar", pos, 280.0, |ui, pal| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
                     let resp = ui.add(
@@ -6806,7 +6816,7 @@ impl SutraApp {
         }
 
         let mut action: Option<&str> = None;
-        popover(&ctx, pal, "lifeos_cont_toolbar", pos, 196.0, |ui| {
+        popover(&ctx, pal, "lifeos_cont_toolbar", pos, 196.0, |ui, pal| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S1;
                 for (label, act, tip) in [

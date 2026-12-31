@@ -285,18 +285,25 @@ fn note_row(
     let rel_owned = rel.to_string();
     let folders_owned: Vec<String> = folders.to_vec();
     resp.context_menu(|ui| {
-        if ui.button("Open").clicked() {
+        // Grouped (Polish Part 3): open/pin; edit/move/
+        // duplicate; destructive last in warning colour.
+        if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
             it.go = Some(TabView::Note(rel_owned.clone()));
             ui.close_menu();
         }
-        if ui
-            .button(if is_pinned { "Unpin" } else { "Pin" })
-            .clicked()
+        if components::menu_item(
+            ui,
+            pal,
+            Icon::Pin,
+            if is_pinned { "Unpin" } else { "Pin" },
+        )
+        .clicked()
         {
             it.pin_toggle = Some(rel_owned.clone());
             ui.close_menu();
         }
-        if ui.button("Rename").clicked() {
+        components::menu_divider(ui, pal);
+        if components::menu_item(ui, pal, Icon::Pencil, "Rename").clicked() {
             it.start_rename = Some(rel_owned.clone());
             ui.close_menu();
         }
@@ -306,68 +313,84 @@ fn note_row(
             .rsplit_once('/')
             .map(|(d, _)| d.to_string())
             .unwrap_or_default();
-        ui.menu_button("Move to…", |ui| {
+        components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
             egui::ScrollArea::vertical()
                 .id_salt(("move_picker", &rel_owned))
                 .max_height(320.0)
                 .show(ui, |ui| {
-                    let mut dests: Vec<(String, String)> =
-                        vec![(String::new(), "Vault root".to_string())];
-                    for f in &folders_owned {
-                        dests.push((f.clone(), f.clone()));
-                    }
-                    for (dest, label) in dests {
-                        let here = dest == current_folder;
-                        if crate::components::check_menu_button(
-                            ui, pal, here, &label, !here,
-                        )
-                        .clicked()
-                        {
-                            it.move_entry =
-                                Some((rel_owned.clone(), dest));
-                            ui.close_menu();
-                        }
-                    }
+                    ui.with_layout(
+                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                        |ui| {
+                            let mut dests: Vec<(String, String)> =
+                                vec![(String::new(), "Vault root".to_string())];
+                            for f in &folders_owned {
+                                dests.push((f.clone(), f.clone()));
+                            }
+                            for (dest, label) in dests {
+                                let here = dest == current_folder;
+                                if components::check_menu_button(
+                                    ui,
+                                    pal,
+                                    Icon::Folder,
+                                    here,
+                                    &label,
+                                    !here,
+                                )
+                                .clicked()
+                                {
+                                    it.move_entry =
+                                        Some((rel_owned.clone(), dest));
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                 });
         });
-        if ui.button("Duplicate").clicked() {
+        if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
             it.duplicate = Some(rel_owned.clone());
             ui.close_menu();
         }
-        if ui.button("Export a copy as .md").clicked() {
+        if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
+            .clicked()
+        {
             it.export = Some(rel_owned.clone());
             ui.close_menu();
         }
-        if ui.button("Local graph").clicked() {
+        if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
             it.local_graph = Some(rel_owned.clone());
             ui.close_menu();
         }
-        if is_pinned {
-            if ui.button("Move pin up").clicked() {
-                it.pin_move = Some((rel_owned.clone(), -1));
-                ui.close_menu();
-            }
-            if ui.button("Move pin down").clicked() {
-                it.pin_move = Some((rel_owned.clone(), 1));
-                ui.close_menu();
-            }
-        } else {
-            if ui.button("Remove from Recent").clicked() {
-                it.remove_recent = Some(rel_owned.clone());
-                ui.close_menu();
-            }
-            if ui.button("Clear Recent").clicked() {
-                it.clear_recent = true;
-                ui.close_menu();
-            }
-        }
-        if ui.button("Change icon").clicked() {
+        if components::menu_item(ui, pal, Icon::Sparkles, "Change icon").clicked() {
             it.change_icon =
                 Some(crate::app::IconTarget::Note(rel_owned.clone()));
             ui.close_menu();
         }
-        ui.separator();
-        if ui.button("Delete…").clicked() {
+        if is_pinned {
+            if components::menu_item(ui, pal, Icon::ArrowUp, "Move pin up").clicked() {
+                it.pin_move = Some((rel_owned.clone(), -1));
+                ui.close_menu();
+            }
+            if components::menu_item(ui, pal, Icon::ArrowDown, "Move pin down")
+                .clicked()
+            {
+                it.pin_move = Some((rel_owned.clone(), 1));
+                ui.close_menu();
+            }
+        } else {
+            if components::menu_item(ui, pal, Icon::EyeOff, "Remove from Recent")
+                .clicked()
+            {
+                it.remove_recent = Some(rel_owned.clone());
+                ui.close_menu();
+            }
+            if components::menu_item(ui, pal, Icon::List, "Clear Recent").clicked() {
+                it.clear_recent = true;
+                ui.close_menu();
+            }
+        }
+        components::menu_divider(ui, pal);
+        if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
             it.delete_confirm = Some(rel_owned.clone());
             ui.close_menu();
         }
@@ -840,18 +863,7 @@ impl SutraApp {
                     ))
                     .show(ctx, |ui| {
                         ui.set_opacity(fade);
-                        egui::Frame::none()
-                            .fill(pal.elevated)
-                            .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                            .rounding(tokens::RADIUS_CARD)
-                            .shadow(egui::epaint::Shadow {
-                                offset: egui::vec2(0.0, 6.0),
-                                blur: 18.0,
-                                spread: 0.0,
-                                color: egui::Color32::from_black_alpha(90),
-                            })
-                            .inner_margin(egui::Margin::same(tokens::S2))
-                            .show(ui, |ui| {
+                        crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S2), |ui, pal| {
                                 ui.set_width(240.0);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 if recent_vaults.is_empty() {
@@ -903,10 +915,14 @@ impl SutraApp {
                                             );
                                         }
                                     }
-                                    if is_current {
+                                    {
                                         icons::paint(
                                             ui.painter(),
-                                            Icon::Check,
+                                            if is_current {
+                                                Icon::Check
+                                            } else {
+                                                Icon::Folder
+                                            },
                                             egui::Rect::from_min_size(
                                                 egui::pos2(
                                                     rect.left() + tokens::S2,
@@ -917,7 +933,11 @@ impl SutraApp {
                                                     icons::ICON_SM,
                                                 ),
                                             ),
-                                            pal.accent,
+                                            if is_current {
+                                                pal.accent
+                                            } else {
+                                                pal.secondary
+                                            },
                                         );
                                     }
                                     ui.painter().text(
@@ -943,22 +963,23 @@ impl SutraApp {
                                         .collect();
                                     ui.painter().text(
                                         egui::pos2(
-                                            rect.left() + tokens::S2,
+                                            rect.left()
+                                                + tokens::S2
+                                                + icons::ICON_SM
+                                                + tokens::S1,
                                             rect.top() + tokens::S6,
                                         ),
                                         Align2::LEFT_TOP,
                                         short,
                                         FontId::proportional(11.0),
-                                        pal.muted,
+                                        pal.secondary,
                                     );
                                     if resp.clicked() && !is_current {
                                         it.switch_vault = Some(path.clone());
                                         close_menu = true;
                                     }
                                 }
-                                ui.add_space(tokens::S1);
-                                ui.separator();
-                                ui.add_space(tokens::S1);
+                                components::menu_divider(ui, pal);
                                 let item = |ui: &mut egui::Ui,
                                             icon: Icon,
                                             label: &str|
@@ -975,6 +996,7 @@ impl SutraApp {
                                     close_menu = true;
                                 }
                                 if vault_name.is_some() {
+                                    components::menu_divider(ui, pal);
                                     if item(ui, Icon::Plus, "New note") {
                                         it.new_note = true;
                                         close_menu = true;
@@ -1028,23 +1050,20 @@ impl SutraApp {
             let mut open = true;
             let (fade, rise) =
                 crate::motion::popup_t(ctx, egui::Id::new("note_delete_confirm"));
+            crate::popup::scrim(ctx, "note_delete_scrim", (115.0 * fade) as u8);
             egui::Window::new("")
                 .id(egui::Id::new("note_delete_confirm"))
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, rise))
                 .fixed_size(egui::vec2(420.0, 0.0))
-                .frame(
-                    egui::Frame::none()
-                        .fill(pal.elevated)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                        .rounding(tokens::RADIUS_CARD)
-                        .inner_margin(egui::Margin::same(tokens::S6)),
-                )
+                .frame(egui::Frame::none())
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.set_opacity(fade);
+                    crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S6), |ui, pal| {
                     ui.label(
                         RichText::new("Delete this note?")
                             .size(tokens::TYPE_H3.size)
@@ -1083,6 +1102,7 @@ impl SutraApp {
                                 }
                             },
                         );
+                    });
                     });
                 });
             if do_delete {

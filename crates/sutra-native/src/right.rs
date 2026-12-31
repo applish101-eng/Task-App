@@ -781,24 +781,15 @@ impl SutraApp {
                 .resizable(true)
                 .fixed_pos(egui::pos2(pos[0], pos[1]))
                 .default_width(tokens::RIGHT_PANEL_DEFAULT)
-                .frame(
-                    egui::Frame::none()
-                        .fill(pal.elevated)
-                        .rounding(crate::theme::R_MD)
-                        .shadow(egui::epaint::Shadow {
-                            offset: egui::vec2(0.0, 6.0),
-                            blur: 18.0,
-                            spread: 0.0,
-                            color: egui::Color32::from_black_alpha(90),
-                        })
-                        .inner_margin(egui::Margin::same(tokens::S3)),
-                )
+                .frame(egui::Frame::none())
                 .show(ctx, |ui| {
-                    ui.set_width(ui.available_width().max(232.0));
-                    // Detached calendar: full month at
-                    // natural cell height (it floats).
-                    let cal = CalLayout::natural(self.cal_display);
-                    self.panel_card(ui, pal, kind, data, it, true, cal);
+                    crate::popup::popup_frame(ui, pal, egui::Margin::same(tokens::S3), |ui, pal| {
+                        ui.set_width(ui.available_width().max(232.0));
+                        // Detached calendar: full month at
+                        // natural cell height (it floats).
+                        let cal = CalLayout::natural(self.cal_display);
+                        self.panel_card(ui, pal, kind, data, it, true, cal);
+                    });
                 });
             if let Some(inner) = resp {
                 // Clamp inside the window (skill §9): the stored

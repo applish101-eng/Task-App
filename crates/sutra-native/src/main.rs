@@ -29,6 +29,7 @@ mod note_meta;
 mod noteui;
 mod outline;
 mod pomodoro;
+mod popup;
 mod contedit;
 mod right;
 mod schedule;
@@ -131,7 +132,11 @@ impl eframe::App for SutraApp {
             self.fonts_dirty = false;
         }
         self.bg.poll(ctx);
-        theme::apply(ctx, self.appearance, self.pal(), self.bg.active());
+        // Polish Part 3: publish the popup surface for the
+        // chosen background before anything draws a popup.
+        let popup_theme = self.bg.popup_theme(self.appearance);
+        popup::publish(ctx, popup_theme);
+        theme::apply(ctx, self.appearance, self.pal(), self.bg.active(), &popup_theme);
         // Opaque canvas under everything, every frame: during
         // a collapse/open glide the panels do not always tile
         // the window exactly (width animating, drawer sliding,

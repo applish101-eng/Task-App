@@ -1258,12 +1258,7 @@ impl SutraApp {
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos)
                 .show(&ctx, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.elevated)
-                        .stroke(Stroke::new(1.0, pal.border))
-                        .rounding(tokens::RADIUS_CARD)
-                        .inner_margin(tokens::S4)
-                        .show(ui, |ui| {
+                    crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S4), |ui, pal| {
                             ui.set_width(240.0);
                             ui.label(
                                 egui::RichText::new(format!(
@@ -1330,12 +1325,7 @@ impl SutraApp {
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(&ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.elevated.gamma_multiply(0.96))
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(tokens::S4)
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S4), |ui, pal| {
                         ui.set_width(width - 2.0 * tokens::S4);
                         ui.label(
                             egui::RichText::new("Graph controls")

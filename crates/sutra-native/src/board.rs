@@ -1081,11 +1081,14 @@ impl SutraApp {
                     it.toggle_collapse = Some(col.id.clone());
                 }
                 resp.context_menu(|ui| {
-                    if ui.button("Add column").clicked() {
+                    if components::menu_item(ui, pal, Icon::Plus, "Add column").clicked() {
                         it.add_column_menu = true;
                         ui.close_menu();
                     }
-                    if ui.button("Expand column").clicked() {
+                    components::menu_divider(ui, pal);
+                    if components::menu_item(ui, pal, Icon::Expand, "Expand column")
+                        .clicked()
+                    {
                         it.toggle_collapse = Some(col.id.clone());
                         ui.close_menu();
                     }
@@ -1204,28 +1207,42 @@ impl SutraApp {
                             resp.context_menu(|ui| {
                                 // A3: adding a column must not
                                 // require scrolling to the far end.
-                                if ui.button("Add column").clicked() {
+                                if components::menu_item(ui, pal, Icon::Plus, "Add column")
+                                    .clicked()
+                                {
                                     it.add_column_menu = true;
                                     ui.close_menu();
                                 }
-                                ui.separator();
-                                if ui.button("Rename").clicked() {
+                                components::menu_divider(ui, pal);
+                                if components::menu_item(ui, pal, Icon::Pencil, "Rename")
+                                    .clicked()
+                                {
                                     it.rename_start = Some(col.id.clone());
                                     ui.close_menu();
                                 }
-                                if ui.button("Move left").clicked() {
+                                if components::menu_item(ui, pal, Icon::ArrowLeft, "Move left")
+                                    .clicked()
+                                {
                                     it.move_col = Some((col.id.clone(), -1));
                                     ui.close_menu();
                                 }
-                                if ui.button("Move right").clicked() {
+                                if components::menu_item(ui, pal, Icon::ArrowRight, "Move right")
+                                    .clicked()
+                                {
                                     it.move_col = Some((col.id.clone(), 1));
                                     ui.close_menu();
                                 }
-                                ui.menu_button("Colour", |ui| {
+                                components::submenu_item(
+                                    ui,
+                                    pal,
+                                    Icon::Palette,
+                                    "Colour",
+                                    |ui, pal| {
                                     for choice in crate::manage::COLOUR_CHOICES {
                                         if crate::components::check_menu_button(
                                             ui,
                                             pal,
+                                            Icon::Palette,
                                             col.color.as_deref() == Some(choice),
                                             choice,
                                             true,
@@ -1236,17 +1253,35 @@ impl SutraApp {
                                             ui.close_menu();
                                         }
                                     }
-                                    if ui.button("Default colour").clicked() {
+                                    components::menu_divider(ui, pal);
+                                    if components::menu_item(
+                                        ui,
+                                        pal,
+                                        Icon::Minus,
+                                        "Default colour",
+                                    )
+                                    .clicked()
+                                    {
                                         it.recolour_col = Some((col.id.clone(), None));
                                         ui.close_menu();
                                     }
-                                });
-                                if ui.button("Collapse").clicked() {
+                                    },
+                                );
+                                if components::menu_item(ui, pal, Icon::Compress, "Collapse")
+                                    .clicked()
+                                {
                                     it.toggle_collapse = Some(col.id.clone());
                                     ui.close_menu();
                                 }
-                                ui.separator();
-                                if ui.button("Delete column…").clicked() {
+                                components::menu_divider(ui, pal);
+                                if components::menu_item_danger(
+                                    ui,
+                                    pal,
+                                    Icon::Trash,
+                                    "Delete column…",
+                                )
+                                .clicked()
+                                {
                                     it.delete_col = Some(col.id.clone());
                                     ui.close_menu();
                                 }
@@ -1524,23 +1559,57 @@ impl SutraApp {
                                         it.open_task = Some(card.task_id.clone());
                                     }
                                     inner.response.context_menu(|ui| {
+                                        if components::menu_item(
+                                            ui,
+                                            pal,
+                                            Icon::ListTodo,
+                                            "Open",
+                                        )
+                                        .clicked()
+                                        {
+                                            it.open_task =
+                                                Some(card.task_id.clone());
+                                            ui.close_menu();
+                                        }
+                                        components::menu_divider(ui, pal);
                                         ui.label(
                                             RichText::new("Move to")
                                                 .size(tokens::TYPE_CAPTION.size)
                                                 .color(pal.secondary),
                                         );
                                         for (cid, cname) in &other_columns {
-                                            if ui.button(cname).clicked() {
+                                            if components::menu_item(
+                                                ui,
+                                                pal,
+                                                Icon::Board,
+                                                cname,
+                                            )
+                                            .clicked()
+                                            {
                                                 it.menu_move = Some((card.card_id.clone(), cid.clone()));
                                                 ui.close_menu();
                                             }
                                         }
-                                        ui.separator();
-                                        if ui.button("Duplicate").clicked() {
+                                        if components::menu_item(
+                                            ui,
+                                            pal,
+                                            Icon::CopyPlus,
+                                            "Duplicate",
+                                        )
+                                        .clicked()
+                                        {
                                             it.duplicate_task = Some(card.task_id.clone());
                                             ui.close_menu();
                                         }
-                                        if ui.button("Delete to-do…").clicked() {
+                                        components::menu_divider(ui, pal);
+                                        if components::menu_item_danger(
+                                            ui,
+                                            pal,
+                                            Icon::Trash,
+                                            "Delete to-do…",
+                                        )
+                                        .clicked()
+                                        {
                                             it.delete_task = Some((
                                                 card.task_id.clone(),
                                                 card.title.clone(),
@@ -2468,18 +2537,7 @@ impl SutraApp {
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S3))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 24.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S3), |ui, pal| {
                         ui.set_width(tokens::PICKER_W - tokens::S3 * 2.0);
                         ui.set_height(PICKER_H - tokens::S3 * 2.0);
                         // Header: primary month large, the other
@@ -3003,17 +3061,14 @@ impl SutraApp {
             .fixed_pos(drawer_rect.min)
             .show(ctx, |ui| {
                 ui.set_opacity(drawer_opacity);
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .inner_margin(egui::Margin::same(tokens::S6))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(-8.0, 0.0),
-                        blur: 32.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
+                // Drawer: 12px radius on the free (left)
+                // edge, square where it meets the window edge.
+                crate::popup::themed_frame(
+                    ui,
+                    &pal,
+                    egui::Margin::same(tokens::S6),
+                    egui::Rounding { nw: tokens::RADIUS_CARD, ne: 0.0, sw: tokens::RADIUS_CARD, se: 0.0 },
+                    |ui, pal| {
                         ui.set_width(width - tokens::S6 * 2.0);
                         ui.set_height(screen.height() - tokens::S6 * 2.0);
                         ui.horizontal(|ui| {
@@ -3100,15 +3155,17 @@ impl SutraApp {
                                             "drawer_column",
                                             &column_name,
                                             dd_w,
-                                            |ui| {
+                                            |ui, pal| {
                                                 for col in &columns {
-                                                    if ui
-                                                        .selectable_label(
-                                                            self.card_column_id
-                                                                == col.id,
-                                                            &col.name,
-                                                        )
-                                                        .clicked()
+                                                    if components::check_menu_button(
+                                                        ui,
+                                                        pal,
+                                                        Icon::Board,
+                                                        self.card_column_id == col.id,
+                                                        &col.name,
+                                                        true,
+                                                    )
+                                                    .clicked()
                                                     {
                                                         self.card_column_id =
                                                             col.id.clone();
@@ -3128,7 +3185,7 @@ impl SutraApp {
                                             "drawer_priority",
                                             &priority_name,
                                             dd_w,
-                                            |ui| {
+                                            |ui, pal| {
                                                 let options: Vec<(String, String)> = self
                                                     .db
                                                     .as_ref()
@@ -3137,12 +3194,15 @@ impl SutraApp {
                                                     .filter(|v: &Vec<(String, String)>| !v.is_empty())
                                                     .unwrap_or_else(|| PRIORITIES.iter().zip(PRIORITY_LABELS.iter()).map(|(v, l)| (v.to_string(), l.to_string())).collect());
                                                 for (value, label) in &options {
-                                                    if ui
-                                                        .selectable_label(
-                                                            &self.card_priority == value,
-                                                            label,
-                                                        )
-                                                        .clicked()
+                                                    if components::check_menu_button(
+                                                        ui,
+                                                        pal,
+                                                        Icon::Flag,
+                                                        &self.card_priority == value,
+                                                        label,
+                                                        true,
+                                                    )
+                                                    .clicked()
                                                     {
                                                         self.card_priority = value.clone();
                                                     }
@@ -3289,23 +3349,20 @@ impl SutraApp {
         let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = true;
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("todo_delete_confirm"));
+        crate::popup::scrim(ctx, "todo_delete_confirm_scrim", (115.0 * fade) as u8);
         egui::Window::new("")
             .id(egui::Id::new("todo_delete_confirm"))
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(420.0, 0.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6)),
-            )
+            .frame(egui::Frame::none())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S6), |ui, pal| {
                 ui.label(
                     RichText::new(if many.is_empty() {
                         "Delete this to-do?".to_string()
@@ -3342,6 +3399,7 @@ impl SutraApp {
                             do_delete = true;
                         }
                     });
+                });
                 });
             });
         if do_delete {
@@ -3392,23 +3450,20 @@ impl SutraApp {
         let mut do_cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = true;
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("column_delete_confirm"));
+        crate::popup::scrim(ctx, "column_delete_confirm_scrim", (115.0 * fade) as u8);
         egui::Window::new("")
             .id(egui::Id::new("column_delete_confirm"))
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(440.0, 0.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6)),
-            )
+            .frame(egui::Frame::none())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S6), |ui, pal| {
                 ui.label(
                     RichText::new(format!("Delete the “{}” column?", column.name))
                         .size(tokens::TYPE_H3.size)
@@ -3466,6 +3521,7 @@ impl SutraApp {
                             choice = Some(sutra_db::ColumnDisposition::DeleteCards);
                         }
                     });
+                });
                 });
             });
         if let Some(disposition) = choice {

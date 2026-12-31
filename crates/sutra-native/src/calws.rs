@@ -509,18 +509,7 @@ impl SutraApp {
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S3))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 24.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S3), |ui, pal| {
                         ui.set_width(width - tokens::S3 * 2.0);
                         ui.horizontal(|ui| {
                             ui.allocate_ui_with_layout(
@@ -565,6 +554,25 @@ impl SutraApp {
                                     let resp = ui
                                         .horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = tokens::S2;
+                                            let (icon_rect, _) = ui
+                                                .allocate_exact_size(
+                                                    egui::vec2(
+                                                        tokens::ICON_MD,
+                                                        tokens::ICON_MD,
+                                                    ),
+                                                    egui::Sense::hover(),
+                                                );
+                                            crate::icons::paint(
+                                                ui.painter(),
+                                                match item.action {
+                                                    CalAction::OpenEvent(_) => {
+                                                        crate::icons::Icon::Calendar
+                                                    }
+                                                    _ => crate::icons::Icon::ListTodo,
+                                                },
+                                                icon_rect,
+                                                pal.secondary,
+                                            );
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 0.0;
                                                 ui.label(
@@ -588,10 +596,12 @@ impl SutraApp {
                                         egui::Sense::click(),
                                     );
                                     if click.hovered() {
-                                        ui.painter().rect_stroke(
+                                        // Hover fill only, in the
+                                        // row's reserved rect.
+                                        ui.painter().rect_filled(
                                             resp.rect.expand2(egui::vec2(tokens::S1, 2.0)),
                                             tokens::RADIUS_CONTROL,
-                                            egui::Stroke::new(1.0, pal.border),
+                                            pal.hover,
                                         );
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
@@ -1358,11 +1368,12 @@ impl SutraApp {
                 if let Some(id) = &task_id {
                     let label = it.label.clone();
                     resp.context_menu(|ui| {
-                        if ui.button("Open").clicked() {
+                        if crate::components::menu_item(ui, &pal, crate::icons::Icon::ListTodo, "Open").clicked() {
                             actions.push(CalAction::OpenTask(id.clone()));
                             ui.close_menu();
                         }
-                        if ui.button("Delete to-do…").clicked() {
+                        crate::components::menu_divider(ui, &pal);
+                        if crate::components::menu_item_danger(ui, &pal, crate::icons::Icon::Trash, "Delete to-do…").clicked() {
                             actions.push(CalAction::DeleteTask(id.clone(), label.clone()));
                             ui.close_menu();
                         }
@@ -2184,18 +2195,7 @@ impl SutraApp {
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S2))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 24.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S2), |ui, pal| {
                         ui.set_width(width - tokens::S2 * 2.0);
                         ui.set_height(height - tokens::S2 * 2.0);
                         let list_out = egui::ScrollArea::vertical()
@@ -2223,13 +2223,55 @@ impl SutraApp {
                                             pal.hover,
                                         );
                                     }
+                                    crate::icons::paint(
+                                        ui.painter(),
+                                        crate::icons::Icon::Clock,
+                                        egui::Rect::from_center_size(
+                                            egui::pos2(
+                                                row.left()
+                                                    + tokens::S2
+                                                    + tokens::ICON_SM / 2.0,
+                                                row.center().y,
+                                            ),
+                                            egui::vec2(
+                                                tokens::ICON_SM,
+                                                tokens::ICON_SM,
+                                            ),
+                                        ),
+                                        pal.secondary,
+                                    );
                                     ui.painter().text(
-                                        egui::pos2(row.left() + tokens::S3, row.center().y),
+                                        egui::pos2(
+                                            row.left()
+                                                + tokens::S2
+                                                + tokens::ICON_SM
+                                                + tokens::S2,
+                                            row.center().y,
+                                        ),
                                         egui::Align2::LEFT_CENTER,
                                         label,
                                         tokens::TYPE_UI.font_id(),
                                         pal.text,
                                     );
+                                    if selected {
+                                        crate::icons::paint(
+                                            ui.painter(),
+                                            crate::icons::Icon::Check,
+                                            egui::Rect::from_center_size(
+                                                egui::pos2(
+                                                    row.right()
+                                                        - tokens::S2
+                                                        - tokens::ICON_SM / 2.0,
+                                                    row.center().y,
+                                                ),
+                                                egui::vec2(
+                                                    tokens::ICON_SM,
+                                                    tokens::ICON_SM,
+                                                ),
+                                            ),
+                                            pal.accent,
+                                        );
+                                    }
                                     if resp.clicked() {
                                         pick = Some(mins);
                                     }
@@ -2344,22 +2386,19 @@ impl SutraApp {
         let editing = self.ev_id.is_some();
 
         let (fade, rise) = crate::motion::popup_t(ctx, egui::Id::new("event_editor"));
+        crate::popup::scrim(ctx, "event_editor_scrim", (115.0 * fade) as u8);
         egui::Window::new("")
             .id(egui::Id::new("event_editor"))
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(500.0, 600.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6)),
-            )
+            .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S6), |ui, pal| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if editing { "Event" } else { "New event" })
@@ -2477,6 +2516,7 @@ impl SutraApp {
                             }
                         });
                     });
+                });
                 });
             });
 

@@ -519,8 +519,10 @@ impl SutraApp {
                         .as_deref()
                         .filter(|f| !f.is_empty())
                         .map(|f| f.to_string());
-                    components::more_menu_button(ui, &pal, "More actions", |ui| {
-                        if ui.button("New folder…").clicked() {
+                    components::more_menu_button(ui, &pal, "More actions", |ui, pal| {
+                        if components::menu_item(ui, pal, Icon::FolderPlus, "New folder…")
+                            .clicked()
+                        {
                             let parent =
                                 st.folder_filter.clone().unwrap_or_default();
                             st.dialog = Some(Dialog::NewFolder {
@@ -532,7 +534,14 @@ impl SutraApp {
                             ui.close_menu();
                         }
                         if let Some(folder) = &folder_selected {
-                            if ui.button("Rename folder…").clicked() {
+                            if components::menu_item(
+                                ui,
+                                pal,
+                                Icon::Pencil,
+                                "Rename folder…",
+                            )
+                            .clicked()
+                            {
                                 st.dialog = Some(Dialog::Rename {
                                     rel: folder.clone(),
                                     is_folder: true,
@@ -542,22 +551,34 @@ impl SutraApp {
                                 st.dialog_error = None;
                                 ui.close_menu();
                             }
-                            if ui.button("Delete folder…").clicked() {
+                        }
+                        components::menu_divider(ui, pal);
+                        if components::menu_item(ui, pal, Icon::Trash, "Trash").clicked() {
+                            st.show_trash = true;
+                            ui.close_menu();
+                        }
+                        if components::menu_item(ui, pal, Icon::Sync, "Refresh list")
+                            .clicked()
+                        {
+                            it.refresh = true;
+                            ui.close_menu();
+                        }
+                        if let Some(folder) = &folder_selected {
+                            components::menu_divider(ui, pal);
+                            if components::menu_item_danger(
+                                ui,
+                                pal,
+                                Icon::Trash,
+                                "Delete folder…",
+                            )
+                            .clicked()
+                            {
                                 st.dialog = Some(Dialog::DeleteFolder {
                                     rel: folder.clone(),
                                 });
                                 st.dialog_error = None;
                                 ui.close_menu();
                             }
-                        }
-                        ui.separator();
-                        if ui.button("Trash").clicked() {
-                            st.show_trash = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Refresh list").clicked() {
-                            it.refresh = true;
-                            ui.close_menu();
                         }
                     });
                 }
@@ -694,15 +715,14 @@ impl SutraApp {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 ui.label(RichText::new(format!("{} selected", st.checked.len())).size(tokens::TYPE_UI.size).color(pal.text));
                 let checked: Vec<String> = st.checked.iter().cloned().collect();
-                ui.menu_button("Move selected to…", |ui| {
+                components::popup_menu_button(ui, &pal, "Move selected to…", |ui, pal| {
                     let mut dests: Vec<(String, String)> = vec![(String::new(), "Vault root".to_string())];
                     for f in &st.folders {
                         dests.push((f.clone(), f.clone()));
                     }
                     for (dest, label) in dests {
-                        if ui.button(label).clicked() {
+                        if components::menu_item(ui, pal, Icon::Folder, &label).clicked() {
                             it.move_many = Some((checked.clone(), dest));
-                            ui.close_menu();
                         }
                     }
                 });
@@ -1165,7 +1185,9 @@ impl SutraApp {
                 resp.clone().on_hover_text(tip);
                 if let Some(folder) = value.clone().filter(|f| !f.is_empty()) {
                     resp.context_menu(|ui| {
-                        if ui.button("New subfolder…").clicked() {
+                        if components::menu_item(ui, pal, Icon::FolderPlus, "New subfolder…")
+                            .clicked()
+                        {
                             st.dialog = Some(Dialog::NewFolder {
                                 parent: folder.clone(),
                                 buf: String::new(),
@@ -1174,7 +1196,10 @@ impl SutraApp {
                             st.dialog_error = None;
                             ui.close_menu();
                         }
-                        if ui.button("Rename folder…").clicked() {
+                        components::menu_divider(ui, pal);
+                        if components::menu_item(ui, pal, Icon::Pencil, "Rename folder…")
+                            .clicked()
+                        {
                             st.dialog = Some(Dialog::Rename {
                                 rel: folder.clone(),
                                 is_folder: true,
@@ -1184,16 +1209,22 @@ impl SutraApp {
                             st.dialog_error = None;
                             ui.close_menu();
                         }
-                        if ui.button("Duplicate folder").clicked() {
+                        if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate folder")
+                            .clicked()
+                        {
                             it.duplicate = Some(folder.clone());
                             ui.close_menu();
                         }
-                        if ui.button("Change folder icon").clicked() {
+                        if components::menu_item(ui, pal, Icon::Sparkles, "Change folder icon")
+                            .clicked()
+                        {
                             it.change_folder_icon = Some(folder.clone());
                             ui.close_menu();
                         }
-                        ui.separator();
-                        if ui.button("Delete folder…").clicked() {
+                        components::menu_divider(ui, pal);
+                        if components::menu_item_danger(ui, pal, Icon::Trash, "Delete folder…")
+                            .clicked()
+                        {
                             st.dialog =
                                 Some(Dialog::DeleteFolder { rel: folder.clone() });
                             st.dialog_error = None;
@@ -1600,18 +1631,23 @@ impl SutraApp {
                 let is_pinned = pinned.contains(&rel);
                 let folders = folders.clone();
                 resp.context_menu(|ui| {
-                    if ui.button("Open").clicked() {
+                    if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
                         it.open_note = Some(rel.clone());
                         ui.close_menu();
                     }
-                    if ui
-                        .button(if is_pinned { "Unpin" } else { "Pin" })
-                        .clicked()
+                    if components::menu_item(
+                        ui,
+                        pal,
+                        Icon::Pin,
+                        if is_pinned { "Unpin" } else { "Pin" },
+                    )
+                    .clicked()
                     {
                         it.pin_toggle = Some(rel.clone());
                         ui.close_menu();
                     }
-                    if ui.button("Rename…").clicked() {
+                    components::menu_divider(ui, pal);
+                    if components::menu_item(ui, pal, Icon::Pencil, "Rename…").clicked() {
                         st.dialog = Some(Dialog::Rename {
                             rel: rel.clone(),
                             is_folder: false,
@@ -1622,47 +1658,67 @@ impl SutraApp {
                         ui.close_menu();
                     }
                     let current_folder = folder_of(&rel).to_string();
-                    ui.menu_button("Move to…", |ui| {
+                    components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
                         egui::ScrollArea::vertical()
                             .id_salt(("all_notes_move", &rel))
                             .max_height(320.0)
                             .show(ui, |ui| {
-                                let mut dests: Vec<(String, String)> =
-                                    vec![(String::new(), "Vault root".to_string())];
-                                for f in &folders {
-                                    dests.push((f.clone(), f.clone()));
-                                }
-                                for (dest, label) in dests {
-                                    let here = dest == current_folder;
-                                    if components::check_menu_button(
-                                        ui, pal, here, &label, !here,
-                                    )
-                                    .clicked()
-                                    {
-                                        it.move_note = Some((rel.clone(), dest));
-                                        ui.close_menu();
-                                    }
-                                }
+                                ui.with_layout(
+                                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                                    |ui| {
+                                        let mut dests: Vec<(String, String)> =
+                                            vec![(String::new(), "Vault root".to_string())];
+                                        for f in &folders {
+                                            dests.push((f.clone(), f.clone()));
+                                        }
+                                        for (dest, label) in dests {
+                                            let here = dest == current_folder;
+                                            if components::check_menu_button(
+                                                ui,
+                                                pal,
+                                                Icon::Folder,
+                                                here,
+                                                &label,
+                                                !here,
+                                            )
+                                            .clicked()
+                                            {
+                                                it.move_note =
+                                                    Some((rel.clone(), dest));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    },
+                                );
                             });
                     });
-                    if ui.button("Duplicate").clicked() {
+                    if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
                         it.duplicate = Some(rel.clone());
                         ui.close_menu();
                     }
-                    if ui.button("Export a copy as .md").clicked() {
+                    if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
+                        .clicked()
+                    {
                         it.export = Some(rel.clone());
                         ui.close_menu();
                     }
-                    if ui.button("Local graph").clicked() {
+                    if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
                         it.local_graph = Some(rel.clone());
                         ui.close_menu();
                     }
-                    if ui.button("Select for move/delete (Ctrl+click)").clicked() {
+                    if components::menu_item(
+                        ui,
+                        pal,
+                        Icon::ListChecks,
+                        "Select for move/delete (Ctrl+click)",
+                    )
+                    .clicked()
+                    {
                         st.checked.insert(rel.clone());
                         ui.close_menu();
                     }
-                    ui.separator();
-                    if ui.button("Delete…").clicked() {
+                    components::menu_divider(ui, pal);
+                    if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
                         st.dialog = Some(Dialog::DeleteNote { rel: rel.clone() });
                         st.dialog_error = None;
                         ui.close_menu();
@@ -1988,16 +2044,11 @@ impl SutraApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, rise))
             .fixed_size(egui::vec2(420.0, 0.0))
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.elevated)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(tokens::RADIUS_CARD)
-                    .inner_margin(egui::Margin::same(tokens::S6)),
-            )
+            .frame(egui::Frame::none())
             .open(&mut open)
             .show(ui.ctx(), |ui| {
                 ui.set_opacity(fade);
+                crate::popup::popup_frame(ui, pal, egui::Margin::same(tokens::S6), |ui, pal| {
                 ui.label(
                     RichText::new(title)
                         .size(tokens::TYPE_H3.size)
@@ -2055,6 +2106,7 @@ impl SutraApp {
                             }
                         },
                     );
+                });
                 });
             });
         if submit {

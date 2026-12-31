@@ -1249,11 +1249,14 @@ impl SutraApp {
             }
             let rel_owned = rel.to_string();
             resp.context_menu(|ui| {
-                if ui.button("Change cover").clicked() {
+                if components::menu_item(ui, &pal, Icon::Image, "Change cover").clicked() {
                     self.open_cover_picker(&rel_owned);
                     ui.close_menu();
                 }
-                if ui.button("Remove cover").clicked() {
+                components::menu_divider(ui, &pal);
+                if components::menu_item_danger(ui, &pal, Icon::Trash, "Remove cover")
+                    .clicked()
+                {
                     self.apply_cover(&rel_owned, None);
                     ui.close_menu();
                 }
@@ -1312,11 +1315,14 @@ impl SutraApp {
             }
             let rel_owned = rel.to_string();
             resp.context_menu(|ui| {
-                if ui.button("Change icon").clicked() {
+                if components::menu_item(ui, &pal, Icon::Sparkles, "Change icon").clicked() {
                     self.open_icon_picker(IconTarget::Note(rel_owned.clone()));
                     ui.close_menu();
                 }
-                if ui.button("Remove icon").clicked() {
+                components::menu_divider(ui, &pal);
+                if components::menu_item_danger(ui, &pal, Icon::Trash, "Remove icon")
+                    .clicked()
+                {
                     self.apply_icon(&IconTarget::Note(rel_owned.clone()), None);
                     ui.close_menu();
                 }
@@ -1454,7 +1460,7 @@ fn picker_modal(
     ctx: &egui::Context,
     pal: &Palette,
     id: &str,
-    body: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui, &Palette),
 ) -> bool {
     let screen = ctx.screen_rect();
     ctx.layer_painter(egui::LayerId::new(
@@ -1472,22 +1478,11 @@ fn picker_modal(
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(pal.elevated)
-                .stroke(Stroke::new(1.0, pal.border))
-                .rounding(tokens::RADIUS_CARD)
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 12.0),
-                    blur: 32.0,
-                    spread: 0.0,
-                    color: egui::Color32::from_black_alpha(110),
-                })
-                .inner_margin(egui::Margin::same(tokens::S4))
-                .show(ui, |ui| {
+            crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S4), |ui, pal| {
                     ui.set_width(width - tokens::S4 * 2.0);
                     ui.set_height(height - tokens::S4 * 2.0);
                     ui.spacing_mut().item_spacing.y = tokens::S2;
-                    body(ui);
+                    body(ui, pal);
                 });
         });
     let pressed_outside = ctx.input(|i| {
@@ -1530,7 +1525,7 @@ impl SutraApp {
         let mut apply: Option<Option<String>> = None;
         let mut upload = false;
         let mut close = false;
-        let dismiss = picker_modal(ctx, &pal, "icon_picker", |ui| {
+        let dismiss = picker_modal(ctx, &pal, "icon_picker", |ui, pal| {
             if picker_title(ui, &pal, "Icon") {
                 close = true;
             }
@@ -1932,7 +1927,7 @@ impl SutraApp {
         let mut apply: Option<Option<String>> = None;
         let mut upload = false;
         let mut close = false;
-        let dismiss = picker_modal(ctx, &pal, "cover_picker", |ui| {
+        let dismiss = picker_modal(ctx, &pal, "cover_picker", |ui, pal| {
             if picker_title(ui, &pal, "Cover") {
                 close = true;
             }

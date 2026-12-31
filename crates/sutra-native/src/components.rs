@@ -618,29 +618,332 @@ pub fn filter_chip_icon(
     resp
 }
 
-/// Context-menu row with a Lucide check mark slot (icon
-/// refresh: replaces the text "✓" prefix). The slot is
-/// always reserved so labels share one left edge.
+// ---------------------------------------------------------------------------
+// Grouped menus (Polish Part 3): an icon on every item,
+// dividers between groups (open/pin; edit/move/duplicate;
+// destructive last in the warning colour), no box around
+// each item — hover/focus change fill colour only, in a
+// fixed ROW_H slot, so nothing ever shifts.
+// ---------------------------------------------------------------------------
+
+/// What a menu row reports: clicked (mouse, or Enter/Space
+/// while focused). Call sites read `.clicked()` as before.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MenuResponse {
+    clicked: bool,
+}
+
+impl MenuResponse {
+    pub fn clicked(&self) -> bool {
+        self.clicked
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MenuRowOpts {
+    danger: bool,
+    checked: Option<bool>,
+    enabled: bool,
+    submenu: bool,
+}
+
+impl Default for MenuRowOpts {
+    fn default() -> Self {
+        MenuRowOpts { danger: false, checked: None, enabled: true, submenu: false }
+    }
+}
+
+/// Hover/selected fills stepped from the popup surface, so a
+/// menu row matches the themed surface it sits on (native
+/// egui menu frame or own frosted popup alike).
+fn menu_fills(ui: &Ui, pal: &Palette) -> (Color32, Color32) {
+    match crate::popup::of(ui.ctx()) {
+        Some(theme) => {
+            let surface = crate::popup::composite(
+                theme.surface,
+                if theme.dark { tokens::color::CANVAS } else { tokens::color::IVORY },
+            );
+            (
+                crate::popup::blend(surface, pal.text, 0.11),
+                crate::popup::blend(surface, pal.text, 0.15),
+            )
+        }
+        None => (pal.hover, pal.accent_bg),
+    }
+}
+
+fn menu_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    opts: MenuRowOpts,
+) -> (MenuResponse, Rect) {
+    let font = tokens::TYPE_UI.font_id();
+    let label_w = ui
+        .fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), pal.text))
+        .size()
+        .x;
+    // Reserve every slot up front: icon, label, and the
+    // check/chevron slot when this row kind has one.
+    let tail_w = if opts.checked.is_some() || opts.submenu {
+        tokens::S2 + crate::icons::ICON_SM
+    } else {
+        0.0
+    };
+    let desired_w =
+        tokens::S2 + ICON_MD + tokens::S2 + label_w + tail_w + tokens::S2;
+    // Fill a real menu's width, but hug content in a free Area
+    // (submenu / ... popup), whose available width is the screen.
+    let avail = ui.available_width();
+    let width = if avail > 420.0 {
+        desired_w.max(200.0)
+    } else {
+        avail.max(desired_w)
+    };
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, tokens::ROW_H),
+        if opts.enabled { Sense::click() } else { Sense::hover() },
+    );
+    let (hover_fill, selected_fill) = menu_fills(ui, pal);
+    let selected = opts.checked == Some(true);
+    if selected {
+        ui.painter().rect_filled(rect, tokens::RADIUS_CONTROL, selected_fill);
+    } else if opts.enabled && resp.hovered() {
+        let t = motion::hover_t(ui, resp.id, true);
+        ui.painter().rect_filled(
+            rect,
+            tokens::RADIUS_CONTROL,
+            motion::lerp(Color32::TRANSPARENT, hover_fill, t),
+        );
+    } else {
+        let _ = motion::hover_t(ui, resp.id, false);
+    }
+    if resp.has_focus() {
+        // Focus ring inside the reserved row: colour only.
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            tokens::RADIUS_CONTROL,
+            Stroke::new(1.5, pal.accent),
+        );
+    }
+    let dim = if opts.enabled { 1.0 } else { 0.4 };
+    let text_color = if opts.danger {
+        pal.error
+    } else if resp.hovered() && opts.enabled {
+        pal.text
+    } else {
+        pal.secondary
+    }
+    .gamma_multiply(dim);
+    let icon_color = if opts.danger { pal.error } else { pal.secondary }.gamma_multiply(dim);
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + tokens::S2 + ICON_MD / 2.0, rect.center().y),
+        egui::vec2(ICON_MD, ICON_MD),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, icon_color);
+    let label_x = rect.left() + tokens::S2 + ICON_MD + tokens::S2;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: text_color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = (rect.right() - tokens::S2 - tail_w - label_x).max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(label_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text_color,
+    );
+    if opts.checked == Some(true) || opts.submenu {
+        let tail_icon = if opts.submenu { Icon::ChevronRight } else { Icon::Check };
+        let tail_rect = Rect::from_center_size(
+            egui::pos2(
+                rect.right() - tokens::S2 - crate::icons::ICON_SM / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+        );
+        icons::paint(
+            ui.painter(),
+            tail_icon,
+            tail_rect,
+            if opts.submenu { pal.secondary } else { pal.accent }.gamma_multiply(dim),
+        );
+    }
+    if opts.enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let keyboard = resp.has_focus()
+        && ui.input(|i| {
+            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+        });
+    (
+        MenuResponse { clicked: opts.enabled && (resp.clicked() || keyboard) },
+        rect,
+    )
+}
+
+/// One menu item: icon + label, no box, hover fill only.
+pub fn menu_item(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str) -> MenuResponse {
+    menu_row(ui, pal, icon, label, MenuRowOpts::default()).0
+}
+
+/// Destructive menu item: warning colour, grouped last.
+pub fn menu_item_danger(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str) -> MenuResponse {
+    menu_row(
+        ui,
+        pal,
+        icon,
+        label,
+        MenuRowOpts { danger: true, ..Default::default() },
+    )
+    .0
+}
+
+/// Choice row (move destination, colour, dropdown option):
+/// icon + label + a reserved check slot for the current one.
 pub fn check_menu_button(
     ui: &mut Ui,
     pal: &Palette,
+    icon: Icon,
     checked: bool,
     label: &str,
     enabled: bool,
-) -> Response {
-    let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = tokens::S1;
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
-            Sense::hover(),
-        );
-        if checked {
-            icons::paint(ui.painter(), Icon::Check, rect, pal.accent);
+) -> MenuResponse {
+    menu_row(
+        ui,
+        pal,
+        icon,
+        label,
+        MenuRowOpts { checked: Some(checked), enabled, ..Default::default() },
+    )
+    .0
+}
+
+/// Divider between menu groups: a soft line in a fixed slot.
+pub fn menu_divider(ui: &mut Ui, pal: &Palette) {
+    // Same hug rule as menu rows in a free Area.
+    let avail = ui.available_width();
+    let width = if avail > 420.0 { 200.0 } else { avail };
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, tokens::S2 + 1.0),
+        Sense::hover(),
+    );
+    let color = crate::popup::of(ui.ctx())
+        .map(|t| t.border)
+        .unwrap_or(pal.border);
+    ui.painter().hline(
+        (rect.left() + tokens::S2)..=(rect.right() - tokens::S2),
+        rect.center().y,
+        Stroke::new(1.0, color),
+    );
+}
+
+/// Submenu row (Move to…, Colour): icon + label + chevron,
+/// opening its own frosted popup beside the row on hover.
+/// Trigger + gap + popup are one hover area with the shared
+/// ~300ms close delay; choosing an item closes it (and the
+/// parent menu, via the item's `ui.close_menu()`).
+pub fn submenu_item<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    icon: Icon,
+    label: &str,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    #[derive(Clone, Default)]
+    struct SubState {
+        open: Option<egui::Id>,
+        popup: HoverPopup,
+        size: egui::Vec2,
+        last_seen: f64,
+    }
+    let key = egui::Id::new("lifeos_submenu_state");
+    let mut state: SubState = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+    let now = ui.input(|i| i.time);
+    if now > state.last_seen + 0.5 {
+        // Parent menu was closed since this row last drew:
+        // never reopen with a stale submenu showing.
+        state.open = None;
+        state.popup = HoverPopup::default();
+    }
+    state.last_seen = now;
+    state.popup.tick(now);
+    if !state.popup.open {
+        state.open = None;
+    }
+    let (_, row) = menu_row(
+        ui,
+        pal,
+        icon,
+        label,
+        MenuRowOpts { submenu: true, ..Default::default() },
+    );
+    let row_id = ui.id().with(("submenu", label));
+    let pointer = ui.ctx().pointer_latest_pos();
+    let on_row = pointer.is_some_and(|p| row.contains(p));
+    if on_row {
+        state.open = Some(row_id);
+        state.popup.trigger_hovered();
+    }
+    let mut result = None;
+    if state.open == Some(row_id) && state.popup.open {
+        let screen = ui.ctx().screen_rect();
+        let size = if state.size.x > 0.0 { state.size } else { egui::vec2(220.0, 160.0) };
+        let mut x = row.right() + tokens::S1;
+        if x + size.x > screen.right() - tokens::S2 {
+            x = row.left() - size.x - tokens::S1;
         }
-        clicked = Some(ui.add_enabled(enabled, egui::Button::new(label)));
-    });
-    clicked.expect("menu row drawn")
+        let y = (row.top() - tokens::S1).clamp(
+            screen.top() + tokens::S2,
+            (screen.bottom() - tokens::S2 - size.y).max(screen.top() + tokens::S2),
+        );
+        let area = egui::Area::new(row_id.with("popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(x, y))
+            .constrain_to(screen.shrink(tokens::S2))
+            .show(ui.ctx(), |ui| {
+                crate::popup::popup_frame(ui, pal, egui::Margin::same(tokens::S1), |ui, pal| {
+                    ui.set_min_width(200.0);
+                    ui.with_layout(
+                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                        |ui| body(ui, pal),
+                    )
+                    .inner
+                })
+                .inner
+            });
+        state.size = area.response.rect.size();
+        result = Some(area.inner);
+        let zone = row.union(area.response.rect);
+        if pointer.is_some_and(|p| zone.contains(p)) {
+            state.popup.pointer_inside();
+        } else if state.popup.pointer_outside(now) {
+            ui.ctx()
+                .request_repaint_after_secs(tokens::POPUP_CLOSE_DELAY_SECS as f32);
+        }
+        let released_inside = ui.ctx().input(|i| {
+            i.pointer.any_released()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| area.response.rect.contains(p))
+        });
+        if released_inside || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.popup.close();
+            state.open = None;
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, state));
+    result
 }
 
 /// Leading icon slot inside a filter chip rect.
@@ -722,26 +1025,186 @@ pub fn text_input_font(
     out.inner
 }
 
-/// The one shared dropdown: CONTROL_H high, CONTROL_PAD_X side
-/// padding, RADIUS_CONTROL, TYPE_UI text — the same box as a
-/// secondary button, with a chevron. Wraps egui's ComboBox but
-/// pins every metric from tokens (theme.rs sets interact_size
-/// and button_padding to match, so the popup rows are 32 too).
+/// The one shared dropdown: CONTROL_H high, CONTROL_PAD_X
+/// side padding, RADIUS_CONTROL, TYPE_UI text — the same box
+/// as a secondary button, with a chevron in a reserved slot.
+/// Polish Part 3: own frosted popup (egui's ComboBox frame
+/// cannot crop the blurred background), choice rows are
+/// `check_menu_button`s with icons. Opens below, or above
+/// near the bottom edge; Esc/outside press/choosing closes.
+/// Registered as an egui popup so Settings/drawer outside-
+/// click and Esc handling treat it as the top layer.
 pub fn dropdown<R>(
     ui: &mut Ui,
     pal: &Palette,
     id_salt: impl std::hash::Hash,
     shown: &str,
     width: f32,
-    body: impl FnOnce(&mut Ui) -> R,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> Option<R> {
-    let _ = pal;
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(egui::RichText::new(shown).size(tokens::TYPE_UI.size))
-        .width(width)
-        .height(320.0)
-        .show_ui(ui, body)
-        .inner
+    let id = ui.id().with(("lifeos_dropdown", id_salt));
+    let open_key = egui::Id::new("lifeos_dropdown_open");
+    let size_key = id.with("popup_size");
+    let mut open_id: Option<egui::Id> =
+        ui.ctx().data(|d| d.get_temp(open_key)).unwrap_or(None);
+    let is_open = open_id == Some(id);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(width, tokens::CONTROL_H), Sense::click());
+    let fill = if is_open {
+        pal.accent_bg
+    } else {
+        motion::lerp(
+            pal.surface,
+            pal.hover,
+            motion::hover_t(ui, resp.id, resp.hovered()),
+        )
+    };
+    ui.painter().rect(
+        rect,
+        tokens::RADIUS_CONTROL,
+        fill,
+        Stroke::new(1.0, pal.border),
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            tokens::RADIUS_CONTROL,
+            Stroke::new(1.5, pal.accent),
+        );
+    }
+    let chevron_slot = tokens::S2 + crate::icons::ICON_SM;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        shown,
+        0.0,
+        egui::TextFormat {
+            font_id: tokens::TYPE_UI.font_id(),
+            line_height: Some(tokens::TYPE_UI.line_height),
+            color: pal.text,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width =
+        (rect.width() - tokens::CONTROL_PAD_X - chevron_slot - tokens::S2).max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + tokens::CONTROL_PAD_X,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        pal.text,
+    );
+    icons::paint(
+        ui.painter(),
+        Icon::ChevronDown,
+        Rect::from_center_size(
+            egui::pos2(
+                rect.right() - tokens::S2 - crate::icons::ICON_SM / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(crate::icons::ICON_SM, crate::icons::ICON_SM),
+        ),
+        pal.secondary,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let keyboard = resp.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    if resp.clicked() || keyboard {
+        open_id = if is_open { None } else { Some(id) };
+        ui.ctx().data_mut(|d| d.insert_temp(open_key, open_id));
+        ui.ctx().memory_mut(|m| {
+            if open_id.is_some() {
+                m.open_popup(id);
+            } else {
+                m.close_popup();
+            }
+        });
+        if open_id.is_none() {
+            return None;
+        }
+    }
+    if open_id != Some(id) {
+        return None;
+    }
+    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.ctx().data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+        ui.ctx().memory_mut(|m| m.close_popup());
+        return None;
+    }
+    let screen = ui.ctx().screen_rect();
+    let last_size: egui::Vec2 = ui
+        .ctx()
+        .data(|d| d.get_temp(size_key))
+        .unwrap_or(egui::vec2(width.max(200.0), 160.0));
+    let popup_w = width.max(200.0).min(screen.width() - 2.0 * tokens::S2);
+    let x = rect
+        .left()
+        .clamp(screen.left() + tokens::S2, (screen.right() - tokens::S2 - popup_w).max(screen.left() + tokens::S2));
+    let mut y = rect.bottom() + tokens::S1;
+    if y + last_size.y > screen.bottom() - tokens::S2 {
+        y = (rect.top() - tokens::S1 - last_size.y).max(screen.top() + tokens::S2);
+    }
+    let area = egui::Area::new(id.with("popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(x, y))
+        .constrain_to(screen.shrink(tokens::S2))
+        .show(ui.ctx(), |ui| {
+            crate::popup::popup_frame(ui, pal, egui::Margin::same(tokens::S1), |ui, pal| {
+                ui.set_width(popup_w - 2.0 * tokens::S1);
+                egui::ScrollArea::vertical()
+                    .id_salt(id.with("scroll"))
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.with_layout(
+                            egui::Layout::top_down_justified(egui::Align::LEFT),
+                            |ui| body(ui, pal),
+                        )
+                        .inner
+                    })
+                    .inner
+            })
+            .inner
+        });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(size_key, area.response.rect.size()));
+    let (pressed_outside, released_inside) = ui.ctx().input(|i| {
+        let pos = i.pointer.interact_pos();
+        (
+            i.pointer.any_pressed()
+                && pos.is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p)),
+            i.pointer.any_released()
+                && pos.is_some_and(|p| area.response.rect.contains(p)),
+        )
+    });
+    if pressed_outside || released_inside {
+        ui.ctx().data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+        ui.ctx().memory_mut(|m| m.close_popup());
+    }
+    Some(area.inner)
+}
+
+/// Toolbar button opening a grouped menu below it (bulk
+/// Move to…): secondary-button box, chevron slot reserved,
+/// same frosted popup as `dropdown`.
+pub fn popup_menu_button<R>(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
+) -> Option<R> {
+    let label_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(label.to_string(), tokens::TYPE_UI.font_id(), pal.text)
+        })
+        .size()
+        .x;
+    let width = label_w + 2.0 * tokens::CONTROL_PAD_X + tokens::S2 + crate::icons::ICON_SM;
+    dropdown(ui, pal, ("popup_menu", label), label, width, body)
 }
 
 /// Paint the shared checkbox box (16 visual, RADIUS_CHIP) at
@@ -1477,15 +1940,17 @@ fn task_row_impl(
         }
     }
     row_resp.context_menu(|ui| {
-        if ui.button("Open").clicked() {
+        if menu_item(ui, pal, Icon::ListTodo, "Open").clicked() {
             action.open = true;
             ui.close_menu();
         }
-        if ui.button("Duplicate").clicked() {
+        menu_divider(ui, pal);
+        if menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
             action.duplicate = true;
             ui.close_menu();
         }
-        if ui.button("Delete to-do…").clicked() {
+        menu_divider(ui, pal);
+        if menu_item_danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
             action.delete = true;
             ui.close_menu();
         }
@@ -1527,7 +1992,7 @@ pub fn more_menu_button<R>(
     ui: &mut Ui,
     pal: &Palette,
     tooltip: &str,
-    body: impl FnOnce(&mut Ui) -> R,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> Option<R> {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
@@ -1577,22 +2042,11 @@ pub fn more_menu_button<R>(
         .fixed_pos(pos)
         .constrain_to(screen.shrink(tokens::S2))
         .show(ui.ctx(), |ui| {
-            egui::Frame::none()
-                .fill(pal.elevated)
-                .stroke(Stroke::new(1.0, pal.border))
-                .rounding(tokens::RADIUS_CARD)
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 6.0),
-                    blur: 18.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(90),
-                })
-                .inner_margin(egui::Margin::same(tokens::S1))
-                .show(ui, |ui| {
+            crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S1), |ui, pal| {
                     ui.set_min_width(176.0);
                     ui.with_layout(
-                        egui::Layout::top_down_justified(egui::Align::LEFT),
-                        body,
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| body(ui, pal),
                     )
                     .inner
                 })
@@ -1658,18 +2112,7 @@ pub fn undo_toast(
         ))
         .show(ctx, |ui| {
             ui.set_opacity(fade);
-            egui::Frame::none()
-                .fill(pal.elevated)
-                .stroke(Stroke::new(1.0, pal.border))
-                .rounding(tokens::RADIUS_CARD)
-                .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2))
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 8.0),
-                    blur: 24.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(110),
-                })
-                .show(ui, |ui| {
+            crate::popup::popup_frame(ui, &pal, egui::Margin::symmetric(tokens::S3, tokens::S2), |ui, pal| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         ui.label(

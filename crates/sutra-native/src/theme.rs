@@ -302,9 +302,20 @@ pub fn paint_glass_backdrop(ctx: &egui::Context) {
 const R: Rounding = Rounding::same(R_SM);
 
 /// `custom_bg`: a custom background paints behind the panels, so
-/// panel/scroll fills go transparent and it shows through. Cards,
-/// popovers and inputs keep opaque surface/elevated/well fills.
-pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg: bool) {
+/// panel/scroll fills go transparent and it shows through. Cards
+/// and inputs keep opaque surface/elevated/well fills; popups
+/// follow the chosen background (Polish Part 3, `popup.rs`).
+/// egui-native popups (context menus, tooltips) are painted by
+/// egui itself from these visuals, so they take the popup
+/// theme's opaque tinted surface, soft border/shadow and 12px
+/// radius; own popups draw the frosted crop instead.
+pub fn apply(
+    ctx: &egui::Context,
+    appearance: Appearance,
+    p: Palette,
+    custom_bg: bool,
+    popup: &crate::popup::PopupTheme,
+) {
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::new("sutra_appearance"), appearance);
         d.insert_temp(egui::Id::new("sutra_palette"), p);
@@ -312,7 +323,7 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg:
     let dark = p.dark;
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = if p.glass || custom_bg { Color32::TRANSPARENT } else { p.bg };
-    v.window_fill = p.elevated;
+    v.window_fill = popup.surface;
     // egui's ScrollArea paints extreme_bg_color behind its content: in
     // glass mode that must stay translucent or every scroll region
     // turns opaque white; over a custom background it is clear.
@@ -333,9 +344,11 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg:
     };
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
-    v.window_stroke = Stroke::new(1.0, p.border);
+    v.window_stroke = Stroke::new(1.0, popup.border);
     v.window_rounding = Rounding::same(R_LG);
     v.menu_rounding = Rounding::same(R_MD);
+    v.popup_shadow = popup.shadow;
+    v.window_shadow = popup.shadow;
 
     // Inactive widgets: flat surface, hairline border.
     v.widgets.inactive.bg_fill = p.surface;
@@ -382,5 +395,11 @@ pub fn apply(ctx: &egui::Context, appearance: Appearance, p: Palette, custom_bg:
     );
     style.spacing.indent = S4;
     style.spacing.interact_size = egui::vec2(40.0, tokens::CONTROL_H);
+    // Grouped menus (Polish Part 3): a menu is as wide as its
+    // longest icon+label row (components::menu_item measures),
+    // never egui's 400px default; 4px frame margin so the
+    // hover fill sits inside the 12px radius.
+    style.spacing.menu_width = 200.0;
+    style.spacing.menu_margin = egui::Margin::same(tokens::S1);
     ctx.set_style(style);
 }
