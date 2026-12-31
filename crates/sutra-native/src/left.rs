@@ -118,10 +118,11 @@ fn recent_notes(
     out
 }
 
-/// Section label: small muted text on the icon edge, no box.
+/// Section label: 11px meta text on the icon edge, no box,
+/// one compact row tall.
 fn section_label(ui: &mut egui::Ui, pal: &crate::theme::Palette, label: &str) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), tokens::S6),
+        egui::vec2(ui.available_width(), tokens::ROW_H),
         egui::Sense::hover(),
     );
     ui.painter().text(
@@ -133,7 +134,7 @@ fn section_label(ui: &mut egui::Ui, pal: &crate::theme::Palette, label: &str) {
     );
 }
 
-/// One 32px row: icon on the shared left edge (S2), text at
+/// One 28px row: icon on the shared left edge (S2), text at
 /// S8. Active = warm fill + cream text + clay bar at the
 /// left edge (shape, not colour alone).
 fn row_shell(
@@ -190,7 +191,7 @@ fn row_text(
     active: bool,
 ) {
     let text_x = rect.left() + tokens::S8;
-    let avail = (rect.right() - text_x - tokens::S2).max(20.0);
+    let avail = (rect.right() - text_x - tokens::COMPACT_ICON_BTN - tokens::S1).max(20.0); // ⋮ slot reserved
     let color = if active || resp.hovered() {
         pal.text
     } else {
@@ -279,122 +280,155 @@ fn note_row(
         return;
     }
     row_text(ui, pal, rect, &resp, &stem_of(rel), active);
-    if resp.clicked() {
+    if resp.clicked()
+        && !resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| pos.x >= rect.right() - tokens::COMPACT_ICON_BTN)
+    {
         it.go = Some(TabView::Note(rel.to_string()));
     }
     let rel_owned = rel.to_string();
     let folders_owned: Vec<String> = folders.to_vec();
     resp.context_menu(|ui| {
-        // Grouped (Polish Part 3): open/pin; edit/move/
-        // duplicate; destructive last in warning colour.
-        if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
-            it.go = Some(TabView::Note(rel_owned.clone()));
-            ui.close_menu();
-        }
-        if components::menu_item(
-            ui,
-            pal,
-            Icon::Pin,
-            if is_pinned { "Unpin" } else { "Pin" },
-        )
-        .clicked()
-        {
-            it.pin_toggle = Some(rel_owned.clone());
-            ui.close_menu();
-        }
-        components::menu_divider(ui, pal);
-        if components::menu_item(ui, pal, Icon::Pencil, "Rename").clicked() {
-            it.start_rename = Some(rel_owned.clone());
-            ui.close_menu();
-        }
-        // Move = folder picker. vault_move refuses a name
-        // clash, so a move never overwrites.
-        let current_folder = rel_owned
-            .rsplit_once('/')
-            .map(|(d, _)| d.to_string())
-            .unwrap_or_default();
-        components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
-            egui::ScrollArea::vertical()
-                .id_salt(("move_picker", &rel_owned))
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    ui.with_layout(
-                        egui::Layout::top_down_justified(egui::Align::LEFT),
-                        |ui| {
-                            let mut dests: Vec<(String, String)> =
-                                vec![(String::new(), "Vault root".to_string())];
-                            for f in &folders_owned {
-                                dests.push((f.clone(), f.clone()));
-                            }
-                            for (dest, label) in dests {
-                                let here = dest == current_folder;
-                                if components::check_menu_button(
-                                    ui,
-                                    pal,
-                                    Icon::Folder,
-                                    here,
-                                    &label,
-                                    !here,
-                                )
-                                .clicked()
-                                {
-                                    it.move_entry =
-                                        Some((rel_owned.clone(), dest));
-                                    ui.close_menu();
-                                }
-                            }
-                        },
-                    );
-                });
-        });
-        if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
-            it.duplicate = Some(rel_owned.clone());
-            ui.close_menu();
-        }
-        if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
-            .clicked()
-        {
-            it.export = Some(rel_owned.clone());
-            ui.close_menu();
-        }
-        if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
-            it.local_graph = Some(rel_owned.clone());
-            ui.close_menu();
-        }
-        if components::menu_item(ui, pal, Icon::Sparkles, "Change icon").clicked() {
-            it.change_icon =
-                Some(crate::app::IconTarget::Note(rel_owned.clone()));
-            ui.close_menu();
-        }
-        if is_pinned {
-            if components::menu_item(ui, pal, Icon::ArrowUp, "Move pin up").clicked() {
-                it.pin_move = Some((rel_owned.clone(), -1));
-                ui.close_menu();
-            }
-            if components::menu_item(ui, pal, Icon::ArrowDown, "Move pin down")
-                .clicked()
-            {
-                it.pin_move = Some((rel_owned.clone(), 1));
-                ui.close_menu();
-            }
-        } else {
-            if components::menu_item(ui, pal, Icon::EyeOff, "Remove from Recent")
-                .clicked()
-            {
-                it.remove_recent = Some(rel_owned.clone());
-                ui.close_menu();
-            }
-            if components::menu_item(ui, pal, Icon::List, "Clear Recent").clicked() {
-                it.clear_recent = true;
-                ui.close_menu();
-            }
-        }
-        components::menu_divider(ui, pal);
-        if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
-            it.delete_confirm = Some(rel_owned.clone());
-            ui.close_menu();
-        }
+        note_menu_items(ui, pal, &rel_owned, is_pinned, &folders_owned, it);
     });
+    // Row ⋮ (Pass 2): reserved slot, glyph on hover/active.
+    let menu_rect = Rect::from_min_size(
+        egui::pos2(rect.right() - tokens::COMPACT_ICON_BTN, rect.top()),
+        egui::vec2(tokens::COMPACT_ICON_BTN, tokens::COMPACT_ICON_BTN),
+    );
+    components::more_menu_button_at(
+        ui,
+        pal,
+        menu_rect,
+        ("sidebar_note", rel),
+        "Note actions",
+        active || resp.hovered(),
+        |ui, pal| note_menu_items(ui, pal, &rel_owned, is_pinned, &folders_owned, it),
+    );
+}
+
+/// Sidebar note menu items, shared by right-click and the
+/// row ⋮ (Pass 2): grouped, destructive last.
+#[allow(clippy::too_many_arguments)]
+fn note_menu_items(
+    ui: &mut egui::Ui,
+    pal: &crate::theme::Palette,
+    rel_owned: &str,
+    is_pinned: bool,
+    folders_owned: &[String],
+    it: &mut Intents,
+) {
+
+// Grouped (Polish Part 3): open/pin; edit/move/
+// duplicate; destructive last in warning colour.
+if components::menu_item(ui, pal, Icon::Page, "Open").clicked() {
+    it.go = Some(TabView::Note(rel_owned.to_string()));
+    ui.close_menu();
+}
+if components::menu_item(
+    ui,
+    pal,
+    Icon::Pin,
+    if is_pinned { "Unpin" } else { "Pin" },
+)
+.clicked()
+{
+    it.pin_toggle = Some(rel_owned.to_string());
+    ui.close_menu();
+}
+components::menu_divider(ui, pal);
+if components::menu_item(ui, pal, Icon::Pencil, "Rename").clicked() {
+    it.start_rename = Some(rel_owned.to_string());
+    ui.close_menu();
+}
+// Move = folder picker. vault_move refuses a name
+// clash, so a move never overwrites.
+let current_folder = rel_owned
+    .rsplit_once('/')
+    .map(|(d, _)| d.to_string())
+    .unwrap_or_default();
+components::submenu_item(ui, pal, Icon::Folder, "Move to…", |ui, pal| {
+    egui::ScrollArea::vertical()
+        .id_salt(("move_picker", &rel_owned))
+        .max_height(320.0)
+        .show(ui, |ui| {
+            ui.with_layout(
+                egui::Layout::top_down_justified(egui::Align::LEFT),
+                |ui| {
+                    let mut dests: Vec<(String, String)> =
+                        vec![(String::new(), "Vault root".to_string())];
+                    for f in folders_owned {
+                        dests.push((f.clone(), f.clone()));
+                    }
+                    for (dest, label) in dests {
+                        let here = dest == current_folder;
+                        if components::check_menu_button(
+                            ui,
+                            pal,
+                            Icon::Folder,
+                            here,
+                            &label,
+                            !here,
+                        )
+                        .clicked()
+                        {
+                            it.move_entry =
+                                Some((rel_owned.to_string(), dest));
+                            ui.close_menu();
+                        }
+                    }
+                },
+            );
+        });
+});
+if components::menu_item(ui, pal, Icon::CopyPlus, "Duplicate").clicked() {
+    it.duplicate = Some(rel_owned.to_string());
+    ui.close_menu();
+}
+if components::menu_item(ui, pal, Icon::Download, "Export a copy as .md")
+    .clicked()
+{
+    it.export = Some(rel_owned.to_string());
+    ui.close_menu();
+}
+if components::menu_item(ui, pal, Icon::Share, "Local graph").clicked() {
+    it.local_graph = Some(rel_owned.to_string());
+    ui.close_menu();
+}
+if components::menu_item(ui, pal, Icon::Sparkles, "Change icon").clicked() {
+    it.change_icon =
+        Some(crate::app::IconTarget::Note(rel_owned.to_string()));
+    ui.close_menu();
+}
+if is_pinned {
+    if components::menu_item(ui, pal, Icon::ArrowUp, "Move pin up").clicked() {
+        it.pin_move = Some((rel_owned.to_string(), -1));
+        ui.close_menu();
+    }
+    if components::menu_item(ui, pal, Icon::ArrowDown, "Move pin down")
+        .clicked()
+    {
+        it.pin_move = Some((rel_owned.to_string(), 1));
+        ui.close_menu();
+    }
+} else {
+    if components::menu_item(ui, pal, Icon::EyeOff, "Remove from Recent")
+        .clicked()
+    {
+        it.remove_recent = Some(rel_owned.to_string());
+        ui.close_menu();
+    }
+    if components::menu_item(ui, pal, Icon::List, "Clear Recent").clicked() {
+        it.clear_recent = true;
+        ui.close_menu();
+    }
+}
+components::menu_divider(ui, pal);
+if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
+    it.delete_confirm = Some(rel_owned.to_string());
+    ui.close_menu();
+}
 }
 
 fn paint_update_dot(ui: &egui::Ui, pal: &crate::theme::Palette, gear_rect: egui::Rect) {
@@ -475,7 +509,7 @@ impl SutraApp {
                     .fill(pal.sidebar)
                     // 8px bottom margin = the vault bar's
                     // bottom padding (Polish Part 4).
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                    .inner_margin(egui::Margin::symmetric(tokens::S3, tokens::S2)),
             )
             .show(ctx, |ui| {
                 // Mid-glide the content keeps its full saved
@@ -578,7 +612,7 @@ impl SutraApp {
 
                 // ---- Destinations (Part 6: order/hide/rename
                 // in Settings → Manage; Home via Ctrl+H always) ----
-                ui.add_space(tokens::S4);
+                ui.add_space(tokens::S3);
                 for nav_id in self.manage.nav_order_or_default() {
                     if self.manage.nav_hidden.contains(&nav_id) {
                         continue;
@@ -604,7 +638,7 @@ impl SutraApp {
                 }
 
                 // ---- Pinned + Recent (the only scroll) ----
-                ui.add_space(tokens::S4);
+                ui.add_space(tokens::S3);
                 // Reserve exactly the vault bar below: the
                 // 1px hairline + one 40px row (Polish Part 4).
                 // The frame's 8px bottom margin pads under it.
@@ -662,7 +696,7 @@ impl SutraApp {
                                     &mut it,
                                 );
                             }
-                            ui.add_space(tokens::S4);
+                            ui.add_space(tokens::S3);
                         }
                         section_label(ui, &pal, "Recent");
                         if recent.is_empty() {
@@ -1116,7 +1150,7 @@ impl SutraApp {
                         .size(tokens::TYPE_UI.size)
                         .color(pal.secondary),
                     );
-                    ui.add_space(tokens::S4);
+                    ui.add_space(tokens::S3);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = tokens::S2;
                         if components::secondary_button(ui, &pal, "Keep")

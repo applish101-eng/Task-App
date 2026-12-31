@@ -34,7 +34,7 @@ pub const CREAM: Color32 = color::TEXT;
 /// Ink — light-theme primary fill and text.
 pub const INK: Color32 = color::INK;
 
-/// Radius family: controls 8, cards and panels 12 (tokens §4).
+/// Radius family: controls 6, cards and panels 12 (tokens §4).
 pub const R_SM: f32 = tokens::RADIUS_CONTROL;
 pub const R_MD: f32 = tokens::RADIUS_CARD;
 pub const R_LG: f32 = tokens::RADIUS_CARD;
@@ -57,8 +57,8 @@ pub const S8: f32 = tokens::S8;
 pub const T_LABEL: f32 = tokens::TYPE_CAPTION.size;
 pub const T_SMALL: f32 = 11.5;
 pub const T_BODY: f32 = tokens::TYPE_UI.size;
-pub const T_TITLE: f32 = 18.0;
-pub const T_HEADING: f32 = 22.0;
+pub const T_TITLE: f32 = tokens::TYPE_TITLE.size; // 20 compact
+pub const T_HEADING: f32 = tokens::TYPE_H2.size;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Appearance {

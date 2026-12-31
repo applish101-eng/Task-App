@@ -61,7 +61,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 const DAY_W: f32 = 214.0;
-const DAY_GAP: f32 = tokens::S3;
+const DAY_GAP: f32 = tokens::S2; // gaps 8 (Pass 2)
 /// Day columns rendered from the anchor day forward; arrows /
 /// wheel at either end shift the anchor one day, so navigation
 /// is unbounded while the rendered range stays bounded.
@@ -116,12 +116,12 @@ mod schedule_snap_tests {
 
     #[test]
     fn offset_settles_on_a_column_edge() {
-        let step = 226.0; // DAY_W + 12 gap
+        let step = 222.0; // DAY_W + 8 gap
         let max = 6011.0;
         assert_eq!(snap_offset(0.0, step, max), 0.0);
         assert_eq!(snap_offset(100.0, step, max), 0.0);
         assert_eq!(snap_offset(120.0, step, max), step);
-        assert_eq!(snap_offset(226.0 * 3.0 + 40.0, step, max), step * 3.0);
+        assert_eq!(snap_offset(222.0 * 3.0 + 40.0, step, max), step * 3.0);
         assert_eq!(snap_offset(99999.0, step, max), max);
         assert_eq!(snap_offset(-50.0, step, max), 0.0);
         assert_eq!(snap_offset(500.0, step, 0.0), 0.0);
@@ -628,7 +628,7 @@ impl SutraApp {
                                                         t.status == "done",
                                                         inner_w
                                                             - 2.0
-                                                                * crate::tokens::S3,
+                                                                * crate::tokens::S2,
                                                         if lifted { 1.0 } else { 0.0 },
                                                     );
                                                 },
@@ -646,7 +646,27 @@ impl SutraApp {
                                                     egui::Stroke::new(1.0, pal.border),
                                                 );
                                             }
-                                            if inner.response.clicked() {
+                                            if inner.response.clicked()
+                                                && !inner
+                                                    .response
+                                                    .interact_pointer_pos()
+                                                    .is_some_and(|pos| {
+                                                        let r = inner.response.rect;
+                                                        egui::Rect::from_min_size(
+                                                            egui::pos2(
+                                                                r.right()
+                                                                    - crate::tokens::S1
+                                                                    - crate::tokens::COMPACT_ICON_BTN,
+                                                                r.top() + crate::tokens::S1,
+                                                            ),
+                                                            egui::vec2(
+                                                                crate::tokens::COMPACT_ICON_BTN,
+                                                                crate::tokens::COMPACT_ICON_BTN,
+                                                            ),
+                                                        )
+                                                        .contains(pos)
+                                                    })
+                                            {
                                                 *open_task = Some(t.id.clone());
                                             }
                                             inner.response.context_menu(|ui| {
@@ -663,6 +683,37 @@ impl SutraApp {
                                                     ui.close_menu();
                                                 }
                                             });
+                                            // Title-row ⋮ (Pass 2).
+                                            let menu_rect = egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    inner.response.rect.right()
+                                                        - crate::tokens::S1
+                                                        - crate::tokens::COMPACT_ICON_BTN,
+                                                    inner.response.rect.top()
+                                                        + crate::tokens::S1,
+                                                ),
+                                                egui::vec2(
+                                                    crate::tokens::COMPACT_ICON_BTN,
+                                                    crate::tokens::COMPACT_ICON_BTN,
+                                                ),
+                                            );
+                                            components::more_menu_button_at(
+                                                ui,
+                                                pal,
+                                                menu_rect,
+                                                ("schedule_card", &t.id),
+                                                "Card actions",
+                                                inner.response.hovered(),
+                                                |ui, pal| {
+                                                    if components::menu_item_c(ui, pal, Icon::ListTodo, "Open").clicked() {
+                                                        *open_task = Some(t.id.clone());
+                                                    }
+                                                    components::menu_divider(ui, pal);
+                                                    if components::menu_item_c_danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
+                                                        *delete_task = Some((t.id.clone(), t.title.clone()));
+                                                    }
+                                                },
+                                            );
                                         }
                                     });
                             },
@@ -686,7 +737,7 @@ impl SutraApp {
                             ui.add_space(crate::tokens::S2);
                             let key = format!("sched_{key}");
                             let text = self.new_card_text.entry(key).or_default();
-                            // Shared input: 32 high, 12 side
+                            // Shared input: 28 high, 8 side
                             // padding, placeholder centred.
                             let resp = components::text_input(
                                 ui,
@@ -742,14 +793,14 @@ impl SutraApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = crate::tokens::S2;
                         let (drect, _) =
-                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(drect.center(), 4.0, dot);
-                        ui.label(RichText::new(&col.name).size(14.0).strong().color(pal.text));
+                            ui.allocate_exact_size(egui::vec2(crate::tokens::S2, crate::tokens::S2), egui::Sense::hover());
+                        ui.painter().circle_filled(drect.center(), crate::tokens::S2 / 2.0, dot);
+                        ui.label(RichText::new(&col.name).size(crate::tokens::TYPE_UI.size).strong().color(pal.text));
                         components::count_badge(ui, &pal, cards.len());
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(crate::tokens::S1);
                     if cards.is_empty() {
-                        ui.label(RichText::new("No cards.").size(12.0).color(pal.muted));
+                        ui.label(RichText::new("No cards.").size(crate::tokens::TYPE_CAPTION.size).color(pal.secondary));
                     }
                     for card in &cards {
                         let done = card.status == "done";
@@ -851,12 +902,22 @@ impl SutraApp {
                                 let excerpt: String =
                                     card.description.chars().take(48).collect();
                                 ui.label(
-                                    RichText::new(excerpt).size(12.0).color(pal.muted),
+                                    RichText::new(excerpt).size(crate::tokens::TYPE_CAPTION.size).color(pal.secondary),
                                 );
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    // Row ⋮ (Pass 2), far right.
+                                    components::more_menu_button(ui, &pal, "Card actions", |ui, pal| {
+                                        if components::menu_item_c(ui, pal, Icon::ListTodo, "Open").clicked() {
+                                            open_task = Some(card.task_id.clone());
+                                        }
+                                        components::menu_divider(ui, pal);
+                                        if components::menu_item_c_danger(ui, pal, Icon::Trash, "Delete to-do…").clicked() {
+                                            delete_task = Some((card.task_id.clone(), card.title.clone()));
+                                        }
+                                    });
                                     if card.priority != "none" {
                                         // Dot + text-2 label, no chip
                                         // fill — same as board cards.
@@ -914,7 +975,7 @@ impl SutraApp {
                                                 None => {
                                                     ui.label(
                                                         RichText::new(label)
-                                                            .size(12.0)
+                                                            .size(crate::tokens::TYPE_CAPTION.size)
                                                             .color(pal.secondary),
                                                     );
                                                 }
@@ -928,9 +989,9 @@ impl SutraApp {
                         let r = ui.max_rect();
                         let y = ui.cursor().top();
                         ui.painter().hline(r.left()..=r.right(), y, egui::Stroke::new(1.0, pal.border));
-                        ui.add_space(4.0);
+                        ui.add_space(crate::tokens::S1);
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(crate::tokens::S3); // sections 12
                 }
             });
         if let Some(task_id) = open_task {

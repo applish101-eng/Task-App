@@ -394,10 +394,10 @@ impl SutraApp {
         let pal = self.pal();
         self.reload_cal_events(false);
 
-        // ---- header ----
-        ui.add_space(tokens::S2);
+        // ---- header (compact: top 12, title 20) ----
+        ui.add_space(tokens::PAGE_TOP);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Calendar").size(crate::theme::T_TITLE).strong().color(pal.text));
+            ui.label(RichText::new("Calendar").size(tokens::TYPE_TITLE.size).strong().color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = tokens::S2;
                 if components::primary_button(ui, &pal, "Add event").clicked() {
@@ -441,9 +441,8 @@ impl SutraApp {
                 self.cal_header_controls(ui);
             });
         }
-        // s4 between the toolbar and the day headers / month grid:
-        // the headers were crowding the controls above them.
-        ui.add_space(tokens::S4);
+        // S2 between toolbar and day headers / month grid.
+        ui.add_space(tokens::S2);
         // Week/Month/Day switch fades in (§3 view switch).
         let cal_fade = crate::motion::enter_t(
             ui.ctx(),

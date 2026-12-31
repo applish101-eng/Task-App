@@ -787,7 +787,7 @@ impl SutraApp {
         let mut reset_view = false;
         let mut toggle_local: Option<bool> = None;
         let mut set_depth: Option<usize> = None;
-        ui.add_space(tokens::S4);
+        ui.add_space(tokens::PAGE_TOP);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::S2;
             ui.label(
@@ -796,7 +796,7 @@ impl SutraApp {
                 } else {
                     "Graph"
                 })
-                .size(tokens::TYPE_H2.size)
+                .size(tokens::TYPE_TITLE.size)
                 .family(egui::FontFamily::Name("Inter-Bold".into()))
                 .color(pal.text),
             );
@@ -855,7 +855,7 @@ impl SutraApp {
                         seg.center(),
                         egui::Align2::CENTER_CENTER,
                         *label,
-                        tokens::TYPE_UI.font_id(),
+                        tokens::TYPE_C_CONTROL.font_id(),
                         if active { pal.text } else { pal.secondary },
                     );
                     if resp.clicked() {
