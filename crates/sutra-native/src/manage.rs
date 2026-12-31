@@ -27,8 +27,8 @@ use crate::theme::Palette;
 use crate::tokens;
 
 /// Sidebar destination ids, default order.
-pub const NAV_IDS: [&str; 5] = ["home", "todo", "kanban", "calendar", "allnotes"];
-pub const NAV_DEFAULT_LABELS: [&str; 5] = ["Home", "To Do", "Kanban", "Calendar", "All notes"];
+pub const NAV_IDS: [&str; 6] = ["home", "todo", "kanban", "calendar", "allnotes", "graph"];
+pub const NAV_DEFAULT_LABELS: [&str; 6] = ["Home", "To Do", "Kanban", "Calendar", "All notes", "Graph"];
 
 pub fn nav_view(id: &str) -> TabView {
     match id {
@@ -36,6 +36,7 @@ pub fn nav_view(id: &str) -> TabView {
         "kanban" => TabView::Board,
         "calendar" => TabView::Calendar,
         "allnotes" => TabView::AllNotes,
+        "graph" => TabView::Graph,
         _ => TabView::Home,
     }
 }
@@ -1195,6 +1196,6 @@ mod tests {
         st.nav_order = vec!["kanban".into(), "bogus".into()];
         let order = st.nav_order_or_default();
         assert_eq!(order[0], "kanban");
-        assert_eq!(order.len(), 5);
+        assert_eq!(order.len(), 6); // + Graph
     }
 }

@@ -41,6 +41,8 @@ struct Intents {
     change_icon: Option<crate::app::IconTarget>,
     // Part 6
     duplicate: Option<String>,
+    export: Option<String>,
+    local_graph: Option<String>,
     pin_move: Option<(String, i32)>,
     remove_recent: Option<String>,
     clear_recent: bool,
@@ -332,6 +334,14 @@ fn note_row(
             it.duplicate = Some(rel_owned.clone());
             ui.close_menu();
         }
+        if ui.button("Export a copy as .md").clicked() {
+            it.export = Some(rel_owned.clone());
+            ui.close_menu();
+        }
+        if ui.button("Local graph").clicked() {
+            it.local_graph = Some(rel_owned.clone());
+            ui.close_menu();
+        }
         if is_pinned {
             if ui.button("Move pin up").clicked() {
                 it.pin_move = Some((rel_owned.clone(), -1));
@@ -372,12 +382,13 @@ fn paint_update_dot(ui: &egui::Ui, pal: &crate::theme::Palette, gear_rect: egui:
 }
 
 /// The five destinations, in sidebar order.
-const DESTINATIONS: [(Icon, &str, &str); 5] = [
+const DESTINATIONS: [(Icon, &str, &str); 6] = [
     (Icon::Home, "Home", "Home (Ctrl+H)"),
     (Icon::Tasks, "To Do", "To Do"),
     (Icon::Board, "Kanban", "Kanban"),
     (Icon::Calendar, "Calendar", "Calendar"),
     (Icon::ListChecks, "All notes", "All notes"),
+    (Icon::Share, "Graph", "Graph"),
 ];
 
 fn destination_view(index: usize) -> TabView {
@@ -386,7 +397,8 @@ fn destination_view(index: usize) -> TabView {
         1 => TabView::Tasks,
         2 => TabView::Board,
         3 => TabView::Calendar,
-        _ => TabView::AllNotes,
+        4 => TabView::AllNotes,
+        _ => TabView::Graph,
     }
 }
 
@@ -1132,6 +1144,12 @@ impl SutraApp {
                     Err(e) => self.status = e,
                 }
             }
+        }
+        if let Some(rel) = it.export {
+            self.export_note_copy(&rel);
+        }
+        if let Some(rel) = it.local_graph {
+            self.open_local_graph(&rel);
         }
         if let Some((rel, dir)) = it.pin_move {
             if let Some(pos) = self.widgets.pinned.iter().position(|p| p == &rel) {

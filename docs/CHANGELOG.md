@@ -4,6 +4,62 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Graph view (2026-12-31)
+
+- New Graph destination (sidebar, Ctrl+K): one dot per
+  note, lines for [[wikilinks]] and Markdown .md links,
+  dot size by link count, colour by top-level folder,
+  missing linked notes faded with a click-to-create offer.
+- Force-directed layout that settles and stops (no redraw
+  when settled; Animations Off settles instantly). Drag
+  dots, pan, scroll/pinch zoom, Reset view; hover lights
+  neighbours and fades the rest; click a dot to open it;
+  names by zoom/hover. Keyboard arrows pan, +/- zoom,
+  0 resets.
+- Hideable controls: search, folder filter, show-unlinked
+  toggle, spacing / link strength / dot size sliders,
+  Reset layout, Refresh. Local graph (1-3 steps) from the
+  header toggle or a note's right-click menu.
+- Scanning runs off-thread and only visible dots/lines
+  paint (tested at 2,000 notes). Zoom, filters and dot
+  positions persist per vault in `.lifeos/graph.json`;
+  rescans merge by note, so updates never reshuffle.
+
+## Unreleased — Polish Part 1: stable typing, no symbols (2026-12-31)
+
+- **Bullet-add shake fixed.** Cause: the TextEdit mutated
+  its buffer before our layouter ran, so every keystroke
+  drew one frame with a plain layout (list indent, block
+  gaps and image heights dropped; measured +11px content
+  jump and −14px following-paragraph jump at 30fps), then
+  the correct layout next frame. Typing/paste/Enter/
+  Backspace/Delete are now applied to the Markdown source
+  before the TextEdit sees them, so the buffer always
+  equals the display and no wrong-layout frame exists.
+- Markdown symbols are never shown in the normal view,
+  even on the cursor line: headings, bullets, checkboxes,
+  quotes, bold/italic/strike/code, links and images stay
+  formatted while editing. Backspace at a heading/bullet/
+  checkbox/quote/number start turns it back into text.
+  Source view still shows raw Markdown; notes stay plain
+  .md, untouched lines byte-identical. (A table row being
+  edited still shows its raw cells.)
+- Links are pills (icon + name, bare URLs show the host
+  only); click for Open / Edit / Copy link / Remove link,
+  Ctrl+click opens directly.
+- Images show only the picture, on the cursor line too;
+  corner resize + Left/Centre/Right/Full save as
+  `![caption|center|400](path)` (embeds keep `![[…]]`).
+- Text cursor 1.5px, 1.2× the font at the cursor, never
+  stretched by an image row.
+- "Export a copy as .md" in note right-click menus
+  (sidebar and All notes).
+- Layout stability: calendar header reserves the widest
+  month title and the unfolded arrow group, so chevron
+  month-stepping and folding never shift the title;
+  editor fold chevrons rotate in a fixed box, hover is
+  colour only.
+
 ## Unreleased — v0.1.7 Parts B + C: visible bugs, motion, consistency (2026-12-30)
 
 - Long note titles wrap; Add icon/cover/description hover

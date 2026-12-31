@@ -434,12 +434,18 @@ impl SutraApp {
                     // (external edits show fresh mtimes).
                     self.all_notes.was_active = false;
                 }
+                if view != TabView::Graph {
+                    // Re-entering Graph rescans (off-thread,
+                    // positions preserved — no reshuffle).
+                    self.graph.was_active = false;
+                }
                 let view_key = match &view {
                     TabView::Home => "home".to_string(),
                     TabView::Tasks => "tasks".to_string(),
                     TabView::Board => "board".to_string(),
                     TabView::Calendar => "calendar".to_string(),
                     TabView::AllNotes => "all-notes".to_string(),
+                    TabView::Graph => "graph".to_string(),
                     TabView::Page(id) => format!("page:{id}"),
                     TabView::Note(rel) => format!("note:{rel}"),
                 };
@@ -469,6 +475,7 @@ impl SutraApp {
                                         TabView::AllNotes => {
                                             self.all_notes_view(ui)
                                         }
+                                        TabView::Graph => self.graph_view(ui),
                                     }
                                 });
                             },

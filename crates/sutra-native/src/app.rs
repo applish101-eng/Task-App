@@ -307,6 +307,8 @@ pub enum TabView {
     /// All notes list (Sidebar Part 1 interim page; Part 2
     /// builds the full search/filter/sort page).
     AllNotes,
+    /// Graph view: notes as dots, links as lines.
+    Graph,
     // Search is an overlay palette (Ctrl+K), never a view.
 }
 
@@ -549,6 +551,8 @@ pub struct SutraApp {
     /// All notes page state (Part 2): index cache, search,
     /// folder chips, sort, selection, drag, Trash, dialogs.
     pub all_notes: crate::allnotes::AllNotesState,
+    /// Graph view state (scan cache, layout, filters).
+    pub graph: crate::graph::GraphState,
     /// Focus the inline sidebar rename field once, when it
     /// first appears.
     pub vault_rename_focus: bool,
@@ -931,6 +935,7 @@ fn tab_to_string(t: &TabView) -> String {
         TabView::Board => "board".into(),
         TabView::Calendar => "calendar".into(),
         TabView::AllNotes => "all-notes".into(),
+        TabView::Graph => "graph".into(),
         TabView::Page(id) => format!("page:{id}"),
         TabView::Note(rel) => format!("note:{rel}"),
     }
@@ -943,6 +948,7 @@ fn tab_from_str(s: &str) -> Option<TabView> {
         "board" => Some(TabView::Board),
         "calendar" => Some(TabView::Calendar),
         "all-notes" => Some(TabView::AllNotes),
+        "graph" => Some(TabView::Graph),
         // "search" tabs from older builds are dropped: overlay now.
         _ => s
             .strip_prefix("note:")
@@ -984,6 +990,7 @@ impl SutraApp {
             widgets_last_save: None,
             sidebar_delete_confirm: None,
             all_notes: crate::allnotes::AllNotesState::new(),
+            graph: crate::graph::GraphState::default(),
             vault_rename_focus: false,
             trash_entries: Vec::new(),
             note_meta_cache: std::collections::HashMap::new(),
@@ -3138,6 +3145,47 @@ impl SutraApp {
     /// real file/folder, never overwrite. Returns the status
     /// message and the new rel path when it moved, so the
     /// All notes page can show refusals in place.
+    /// Export a copy of a note as a plain .md file wherever
+    /// the user chooses (Polish Part 1). The vault file is
+    /// never moved or changed; unsaved edits to the open
+    /// note are flushed first so the copy is current.
+    pub fn export_note_copy(&mut self, rel: &str) {
+        if self.open_note.as_deref() == Some(rel) && self.dirty {
+            self.save_current();
+        }
+        let Some(vault) = &self.vault else {
+            self.status = "No vault open".to_string();
+            return;
+        };
+        let src = vault.root.join(rel);
+        let bytes = match std::fs::read(&src) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = format!("Export failed: {e}");
+                return;
+            }
+        };
+        let file_name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        // QA hook: SUTRA_QA_EXPORT=<path> skips the dialog.
+        let dest = match std::env::var("SUTRA_QA_EXPORT") {
+            Ok(path) => Some(std::path::PathBuf::from(path)),
+            Err(_) => rfd::FileDialog::new()
+                .set_title("Export a copy as .md")
+                .set_file_name(&file_name)
+                .add_filter("Markdown", &["md"])
+                .save_file(),
+        };
+        if let Some(dest) = dest {
+            match std::fs::write(&dest, &bytes) {
+                Ok(()) => {
+                    self.status =
+                        format!("Exported a copy to {}", dest.display());
+                }
+                Err(e) => self.status = format!("Export failed: {e}"),
+            }
+        }
+    }
+
     pub fn vault_move(
         &mut self,
         rel: &str,
@@ -5301,12 +5349,13 @@ pub struct PaletteHit {
 }
 
 /// The five views Ctrl+K can open, in sidebar order.
-const PALETTE_VIEWS: [(&str, &str); 5] = [
+const PALETTE_VIEWS: [(&str, &str); 6] = [
     ("home", "Home"),
     ("tasks", "To Do"),
     ("board", "Kanban"),
     ("calendar", "Calendar"),
     ("all-notes", "All notes"),
+    ("graph", "Graph"),
 ];
 
 fn palette_view_matches(title: &str, q: &str) -> bool {
@@ -5854,7 +5903,8 @@ mod palette_text_tests {
                 "To Do",
                 "Kanban",
                 "Calendar",
-                "All notes"
+                "All notes",
+                "Graph"
             ]
         );
         assert_eq!(hits[0].kind, "Recent");

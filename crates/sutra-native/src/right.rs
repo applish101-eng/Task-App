@@ -1279,8 +1279,19 @@ impl SutraApp {
             calendar::compact_title(&self.right_cal, self.cal_display);
         let content_w = ui.available_width();
         let grip_w = if detached { tokens::ICON_SM + tokens::S1 } else { 0.0 };
-        // Largest title size that fits one row; if none does,
-        // two rows at the standard H3 size.
+        // Reserve space (layout-shift rule): size the title
+        // for the WIDEST month name in either calendar and
+        // for the unfolded arrow group, so stepping months
+        // with the chevrons — or folding — never changes the
+        // title size, row count or position.
+        let reserve_months: &[&str] = if self.cal_display == 1 {
+            &[
+                "January", "February", "March", "April", "May", "June", "July",
+                "August", "September", "October", "November", "December",
+            ]
+        } else {
+            &calendar::BS_MONTHS
+        };
         let mut font = egui::FontId::new(
             tokens::TYPE_H3.size,
             egui::FontFamily::Name("Inter-Bold".into()),
@@ -1289,12 +1300,22 @@ impl SutraApp {
         let mut fits_one_row = false;
         for size in [18.0, tokens::TYPE_H3.size, 14.0, tokens::TYPE_UI.size] {
             let f = egui::FontId::new(size, egui::FontFamily::Name("Inter-Bold".into()));
-            let w = ui.fonts(|fonts| {
+            let w = reserve_months
+                .iter()
+                .map(|m| {
+                    ui.fonts(|fonts| {
+                        fonts
+                            .layout_no_wrap(format!("{m} 2083"), f.clone(), pal.text)
+                            .size()
+                            .x
+                    })
+                })
+                .fold(0.0f32, f32::max);
+            title_w = ui.fonts(|fonts| {
                 fonts.layout_no_wrap(primary.clone(), f.clone(), pal.text).size().x
             });
             font = f;
-            title_w = w;
-            if !cal_header_two_row(content_w - grip_w, w, folded) {
+            if !cal_header_two_row(content_w - grip_w, w, false) {
                 fits_one_row = true;
                 break;
             }
@@ -1325,7 +1346,9 @@ impl SutraApp {
             if components::fold_button(ui, pal, fold_t, chev_tip).clicked() {
                 it.fold_panel = Some(kind);
             }
-            let right_w = if two_row || folded {
+            // Reserve the unfolded arrow group even when
+            // folded, so the title never shifts on fold.
+            let right_w = if two_row {
                 tokens::ICON_BTN
             } else {
                 3.0 * tokens::ICON_BTN + 2.0 * tokens::S2

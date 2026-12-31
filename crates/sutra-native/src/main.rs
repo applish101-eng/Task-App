@@ -17,6 +17,7 @@ mod calws;
 mod centre;
 mod components;
 mod fonts;
+mod graph;
 mod icons;
 mod left;
 mod liveedit;

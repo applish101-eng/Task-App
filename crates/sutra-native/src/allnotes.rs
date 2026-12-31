@@ -451,6 +451,8 @@ impl AllNotesState {
 struct Intents {
     open_note: Option<String>,
     duplicate: Option<String>,
+    export: Option<String>,
+    local_graph: Option<String>,
     move_many: Option<(Vec<String>, String)>,
     restore_db: Option<(String, String)>,
     new_note: bool,
@@ -1647,6 +1649,14 @@ impl SutraApp {
                         it.duplicate = Some(rel.clone());
                         ui.close_menu();
                     }
+                    if ui.button("Export a copy as .md").clicked() {
+                        it.export = Some(rel.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("Local graph").clicked() {
+                        it.local_graph = Some(rel.clone());
+                        ui.close_menu();
+                    }
                     if ui.button("Select for move/delete (Ctrl+click)").clicked() {
                         st.checked.insert(rel.clone());
                         ui.close_menu();
@@ -2238,6 +2248,13 @@ impl SutraApp {
                     Err(e) => st.message = Some(e),
                 }
             }
+        }
+        if let Some(rel) = it.export {
+            self.export_note_copy(&rel);
+            st.message = Some(self.status.clone());
+        }
+        if let Some(rel) = it.local_graph {
+            self.open_local_graph(&rel);
         }
         if let Some((rels, dest)) = it.move_many {
             let mut moved = 0;

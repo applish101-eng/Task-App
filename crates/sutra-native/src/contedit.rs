@@ -58,6 +58,9 @@ pub struct Sty {
     pub strike: bool,
     pub code: bool,
     pub link: bool,
+    /// Link pill icon slot (transparent em-space; the
+    /// overlay paints the icon + pill over it).
+    pub link_icon: bool,
     pub wiki: bool,
     pub missing: bool,
     pub symbol: bool,
@@ -119,6 +122,8 @@ pub struct LinkInfo {
     pub disp: Range<usize>,
     pub src: Range<usize>,
     pub target: String,
+    /// Visible pill name (label / alias / host for bare URLs).
+    pub label: String,
     pub kind: LinkKind,
     pub missing: bool,
 }
@@ -306,6 +311,11 @@ pub struct Display {
     pub block_boosts: Vec<(Range<usize>, f32)>,
     /// Source lines hidden by folding (for cursor rescue).
     pub hidden_lines: HashSet<usize>,
+    /// Collapsed-cursor snap ranges: a cursor landing in
+    /// `range` (a hidden block marker) moves to the target
+    /// (the content start), so typing never lands inside
+    /// Markdown symbols.
+    pub snaps: Vec<(Range<usize>, usize)>,
 }
 
 pub struct BuildOpts<'a> {
@@ -328,6 +338,7 @@ struct Builder {
     table_rows: Vec<TableRowInfo>,
     lists: Vec<ListInfo>,
     block_boosts: Vec<(Range<usize>, f32)>,
+    snaps: Vec<(Range<usize>, usize)>,
 }
 
 impl Builder {
@@ -345,6 +356,7 @@ impl Builder {
             table_rows: Vec::new(),
             lists: Vec::new(),
             block_boosts: Vec::new(),
+            snaps: Vec::new(),
         }
     }
     fn disp_len(&self) -> usize {
@@ -389,6 +401,7 @@ impl Builder {
             lists: self.lists,
             block_boosts: self.block_boosts,
             hidden_lines: hidden,
+            snaps: self.snaps,
         }
     }
 }
@@ -669,47 +682,41 @@ fn scan_inline(
                     let missing = !existing.contains(target.as_str())
                         && !existing.contains(&target.to_lowercase());
                     let disp_start = b.disp_len();
-                    if show {
-                        for k in i..close + 2 {
-                            let in_alias = alias.is_some()
-                                && k >= i + 2 + target.chars().count() + 1
-                                && k < close;
-                            let s = if k < i + 2 || k >= close {
-                                sym
-                            } else if in_alias {
-                                Sty { link: true, wiki: true, missing, ..sty }
-                            } else {
-                                Sty { symbol: true, ..sty }
-                            };
-                            b.emit(chars[k].0, chars[k].1, s);
+                    // Pill: icon slot + visible name (alias if
+                    // present, else target). Symbols never show,
+                    // even on the cursor line (Polish Part 1).
+                    b.hide(chars[i].1, chars[i + 1].1 + 1);
+                    b.rev[chars[i].1] = b.disp_len();
+                    b.emit(
+                        '\u{2003}',
+                        chars[i].1,
+                        Sty { link_icon: true, wiki: true, missing, ..sty },
+                    );
+                    let (vis_from, vis_to) = match &alias {
+                        Some(_) => {
+                            let pipe = i + 2 + inner.find('|').unwrap_or(0);
+                            (pipe + 1, close)
                         }
-                    } else {
-                        b.hide(chars[i].1, chars[i + 1].1 + 1);
-                        // Visible text: alias if present, else target.
-                        let (vis_from, vis_to) = match &alias {
-                            Some(_) => {
-                                let pipe = i + 2 + inner.find('|').unwrap_or(0);
-                                (pipe + 1, close)
-                            }
-                            None => (i + 2, close),
-                        };
-                        // Hide target+pipe when an alias shows.
-                        if alias.is_some() {
-                            b.hide(chars[i + 2].1, chars[vis_from - 1].1 + 1);
-                        }
-                        for k in vis_from..vis_to {
-                            b.emit(
-                                chars[k].0,
-                                chars[k].1,
-                                Sty { link: true, wiki: true, missing, ..sty },
-                            );
-                        }
-                        b.hide(chars[close].1, chars[close + 1].1 + 1);
+                        None => (i + 2, close),
+                    };
+                    if alias.is_some() {
+                        b.hide(chars[i + 2].1, chars[vis_from - 1].1 + 1);
                     }
+                    for k in vis_from..vis_to {
+                        b.emit(
+                            chars[k].0,
+                            chars[k].1,
+                            Sty { link: true, wiki: true, missing, ..sty },
+                        );
+                    }
+                    b.hide(chars[close].1, chars[close + 1].1 + 1);
+                    let label: String =
+                        chars[vis_from..vis_to].iter().map(|x| x.0).collect();
                     b.links.push(LinkInfo {
                         disp: disp_start..b.disp_len(),
                         src: chars[i].1..chars[close + 1].1 + 1,
                         target,
+                        label,
                         kind: LinkKind::Wiki,
                         missing,
                     });
@@ -771,31 +778,35 @@ fn scan_inline(
                         i = paren + 1;
                         continue;
                     }
-                    if show {
-                        for k in i..=bracket {
-                            b.emit(chars[k].0, chars[k].1, sym);
-                        }
-                    } else if is_image {
+                    // Symbols never show (Polish Part 1):
+                    // links are an icon pill + name, whole-line
+                    // images a placeholder + caption only.
+                    if is_image {
                         b.emit('■', chars[i].1, Sty { placeholder: true, ..base });
                         b.emit(' ', chars[bracket].1, Sty { placeholder: true, ..base });
                     } else {
                         b.hide(chars[i].1, chars[bracket].1 + 1);
+                        b.rev[chars[i].1] = b.disp_len();
+                        b.emit(
+                            '\u{2003}',
+                            chars[i].1,
+                            Sty { link_icon: true, ..sty },
+                        );
                     }
-                    let inner_sty = if is_image && !show {
-                        Sty { placeholder: true, ..base }
-                    } else {
-                        Sty { link: !is_image, ..sty }
-                    };
-                    for k in bracket + 1..close {
-                        b.emit(chars[k].0, chars[k].1, inner_sty);
-                    }
-                    if show {
-                        for k in close..=paren {
-                            b.emit(chars[k].0, chars[k].1, sym);
+                    if is_image {
+                        // Caption only (align/width parameters
+                        // stay hidden under the painted image).
+                        let (caption, _, _) = parse_image_alt(&alt);
+                        for ch in caption.chars() {
+                            b.emit(ch, chars[bracket + 1].1, Sty { placeholder: true, ..base });
                         }
+                        b.hide(chars[bracket + 1].1, chars[close].1);
                     } else {
-                        b.hide(chars[close].1, chars[paren].1 + 1);
+                        for k in bracket + 1..close {
+                            b.emit(chars[k].0, chars[k].1, Sty { link: true, ..sty });
+                        }
                     }
+                    b.hide(chars[close].1, chars[paren].1 + 1);
                     if is_image {
                         let (caption, align, width) = parse_image_alt(&alt);
                         b.images.push(ImageInfo {
@@ -816,6 +827,7 @@ fn scan_inline(
                             disp: disp_start..b.disp_len(),
                             src: chars[i].1..chars[paren].1 + 1,
                             target: dest,
+                            label: alt.clone(),
                             kind: LinkKind::Md,
                             missing: false,
                         });
@@ -844,13 +856,29 @@ fn scan_inline(
             }
             let disp_start = b.disp_len();
             let url: String = chars[i..j].iter().map(|x| x.0).collect();
-            for k in i..j {
+            // Pill name is the host only; the address itself
+            // never shows (Polish Part 1). Host chars map to
+            // their own source positions.
+            let scheme = if url.starts_with("https://") { 8 } else { 7 };
+            let host_end = chars[i + scheme..j]
+                .iter()
+                .position(|&(ch, _)| matches!(ch, '/' | '?' | '#'))
+                .map(|p| i + scheme + p)
+                .unwrap_or(j);
+            b.hide(chars[i].1, chars[j - 1].1 + 1);
+            b.rev[chars[i].1] = b.disp_len();
+            b.emit('\u{2003}', chars[i].1, Sty { link_icon: true, ..sty });
+            for k in i + scheme..host_end {
+                b.rev[chars[k].1] = b.disp_len();
                 b.emit(chars[k].0, chars[k].1, Sty { link: true, ..sty });
             }
+            let label: String =
+                chars[i + scheme..host_end].iter().map(|x| x.0).collect();
             b.links.push(LinkInfo {
                 disp: disp_start..b.disp_len(),
                 src: chars[i].1..chars[j - 1].1 + 1,
                 target: url,
+                label,
                 kind: LinkKind::Url,
                 missing: false,
             });
@@ -1198,12 +1226,16 @@ fn build_display_inner(
         emitted_any = true;
         pending_newline = if li + 1 < lines.len() { Some(le) } else { None };
 
-        let show = li == cursor_line;
+        // Polish Part 1: Markdown symbols are NEVER shown in
+        // the normal view, even on the cursor line. The one
+        // exception is a table row being edited (raw cells);
+        // every named construct (heading/list/checkbox/quote/
+        // bold/italic/code/strike/link/image) stays formatted.
+        let show = false;
+        let table_show = li == cursor_line;
         let line_disp_start = b.disp_len();
-        let was_in_fence = in_fence;
         let line: Vec<(char, usize)> = (ls..le).map(|i| (src[i], i)).collect();
         let indent = text.len() - trimmed.len();
-        let sym = Sty { symbol: true, ..Default::default() };
 
         let emit_range = |b: &mut Builder, from: usize, to: usize, sty: Sty| {
             for k in from..to {
@@ -1227,11 +1259,11 @@ fn build_display_inner(
         }
 
         if is_fence_line {
-            if show {
-                emit_range(&mut b, 0, line.len(), Sty { fence: true, ..sym });
-            } else {
-                hide_range(&mut b, 0, line.len());
-            }
+            hide_range(&mut b, 0, line.len());
+            // Cursor on the empty fence row lands at the
+            // first code char (or line end at EOF).
+            let target = if li + 1 < lines.len() { le + 1 } else { le };
+            b.snaps.push((ls..le, target));
             in_fence = !in_fence;
             prev_table = false;
         } else if in_fence {
@@ -1241,17 +1273,14 @@ fn build_display_inner(
             let hashes = trimmed.chars().take_while(|&c| c == '#').count();
             let sym_len = indent + hashes + usize::from(trimmed[hashes..].starts_with(' '));
             let hsty = Sty { heading: level, bold: true, ..Default::default() };
-            if show {
-                emit_range(&mut b, 0, sym_len, Sty { symbol: true, heading: level, ..Default::default() });
-            } else {
-                hide_range(&mut b, 0, sym_len);
-            }
+            hide_range(&mut b, 0, sym_len);
+            b.snaps.push((ls..ls + sym_len, ls + sym_len));
             scan_inline(&mut b, &line[sym_len..], hsty, show, opts.existing, li, false);
             prev_table = false;
         } else if let Some(summary) = toggle_summary(trimmed) {
-            if show {
-                emit_range(&mut b, 0, line.len(), sym);
-            } else {
+            {
+                let sum_start0 = text.find(&summary).unwrap_or(indent);
+                b.snaps.push((ls..ls + sum_start0, ls + sum_start0));
                 // "> Summary" — glyph stands for '<', space for
                 // the char before the summary text.
                 let sum_start = text.find(&summary).unwrap_or(indent);
@@ -1275,16 +1304,11 @@ fn build_display_inner(
             }
             prev_table = false;
         } else if trimmed.starts_with("</details>") {
-            if show {
-                emit_range(&mut b, 0, line.len(), sym);
-            } else {
-                hide_range(&mut b, 0, line.len());
-            }
+            hide_range(&mut b, 0, line.len());
+            b.snaps.push((ls..le, le));
             prev_table = false;
         } else if is_divider(trimmed) {
-            if show {
-                emit_range(&mut b, 0, line.len(), sym);
-            } else {
+            {
                 hide_range(&mut b, 0, line.len());
                 // 16 rule chars mapping monotonically onto the
                 // source dashes.
@@ -1306,7 +1330,7 @@ fn build_display_inner(
                 symbol: sep,
                 ..Default::default()
             };
-            let cells = if show {
+            let cells = if table_show {
                 // Cursor row: raw Markdown for cell editing;
                 // reserve the grid form's height. Cells are
                 // still recorded so the row keeps its grid
@@ -1404,7 +1428,7 @@ fn build_display_inner(
             // source indent / 2 (Tab indents by two).
             let is_list = marker > 0 && !base.quote;
             let level = indent / 2;
-            if is_list && !show {
+            if is_list {
                 hide_range(&mut b, 0, indent);
                 let marker_start = b.disp_len();
                 if let Some(rep) = replacement {
@@ -1440,23 +1464,14 @@ fn build_display_inner(
                     content_start: b.disp_len(),
                     level,
                 });
+                b.snaps.push((ls..ls + indent + marker, ls + indent + marker));
             } else {
                 if indent > 0 {
                     emit_range(&mut b, 0, indent, base);
                 }
                 if marker > 0 {
-                    if show {
-                        emit_range(&mut b, indent, indent + marker, Sty { symbol: true, ..base });
-                        if let Some(done) = checkbox {
-                            b.checkboxes.push(CheckboxInfo {
-                                disp_char: b.disp_len() - marker,
-                                src_char: line[indent + 3].1,
-                                done,
-                                src_line: li,
-                                level,
-                            });
-                        }
-                    } else if let Some(rep) = replacement {
+                    b.snaps.push((ls..ls + indent + marker, ls + indent + marker));
+                    if let Some(rep) = replacement {
                         // Quote marker.
                         let first = line[indent].1;
                         let last = line[indent + marker - 1].1;
@@ -1477,41 +1492,6 @@ fn build_display_inner(
 
         line_disp[li] = Some(line_disp_start..b.disp_len());
 
-        // Height reserve: measure the other form of this
-        // line at layout time and reserve the taller, so
-        // revealing/hiding symbols never shifts following
-        // lines. Skipped where both forms share a fixed
-        // height (fence, toggle, table handled above,
-        // whole-line image) or the alt cannot be taller.
-        if with_reserve
-            && !was_in_fence
-            && !is_fence_line
-            && !tables.contains_key(&li)
-            && toggle_summary(trimmed).is_none()
-            && !trimmed.starts_with("</details>")
-            && !text.trim().is_empty()
-        {
-            let whole_image = is_whole_image_line(trimmed);
-            if !whole_image {
-                let alt = build_display_inner(
-                    text,
-                    if show { usize::MAX } else { 0 },
-                    &BuildOpts { folded: &HashSet::new(), existing: opts.existing },
-                    false,
-                );
-                let cur_len = b.disp_len() - line_disp_start;
-                let alt_taller_possible = alt.text.chars().count() > cur_len
-                    || alt.styles.iter().any(|st| st.inline_image);
-                let cur_text: String = b.text.chars().skip(line_disp_start).collect();
-                if alt_taller_possible && alt.text != cur_text {
-                    b.reserve.push(Reserve {
-                        disp: line_disp_start..b.disp_len(),
-                        alt_text: alt.text,
-                        alt_styles: alt.styles,
-                    });
-                }
-            }
-        }
     }
     // Trailing newline of the last visible line: keep it only
     // when it is the document's own final newline structure —
@@ -1745,6 +1725,68 @@ pub fn apply_display_edit(
 /// Backspace at the content start of a marked line strips the
 /// marker (heading #'s, bullet, checkbox, quote) instead of
 /// eating one symbol char. Returns (new_source, cursor).
+/// Marker length (indent + symbols) of one source line:
+/// heading, bullet, checkbox, quote, ordered. None for a
+/// plain paragraph line.
+pub fn line_marker_len(line: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    if heading_level(trimmed).is_some() {
+        let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+        Some(indent + hashes + usize::from(trimmed[hashes..].starts_with(' ')))
+    } else if trimmed.starts_with("- [ ] ")
+        || trimmed.starts_with("- [x] ")
+        || trimmed.starts_with("- [X] ")
+    {
+        Some(indent + 6)
+    } else if trimmed == "- [ ]" || trimmed == "- [x]" || trimmed == "- [X]" {
+        Some(indent + 5)
+    } else if trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.starts_with("> ")
+    {
+        Some(indent + 2)
+    } else if trimmed == ">" {
+        Some(indent + 1)
+    } else {
+        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0
+            && matches!(trimmed[digits..].chars().next(), Some('.' | ')'))
+            && trimmed[digits + 1..].starts_with(' ')
+        {
+            Some(indent + digits + 2)
+        } else {
+            None
+        }
+    }
+}
+
+/// Delete range for a whole-line block (image/divider):
+/// the line plus its trailing newline (or the preceding
+/// one at EOF), and where the cursor lands.
+pub fn whole_line_delete_range(source: &str, inner: Range<usize>) -> (Range<usize>, usize) {
+    let chars: Vec<char> = source.chars().collect();
+    let start = chars[..inner.start.min(chars.len())]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let mut end = chars[inner.end.min(chars.len())..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map(|i| inner.end + i)
+        .unwrap_or(chars.len());
+    if end < chars.len() {
+        end += 1; // trailing newline
+        (start..end, start)
+    } else if start > 0 {
+        (start - 1..end, start - 1)
+    } else {
+        (start..end, start)
+    }
+}
+
 pub fn strip_marker_at(source: &str, cursor_char: usize) -> Option<(String, usize)> {
     let src: Vec<char> = source.chars().collect();
     if cursor_char > src.len() {
@@ -1761,21 +1803,8 @@ pub fn strip_marker_at(source: &str, cursor_char: usize) -> Option<(String, usiz
         .map(|i| cursor_char + i)
         .unwrap_or(src.len());
     let line: String = src[line_start..line_end].iter().collect();
-    let trimmed = line.trim_start();
-    let indent = line.len() - trimmed.len();
-    let marker_len = if let Some(level) = heading_level(trimmed) {
-        let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-        let _ = level;
-        indent + hashes + usize::from(trimmed[hashes..].starts_with(' '))
-    } else if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ") {
-        indent + 6
-    } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
-        indent + 2
-    } else if trimmed.starts_with("> ") {
-        indent + 2
-    } else {
-        return None;
-    };
+    let indent = line.len() - line.trim_start().len();
+    let marker_len = line_marker_len(&line)?;
     if cursor_char != line_start + marker_len {
         return None;
     }
@@ -1783,6 +1812,188 @@ pub fn strip_marker_at(source: &str, cursor_char: usize) -> Option<(String, usiz
     out.push_str(&" ".repeat(indent));
     out.extend(src[line_start + marker_len..].iter());
     Some((out, line_start + indent))
+}
+
+
+/// Snap a collapsed cursor out of a hidden block marker to
+/// the content start (Polish Part 1).
+pub fn snap_cursor(disp: &Display, src: usize) -> usize {
+    for (range, target) in &disp.snaps {
+        if src >= range.start && src < range.end {
+            return *target;
+        }
+    }
+    // Inside an image's Markdown: land after it, so typing
+    // and Backspace treat the picture as one unit.
+    for img in &disp.images {
+        if src > img.src.start && src < img.src.end {
+            return img.src.end;
+        }
+    }
+    src
+}
+
+/// Combining marks / vowel signs / virama that must never
+/// be separated from their base by Backspace/Delete
+/// (Devanagari conjuncts like तत्त्व stay whole).
+fn is_combining(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036f}'
+        | '\u{0900}'..='\u{0903}'
+        | '\u{093a}' | '\u{093c}'
+        | '\u{093e}'..='\u{094f}'
+        | '\u{0951}'..='\u{0957}'
+        | '\u{0962}'..='\u{0963}'
+        | '\u{0981}'..='\u{0983}'
+        | '\u{09bc}' | '\u{09be}'..='\u{09c4}'
+        | '\u{09c7}'..='\u{09c8}' | '\u{09cb}'..='\u{09cd}'
+        | '\u{09d7}' | '\u{09e2}'..='\u{09e3}'
+        | '\u{0a01}'..='\u{0a03}' | '\u{0a3c}'
+        | '\u{0a3e}'..='\u{0a42}' | '\u{0a47}'..='\u{0a48}'
+        | '\u{0a4b}'..='\u{0a4d}' | '\u{0a51}'
+        | '\u{0a70}'..='\u{0a71}' | '\u{0a75}'
+        | '\u{0a81}'..='\u{0a83}' | '\u{0abc}'
+        | '\u{0abe}'..='\u{0ac5}' | '\u{0ac7}'..='\u{0ac9}'
+        | '\u{0acb}'..='\u{0acd}' | '\u{0ae2}'..='\u{0ae3}'
+        | '\u{0b01}'..='\u{0b03}' | '\u{0b3c}'
+        | '\u{0b3e}'..='\u{0b44}' | '\u{0b47}'..='\u{0b48}'
+        | '\u{0b4b}'..='\u{0b4d}' | '\u{0b56}'..='\u{0b57}'
+        | '\u{0b62}'..='\u{0b63}'
+        | '\u{0b82}' | '\u{0bbe}'..='\u{0bc2}'
+        | '\u{0bc6}'..='\u{0bc8}' | '\u{0bca}'..='\u{0bcd}'
+        | '\u{0bd7}'
+        | '\u{0c00}'..='\u{0c04}' | '\u{0c3e}'..='\u{0c44}'
+        | '\u{0c46}'..='\u{0c48}' | '\u{0c4a}'..='\u{0c4d}'
+        | '\u{0c55}'..='\u{0c56}' | '\u{0c62}'..='\u{0c63}'
+        | '\u{0c81}'..='\u{0c83}' | '\u{0cbc}'
+        | '\u{0cbe}'..='\u{0cc4}' | '\u{0cc6}'..='\u{0cc8}'
+        | '\u{0cca}'..='\u{0ccd}' | '\u{0cd5}'..='\u{0cd6}'
+        | '\u{0ce2}'..='\u{0ce3}'
+        | '\u{0d01}'..='\u{0d03}' | '\u{0d3e}'..='\u{0d44}'
+        | '\u{0d46}'..='\u{0d48}' | '\u{0d4a}'..='\u{0d4d}'
+        | '\u{0d57}' | '\u{0d62}'..='\u{0d63}'
+        | '\u{200c}' | '\u{200d}')
+}
+
+fn is_virama(c: char) -> bool {
+    matches!(c, '\u{094d}' | '\u{09cd}' | '\u{0a4d}' | '\u{0acd}'
+        | '\u{0b4d}' | '\u{0bcd}' | '\u{0c4d}' | '\u{0ccd}' | '\u{0d4d}')
+}
+
+/// Start of the grapheme cluster ending at `end` (char idx).
+pub fn prev_cluster_start(chars: &[char], end: usize) -> usize {
+    if end == 0 {
+        return 0;
+    }
+    let mut i = end - 1;
+    // Trailing combining marks belong to the base before them.
+    while i > 0 && is_combining(chars[i]) {
+        i -= 1;
+    }
+    // Conjunct: base + virama + base (+ marks) is one cluster.
+    while i >= 2 && is_virama(chars[i - 1]) {
+        i -= 2;
+        while i > 0 && is_combining(chars[i]) && !is_virama(chars[i]) {
+            i -= 1;
+        }
+    }
+    i
+}
+
+/// End of the grapheme cluster starting at `start`.
+pub fn next_cluster_end(chars: &[char], start: usize) -> usize {
+    if start >= chars.len() {
+        return chars.len();
+    }
+    let mut i = start + 1;
+    loop {
+        while i < chars.len() && is_combining(chars[i]) && !is_virama(chars[i]) {
+            i += 1;
+        }
+        if i + 1 < chars.len() && is_virama(chars[i]) {
+            i += 2; // virama + next base, then its marks
+            continue;
+        }
+        break;
+    }
+    i.min(chars.len())
+}
+
+/// Word range to the left of a display cursor (Ctrl+Backspace):
+/// whitespace, then one word/punctuation run.
+pub fn word_range_left(text: &str, cursor: usize) -> Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = cursor.min(chars.len());
+    while i > 0 && chars[i - 1] == ' ' {
+        i -= 1;
+    }
+    if i > 0 && chars[i - 1] != '\n' {
+        let word = chars[i - 1].is_alphanumeric() || chars[i - 1] == '_';
+        while i > 0
+            && chars[i - 1] != '\n'
+            && chars[i - 1] != ' '
+            && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_') == word
+        {
+            i -= 1;
+        }
+    }
+    i..cursor.min(chars.len())
+}
+
+/// Word range to the right of a display cursor (Ctrl+Delete).
+pub fn word_range_right(text: &str, cursor: usize) -> Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = cursor.min(chars.len());
+    while i < chars.len() && chars[i] == ' ' {
+        i += 1;
+    }
+    if i < chars.len() && chars[i] != '\n' {
+        let word = chars[i].is_alphanumeric() || chars[i] == '_';
+        while i < chars.len()
+            && chars[i] != '\n'
+            && chars[i] != ' '
+            && (chars[i].is_alphanumeric() || chars[i] == '_') == word
+        {
+            i += 1;
+        }
+    }
+    cursor.min(chars.len())..i
+}
+
+/// Rewrite one link's Markdown, touching only its own range.
+pub fn rewrite_link(source: &str, link: &LinkInfo, label: &str, target: &str) -> String {
+    let replacement = match link.kind {
+        LinkKind::Wiki => {
+            if label.trim().is_empty() || label.trim() == target.trim() {
+                format!("[[{}]]", target.trim())
+            } else {
+                format!("[[{}|{}]]", target.trim(), label.trim())
+            }
+        }
+        LinkKind::Md => {
+            let dest = target.trim();
+            if dest.contains(' ') {
+                format!("[{}](<{dest}>)", label.trim())
+            } else {
+                format!("[{}]({dest})", label.trim())
+            }
+        }
+        LinkKind::Url => target.trim().to_string(),
+    };
+    let chars: Vec<char> = source.chars().collect();
+    let mut out: String = chars[..link.src.start.min(chars.len())].iter().collect();
+    out.push_str(&replacement);
+    out.extend(chars[link.src.end.min(chars.len())..].iter());
+    out
+}
+
+/// Remove a link, keeping its visible name as plain text.
+pub fn remove_link(source: &str, link: &LinkInfo) -> (String, usize) {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out: String = chars[..link.src.start.min(chars.len())].iter().collect();
+    out.push_str(&link.label);
+    out.extend(chars[link.src.end.min(chars.len())..].iter());
+    (out, link.src.start + link.label.chars().count())
 }
 
 /// Is `cursor` (char idx) inside a fenced code block or an
@@ -2289,6 +2500,20 @@ struct LinkPrompt {
     focus: bool,
 }
 
+/// Link pill popup (Polish Part 1): click a pill for
+/// Open / Edit / Copy link / Remove link. Edit swaps the
+/// popup body for label + target fields.
+#[derive(Clone)]
+struct LinkPopup {
+    link: LinkInfo,
+    pos: egui::Pos2,
+    rect: Option<Rect>,
+    editing: bool,
+    label_buf: String,
+    target_buf: String,
+    focus: bool,
+}
+
 /// Text cursor height for a font size: 1.2x the font,
 /// never the full line/image row height.
 fn cursor_height(font_size: f32) -> f32 {
@@ -2333,6 +2558,7 @@ pub struct ContState {
     menu: Option<MenuState>,
     dismissed: Option<(MenuKind, usize)>,
     link_prompt: Option<LinkPrompt>,
+    link_popup: Option<LinkPopup>,
     /// Selection latched for the toolbar: clicking a toolbar
     /// button collapses the TextEdit selection on pointer
     /// down, so the toolbar must remember what was selected.
@@ -2394,6 +2620,7 @@ impl Default for ContState {
             menu: None,
             dismissed: None,
             link_prompt: None,
+            link_popup: None,
             toolbar_latch: None,
             toolbar_rect: None,
             create_offer: None,
@@ -2622,7 +2849,7 @@ fn style_line_height(sty: Sty) -> f32 {
 }
 
 fn style_color(sty: Sty, pal: &Palette) -> egui::Color32 {
-    if sty.table_grid || sty.checkbox {
+    if sty.table_grid || sty.checkbox || sty.link_icon {
         // Overlay paints the real table grid / 16px box.
         egui::Color32::TRANSPARENT
     } else if sty.symbol {
@@ -2690,17 +2917,14 @@ fn layout_job_boosted(
                 font_id: style_font(sty),
                 line_height: Some((style_line_height(sty) + boost).max(1.0)),
                 color,
-                underline: if sty.link {
-                    egui::Stroke::new(1.0, color)
-                } else {
-                    egui::Stroke::NONE
-                },
+                // Link pills (overlay) replace the underline.
+                underline: egui::Stroke::NONE,
                 strikethrough: if sty.strike {
                     egui::Stroke::new(1.0, color)
                 } else {
                     egui::Stroke::NONE
                 },
-                background: if sty.missing || sty.code || sty.fence {
+                background: if sty.code || sty.fence {
                     pal.well
                 } else {
                     egui::Color32::TRANSPARENT
@@ -2811,7 +3035,63 @@ fn layout_galley(
         || !disp.block_boosts.is_empty()
         || !extra_boosts.is_empty();
     if text != disp.text {
-        let job = layout_job(text, &disp.styles, pal, wrap);
+        // Only IME composition reaches here now (typing is
+        // intercepted before the TextEdit, Polish Part 1):
+        // the buffer holds preedit text the display does not
+        // know yet. Lay out with the display's styles, list
+        // adjustments and boosts shifted past the insertion,
+        // so composition never shakes the page the way the
+        // old plain-layout edit frame did.
+        let (a, b, c) = diff(&disp.text, text, text.chars().count());
+        let delta = c as isize - b as isize;
+        let shift = |idx: usize| -> usize {
+            if idx >= b {
+                (idx as isize + delta).max(0) as usize
+            } else {
+                idx
+            }
+        };
+        let mut styles: Vec<Sty> = Vec::with_capacity(text.chars().count());
+        let ins_sty = disp
+            .styles
+            .get(a.saturating_sub(1))
+            .copied()
+            .unwrap_or_default();
+        styles.extend(disp.styles.iter().take(a).copied());
+        styles.extend(std::iter::repeat_n(ins_sty, c - a));
+        styles.extend(disp.styles.iter().skip(b).copied());
+        let mut adjustments: Vec<(usize, f32)> = Vec::new();
+        let disp_chars: Vec<char> = disp.text.chars().collect();
+        for list in &disp.lists {
+            let marker_text: String = disp_chars
+                .get(list.marker.clone())
+                .map(|ch| ch.iter().collect())
+                .unwrap_or_default();
+            let marker_w = ui.fonts(|f| {
+                f.layout_no_wrap(marker_text, style_font(Sty::default()), pal.text)
+                    .size()
+                    .x
+            });
+            adjustments.push((
+                shift(list.marker.start),
+                list.level as f32 * tokens::DOC_LIST_INDENT,
+            ));
+            adjustments.push((
+                shift(list.content_start),
+                (tokens::DOC_LIST_INDENT - marker_w).max(0.0),
+            ));
+        }
+        let mut boosts: Vec<(Range<usize>, f32)> = disp
+            .block_boosts
+            .iter()
+            .map(|(r, e)| (shift(r.start)..shift(r.end), *e))
+            .collect();
+        boosts.extend(
+            extra_boosts
+                .iter()
+                .map(|(r, e)| (shift(r.start)..shift(r.end), *e)),
+        );
+        let job = layout_job_boosted(text, &styles, pal, wrap, &boosts, &adjustments);
         return ui.fonts(|f| f.layout_job(job));
     }
     // Exact list positioning: marker at level*24, content
@@ -3081,13 +3361,13 @@ impl SutraApp {
         let id = egui::Id::new(EDITOR_ID);
         let p = self.cont.disp.rev[primary.min(self.cont.disp.rev.len() - 1)];
         let s = self.cont.disp.rev[secondary.min(self.cont.disp.rev.len() - 1)];
-        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
-            state.cursor.set_char_range(Some(egui::text::CCursorRange {
-                primary: egui::text::CCursor::new(p),
-                secondary: egui::text::CCursor::new(s),
-            }));
-            state.store(ctx, id);
-        }
+        let mut state =
+            egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange {
+            primary: egui::text::CCursor::new(p),
+            secondary: egui::text::CCursor::new(s),
+        }));
+        state.store(ctx, id);
     }
 
     fn cont_push_undo(&mut self, before: String, cursor: usize, typing: bool) {
@@ -3127,6 +3407,7 @@ impl SutraApp {
         typing: bool,
     ) {
         self.cont.toolbar_latch = None;
+        self.cont.link_popup = None;
         self.cont.img_sel = None;
         self.cont.img_drag = None;
         if new_source != self.cont.source {
@@ -3199,7 +3480,7 @@ impl SutraApp {
     /// open note's folder. Never overwrites: an existing
     /// same-stem note anywhere is opened instead, and the
     /// vault create suffixes on a file clash.
-    fn create_wiki_note(&mut self, title: &str) -> Option<String> {
+    pub(crate) fn create_wiki_note(&mut self, title: &str) -> Option<String> {
         if let Some(rel) = self.resolve_wiki(title) {
             return Some(rel);
         }
@@ -3647,6 +3928,7 @@ impl SutraApp {
             self.cont.menu = None;
             self.cont.dismissed = None;
             self.cont.link_prompt = None;
+            self.cont.link_popup = None;
             self.cont.create_offer = None;
             self.cont.ever_focused = false;
             self.cont.body_snapshot = String::new(); // force resync below
@@ -3862,7 +4144,11 @@ impl SutraApp {
 
         // ---- keyboard intercepts (before the TextEdit) ----
         let mut edited = false;
-        if (focused || self.cont.menu.is_some()) && !ime_busy && self.cont.link_prompt.is_none() {
+        if (focused || self.cont.menu.is_some())
+            && !ime_busy
+            && self.cont.link_prompt.is_none()
+            && !self.cont.link_popup.as_ref().is_some_and(|p| p.editing)
+        {
             edited = self.cont_handle_keys(
                 &ctx,
                 src_primary,
@@ -3873,13 +4159,33 @@ impl SutraApp {
             );
         }
 
-        // Cursor moved to another line: rebuild so symbols
-        // show only there. Same frame, before rendering, so
-        // no flicker frame is ever drawn.
-        if !edited && !ime_busy {
+        // Symbols never show (Polish Part 1), so the display
+        // no longer depends on the cursor line — except a
+        // table row being edited raw. Rebuild only when the
+        // cursor enters/leaves a table row, and snap a
+        // collapsed cursor out of hidden markers. Same
+        // frame, before rendering: no flicker frame.
+        if !edited && !ime_busy && focused {
             let cursor_line = line_of(&self.cont.source, src_primary);
-            if cursor_line != self.cont.disp.cursor_line {
-                self.cont_rebuild(&ctx, src_primary, src_secondary);
+            let table_lines: Vec<usize> =
+                self.cont.disp.table_rows.iter().map(|t| t.src_line).collect();
+            let table_flip = cursor_line != self.cont.disp.cursor_line
+                && (table_lines.contains(&cursor_line)
+                    || table_lines.contains(&self.cont.disp.cursor_line));
+            let snapped = if src_lo == src_hi {
+                snap_cursor(&self.cont.disp, src_primary)
+            } else {
+                src_primary
+            };
+            if table_flip || snapped != src_primary {
+                self.cont_rebuild(&ctx, snapped, snapped);
+            } else if cursor_line != self.cont.disp.cursor_line {
+                // Keep cursor_line current without a rebuild:
+                // checkbox/image overlays no longer key off it,
+                // only the table raw row does (handled above).
+                let mut disp = (*self.cont.disp).clone();
+                disp.cursor_line = cursor_line;
+                self.cont.disp = Arc::new(disp);
             }
         }
 
@@ -4014,11 +4320,20 @@ impl SutraApp {
             ctx.request_repaint();
         }
 
-        if !self.cont.composing {
+        if !self.cont.composing && self.cont.ever_focused {
+            // A click may have landed in a table row (raw
+            // cells) or a hidden marker (snap): one more
+            // frame applies it before the user types.
             let now_src = self.cont_cursor_src(&ctx);
-            if line_of(&self.cont.source, now_src) != self.cont.disp.cursor_line
-                && self.cont.ever_focused
-            {
+            let now_line = line_of(&self.cont.source, now_src);
+            let table_flip = now_line != self.cont.disp.cursor_line
+                && self
+                    .cont
+                    .disp
+                    .table_rows
+                    .iter()
+                    .any(|t| t.src_line == now_line || t.src_line == self.cont.disp.cursor_line);
+            if table_flip || snap_cursor(&self.cont.disp, now_src) != now_src {
                 ctx.request_repaint();
             }
         }
@@ -4088,12 +4403,30 @@ impl SutraApp {
                     let idx = range.primary.index;
                     if let Some(rect) = char_rect(&galley, galley_pos, idx) {
                         let styles = &self.cont.disp.styles;
-                        let font_size = styles
-                            .get(idx.min(styles.len().saturating_sub(1)))
-                            .map(|st| style_font(*st).size)
-                            .unwrap_or(tokens::TYPE_BODY.size);
+                        let disp_chars: Vec<char> =
+                            self.cont.disp.text.chars().collect();
+                        // At a line end the next char is the
+                        // newline (body style); the cursor
+                        // belongs to the line it ends, so take
+                        // the previous char's font there.
+                        let sty_idx = if idx >= disp_chars.len()
+                            || disp_chars.get(idx) == Some(&'\n')
+                        {
+                            idx.saturating_sub(1)
+                        } else {
+                            idx
+                        };
+                        let sty = styles.get(sty_idx).copied().unwrap_or_default();
+                        let font_size = style_font(sty).size;
                         let h = cursor_height(font_size);
-                        let cy = rect.center().y;
+                        // Beside a whole-line image the cursor
+                        // sits at the top of the row, 1.2x the
+                        // body font — never image-stretched.
+                        let cy = if sty.image_line {
+                            rect.top() + tokens::TYPE_BODY.line_height / 2.0
+                        } else {
+                            rect.center().y
+                        };
                         let typing = self
                             .cont
                             .last_typing_push
@@ -4167,6 +4500,380 @@ impl SutraApp {
     /// Tab indent, marker-strip Backspace, Ctrl+B/I, image
     /// paste. Returns true when the source was edited.
     fn cont_handle_keys(
+        &mut self,
+        ctx: &egui::Context,
+        src_primary: usize,
+        src_lo: usize,
+        src_hi: usize,
+        active_trig: &Option<(MenuKind, Trigger)>,
+        menu_rows: &[MenuRow],
+    ) -> bool {
+        let mut edited = self.cont_handle_keys_inner(
+            ctx,
+            src_primary,
+            src_lo,
+            src_hi,
+            active_trig,
+            menu_rows,
+        );
+        // Polish Part 1: every remaining text-mutating event
+        // is applied to the source here, before the TextEdit
+        // sees it. The TextEdit buffer therefore always
+        // equals the display buffer, so its layouter never
+        // falls back to the plain layout that shook the page
+        // for one frame on every keystroke (the bullet-add
+        // shake: list indent/block gaps/image heights all
+        // vanished for that frame).
+        if self.cont.link_prompt.is_none()
+            && !self.cont.link_popup.as_ref().is_some_and(|p| p.editing)
+            && !self
+                .cont
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.notes_stage)
+        {
+            edited |= self.cont_intercept_text(ctx);
+        }
+        edited
+    }
+
+    fn cont_selection_src(&self, ctx: &egui::Context) -> (usize, usize, usize) {
+        let (p, s) = egui::text_edit::TextEditState::load(ctx, egui::Id::new(EDITOR_ID))
+            .and_then(|st| st.cursor.char_range())
+            .map(|r| (r.primary.index, r.secondary.index))
+            .unwrap_or((0, 0));
+        let map = &self.cont.disp.map;
+        let primary = map[p.min(map.len() - 1)];
+        let secondary = map[s.min(map.len() - 1)];
+        (primary, primary.min(secondary), primary.max(secondary))
+    }
+
+    fn cont_replace_selection(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+        typing: bool,
+    ) {
+        let (_, lo, hi) = self.cont_selection_src(ctx);
+        let chars: Vec<char> = self.cont.source.chars().collect();
+        let mut out: String = chars[..lo.min(chars.len())].iter().collect();
+        out.push_str(text);
+        out.extend(chars[hi.min(chars.len())..].iter());
+        let cursor = lo + text.chars().count();
+        self.cont_apply(ctx, out, (cursor, cursor), typing);
+    }
+
+    fn cont_enter(&mut self, ctx: &egui::Context) {
+        let (primary, lo, hi) = self.cont_selection_src(ctx);
+        // Enter at a heading's content start puts an empty
+        // paragraph above; the heading itself stays intact.
+        if lo == hi && strip_marker_at(&self.cont.source, primary).is_some() {
+            let chars: Vec<char> = self.cont.source.chars().collect();
+            let line_start = chars[..primary.min(chars.len())]
+                .iter()
+                .rposition(|&c| c == '\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let line: String = chars[line_start..].iter().take_while(|&&c| c != '\n').collect();
+            if heading_level(line.trim_start()).is_some() {
+                let mut out: String = chars[..line_start].iter().collect();
+                out.push('\n');
+                out.extend(chars[line_start..].iter());
+                self.cont_apply(ctx, out, (primary + 1, primary + 1), false);
+                return;
+            }
+        }
+        self.cont_replace_selection(ctx, "\n", false);
+    }
+
+    fn cont_delete_range(&mut self, ctx: &egui::Context, range: Range<usize>, cursor: usize) {
+        let chars: Vec<char> = self.cont.source.chars().collect();
+        let mut out: String = chars[..range.start.min(chars.len())].iter().collect();
+        out.extend(chars[range.end.min(chars.len())..].iter());
+        self.cont_apply(ctx, out, (cursor, cursor), true);
+    }
+
+    fn cont_backspace(&mut self, ctx: &egui::Context) {
+        let (primary, lo, hi) = self.cont_selection_src(ctx);
+        if lo != hi {
+            self.cont_delete_range(ctx, lo..hi, lo);
+            return;
+        }
+        if let Some((new_source, cursor)) = strip_marker_at(&self.cont.source, primary) {
+            self.cont_apply(ctx, new_source, (cursor, cursor), true);
+            return;
+        }
+        let source = self.cont.source.clone();
+        let chars: Vec<char> = source.chars().collect();
+        let line = line_of(&source, primary);
+        if self.cont.disp.table_rows.iter().any(|t| t.src_line == line) {
+            if primary > 0 {
+                let start = prev_cluster_start(&chars, primary);
+                self.cont_delete_range(ctx, start..primary, start);
+            }
+            return;
+        }
+        let disp = self.cont.disp.clone();
+        let mut disp_cursor = disp.rev[primary.min(disp.rev.len() - 1)];
+        let disp_chars: Vec<char> = disp.text.chars().collect();
+        if disp_cursor == 0 {
+            return;
+        }
+        // Backspace at a link pill's name start deletes the
+        // character before the pill, not its markup.
+        if disp.styles.get(disp_cursor - 1).is_some_and(|s| s.link_icon) {
+            if disp_cursor < 2 {
+                return;
+            }
+            disp_cursor -= 1;
+        }
+        let prev_sty = disp.styles.get(disp_cursor - 1).copied().unwrap_or_default();
+        if prev_sty.inline_image || prev_sty.image_line {
+            if let Some(img) = disp
+                .images
+                .iter()
+                .find(|i| disp_cursor - 1 >= i.disp.start && disp_cursor - 1 < i.disp.end)
+                .cloned()
+            {
+                if img.whole {
+                    let (range, cursor) = whole_line_delete_range(&source, img.src.clone());
+                    self.cont_delete_range(ctx, range, cursor);
+                } else {
+                    let cursor = img.src.start;
+                    self.cont_delete_range(ctx, img.src.clone(), cursor);
+                }
+                return;
+            }
+        }
+        if prev_sty.divider {
+            let src_idx = disp.map[disp_cursor - 1];
+            let (range, cursor) = whole_line_delete_range(&source, src_idx..src_idx + 1);
+            self.cont_delete_range(ctx, range, cursor);
+            return;
+        }
+        if disp_chars[disp_cursor - 1] == '\n' {
+            let src_nl = disp.map[disp_cursor - 1];
+            // Never merge code into its fence line.
+            let prev_line_start = chars[..src_nl]
+                .iter()
+                .rposition(|&c| c == '\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let prev_line: String =
+                chars[prev_line_start..src_nl].iter().collect();
+            if prev_line.trim_start().starts_with("```")
+                || prev_line.trim_start().starts_with("~~~")
+            {
+                return;
+            }
+            self.cont_delete_range(ctx, src_nl..src_nl + 1, src_nl);
+            return;
+        }
+        let src_idx = disp.map[disp_cursor - 1];
+        let end = (src_idx + 1).min(chars.len());
+        let start = prev_cluster_start(&chars, end);
+        self.cont_delete_range(ctx, start..end, start);
+    }
+
+    fn cont_delete_forward(&mut self, ctx: &egui::Context) {
+        let (primary, lo, hi) = self.cont_selection_src(ctx);
+        if lo != hi {
+            self.cont_delete_range(ctx, lo..hi, lo);
+            return;
+        }
+        let source = self.cont.source.clone();
+        let chars: Vec<char> = source.chars().collect();
+        let line = line_of(&source, primary);
+        if self.cont.disp.table_rows.iter().any(|t| t.src_line == line) {
+            if primary < chars.len() {
+                let end = next_cluster_end(&chars, primary);
+                self.cont_delete_range(ctx, primary..end, primary);
+            }
+            return;
+        }
+        let disp = self.cont.disp.clone();
+        let disp_cursor = disp.rev[primary.min(disp.rev.len() - 1)];
+        let disp_chars: Vec<char> = disp.text.chars().collect();
+        if disp_cursor >= disp_chars.len() {
+            return;
+        }
+        let next_sty = disp.styles.get(disp_cursor).copied().unwrap_or_default();
+        if next_sty.link_icon {
+            if let Some(link) = disp
+                .links
+                .iter()
+                .find(|l| l.disp.start == disp_cursor)
+                .cloned()
+            {
+                let cursor = link.src.start;
+                self.cont_delete_range(ctx, link.src.clone(), cursor);
+                return;
+            }
+        }
+        if next_sty.inline_image || next_sty.image_line {
+            if let Some(img) = disp
+                .images
+                .iter()
+                .find(|i| disp_cursor >= i.disp.start && disp_cursor < i.disp.end)
+                .cloned()
+            {
+                if img.whole {
+                    let (range, cursor) = whole_line_delete_range(&source, img.src.clone());
+                    self.cont_delete_range(ctx, range, cursor);
+                } else {
+                    let cursor = img.src.start;
+                    self.cont_delete_range(ctx, img.src.clone(), cursor);
+                }
+                return;
+            }
+        }
+        if next_sty.divider {
+            let src_idx = disp.map[disp_cursor];
+            let (range, cursor) = whole_line_delete_range(&source, src_idx..src_idx + 1);
+            self.cont_delete_range(ctx, range, cursor);
+            return;
+        }
+        if disp_chars[disp_cursor] == '\n' {
+            // Join the next line, stripping its marker so its
+            // text merges as text (Notion behaviour).
+            let src_nl = disp.map[disp_cursor];
+            let next_start = src_nl + 1;
+            let next_line: String =
+                chars[next_start.min(chars.len())..].iter().take_while(|&&c| c != '\n').collect();
+            let marker = line_marker_len(&next_line).unwrap_or(0);
+            self.cont_delete_range(ctx, src_nl..next_start + marker, primary);
+            return;
+        }
+        let src_idx = disp.map[disp_cursor];
+        let end = next_cluster_end(&chars, src_idx);
+        self.cont_delete_range(ctx, src_idx..end, primary);
+    }
+
+    fn cont_word_delete(&mut self, ctx: &egui::Context, left: bool) {
+        let (primary, lo, hi) = self.cont_selection_src(ctx);
+        if lo != hi {
+            self.cont_delete_range(ctx, lo..hi, lo);
+            return;
+        }
+        let disp = self.cont.disp.clone();
+        let disp_cursor = disp.rev[primary.min(disp.rev.len() - 1)];
+        let range = if left {
+            word_range_left(&disp.text, disp_cursor)
+        } else {
+            word_range_right(&disp.text, disp_cursor)
+        };
+        if range.is_empty() {
+            // At a line edge, word-delete joins lines.
+            if left {
+                self.cont_backspace(ctx);
+            } else {
+                self.cont_delete_forward(ctx);
+            }
+            return;
+        }
+        let mut src_a = disp.map[range.start.min(disp.map.len() - 1)];
+        let mut src_b = disp.map[range.end.min(disp.map.len() - 1)];
+        // Never leave half a link/image markup behind.
+        for link in &disp.links {
+            if src_a < link.src.end && src_b > link.src.start {
+                src_a = src_a.min(link.src.start);
+                src_b = src_b.max(link.src.end);
+            }
+        }
+        for img in &disp.images {
+            if src_a < img.src.end && src_b > img.src.start {
+                src_a = src_a.min(img.src.start);
+                src_b = src_b.max(img.src.end);
+            }
+        }
+        let cursor = if left { src_a } else { primary.min(src_a) };
+        self.cont_delete_range(ctx, src_a..src_b, cursor);
+    }
+
+    /// Apply Text/Paste/Enter/Backspace/Delete events to the
+    /// source and consume them, so the TextEdit never mutates
+    /// its buffer (see the shake note in cont_handle_keys).
+    fn cont_intercept_text(&mut self, ctx: &egui::Context) -> bool {
+        let events = ctx.input(|i| i.events.clone());
+        let mut consumed: Vec<usize> = Vec::new();
+        let mut edited = false;
+        let mut entered = false;
+        for (idx, event) in events.iter().enumerate() {
+            match event {
+                egui::Event::Text(t) => {
+                    if t == "\n" || t == "\r" {
+                        if !entered {
+                            self.cont_enter(ctx);
+                            edited = true;
+                        }
+                        entered = false;
+                        consumed.push(idx);
+                    } else if t == "\t" {
+                        consumed.push(idx);
+                    } else {
+                        let clean: String =
+                            t.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            self.cont_replace_selection(ctx, &clean, true);
+                            edited = true;
+                        }
+                        consumed.push(idx);
+                    }
+                }
+                egui::Event::Paste(t) => {
+                    let clean = t.replace("\r\n", "\n").replace('\r', "\n");
+                    if !clean.is_empty() {
+                        self.cont_replace_selection(ctx, &clean, false);
+                        edited = true;
+                    }
+                    consumed.push(idx);
+                }
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    match key {
+                        egui::Key::Enter => {
+                            self.cont_enter(ctx);
+                            edited = true;
+                            entered = true;
+                            consumed.push(idx);
+                        }
+                        egui::Key::Backspace => {
+                            if modifiers.ctrl || modifiers.command || modifiers.alt {
+                                self.cont_word_delete(ctx, true);
+                            } else {
+                                self.cont_backspace(ctx);
+                            }
+                            edited = true;
+                            consumed.push(idx);
+                        }
+                        egui::Key::Delete => {
+                            if modifiers.ctrl || modifiers.command || modifiers.alt {
+                                self.cont_word_delete(ctx, false);
+                            } else {
+                                self.cont_delete_forward(ctx);
+                            }
+                            edited = true;
+                            consumed.push(idx);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !consumed.is_empty() {
+            let mut n = 0usize;
+            ctx.input_mut(|i| {
+                i.events.retain(|_| {
+                    let keep = !consumed.contains(&n);
+                    n += 1;
+                    keep
+                });
+            });
+        }
+        edited
+    }
+
+    fn cont_handle_keys_inner(
         &mut self,
         ctx: &egui::Context,
         src_primary: usize,
@@ -4719,7 +5426,7 @@ impl SutraApp {
             let mut i = 0;
             while i < styles.len() {
                 let sty = styles[i];
-                if !(sty.code || sty.link || sty.missing) || sty.fence {
+                if !sty.code || sty.fence {
                     i += 1;
                     continue;
                 }
@@ -4745,15 +5452,6 @@ impl SutraApp {
                             0.0,
                             pal.workspace,
                         );
-                        if sty.link {
-                            ui.painter().line_segment(
-                                [
-                                    egui::pos2(a.left(), text_bottom - 1.0),
-                                    egui::pos2(b.right(), text_bottom - 1.0),
-                                ],
-                                Stroke::new(1.0, pal.accent),
-                            );
-                        }
                     }
                 }
                 i = j;
@@ -4781,11 +5479,6 @@ impl SutraApp {
                 egui::Id::new(("cont_fold", &h.key)),
                 Sense::click(),
             );
-            let icon = if h.folded {
-                Icon::ChevronRight
-            } else {
-                Icon::ChevronDown
-            };
             let color = if h.folded {
                 pal.accent
             } else if resp.hovered() {
@@ -4793,11 +5486,18 @@ impl SutraApp {
             } else {
                 pal.meta
             };
+            // Fixed box, chevron only rotates (layout-shift
+            // rule); hover changes colour only.
             let icon_rect = Rect::from_center_size(
                 chev.center(),
                 egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
             );
-            crate::icons::paint(ui.painter(), icon, icon_rect, color);
+            let fold_t = crate::motion::collapse_t(
+                &ctx,
+                egui::Id::new(("cont_fold_rot", &h.key)),
+                !h.folded,
+            );
+            crate::icons::chevron_rot(ui.painter(), icon_rect, color, fold_t);
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -4844,8 +5544,8 @@ impl SutraApp {
         // ---- clickable checkboxes: the shared 16px box
         // (Part 4), 8px gap to the text, 28px hit area.
         // The marker glyph is transparent; the box is
-        // painted here. On the cursor line raw Markdown
-        // shows instead, but the box area stays clickable.
+        // painted here, on the cursor line too (symbols
+        // never show, Polish Part 1).
         let mut checkbox_toggle: Option<usize> = None;
         for cb in &self.cont.disp.checkboxes {
             let Some(rect) = char_rect(galley, galley_pos, cb.disp_char) else {
@@ -4863,7 +5563,7 @@ impl SutraApp {
                 ),
                 egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
             );
-            if cb.src_line != self.cont.disp.cursor_line {
+            {
                 let p = ui.painter();
                 if cb.done {
                     p.rect_filled(box_rect, tokens::RADIUS_CHIP, pal.accent);
@@ -5019,11 +5719,9 @@ impl SutraApp {
                     .map(|i| i.src_line);
             }
         }
-        let cursor_line = self.cont.disp.cursor_line;
         for img in &self.cont.disp.images.clone() {
-            if img.src_line == cursor_line {
-                continue; // raw Markdown shows; height reserved
-            }
+            // Picture only, even on the cursor line
+            // (Polish Part 1); its path never shows.
             let row = if img.whole {
                 row_rect(galley, galley_pos, img.disp_char, text_w)
             } else {
@@ -5520,30 +6218,336 @@ impl SutraApp {
             }
         }
 
-        // ---- link hover + click ----
+        // ---- link pills + popup (Polish Part 1) ----
+        // Pill: rounded tinted background, icon in the
+        // reserved em-space slot, visible name only. Click
+        // opens Open / Edit / Copy link / Remove link;
+        // Ctrl+click follows directly.
         let clicked = ctx.input(|i| {
             i.pointer.button_clicked(egui::PointerButton::Primary)
         });
         let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        if let Some(pos) = pointer {
-            if clip.contains(pos) {
-                let disp_idx = galley
-                    .cursor_from_pos(pos - galley_pos)
-                    .ccursor
-                    .index;
-                if let Some(link) = self
+        let sel_disp = (
+            self.cont.disp.rev[src_lo.min(self.cont.disp.rev.len() - 1)],
+            self.cont.disp.rev[src_hi.min(self.cont.disp.rev.len() - 1)],
+        );
+        // QA hook: SUTRA_QA_LINK_POPUP=1 opens the first
+        // link's popup once (screenshot proof).
+        if self.cont.link_popup.is_none()
+            && std::env::var("SUTRA_QA_LINK_POPUP").as_deref() == Ok("1")
+        {
+            let done_id = egui::Id::new("qa_link_popup");
+            if !ctx.data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+                ctx.data_mut(|d| d.insert_temp(done_id, true));
+                if let Some(link) = self.cont.disp.links.first().cloned() {
+                    if let Some(rect) = char_rect(galley, galley_pos, link.disp.start) {
+                        self.cont.link_popup = Some(LinkPopup {
+                            label_buf: link.label.clone(),
+                            target_buf: link.target.clone(),
+                            link,
+                            pos: egui::pos2(rect.left(), rect.bottom() + tokens::S1),
+                            rect: None,
+                            editing: false,
+                            focus: false,
+                        });
+                    }
+                }
+            }
+        }
+        let mut link_clicked: Option<(LinkInfo, egui::Pos2)> = None;
+        for link in &self.cont.disp.links.clone() {
+            // Row segments of this pill (a wrapped label
+            // paints one pill segment per row).
+            let mut segments: Vec<(Rect, String, usize)> = Vec::new();
+            {
+                let disp_chars: Vec<char> = self.cont.disp.text.chars().collect();
+                let mut idx = 0usize;
+                for row in &galley.rows {
+                    let n = row.glyphs.len();
+                    let row_range = idx..idx + n;
+                    let lo = link.disp.start.max(row_range.start);
+                    let hi = link.disp.end.min(row_range.end);
+                    if lo < hi {
+                        let first = &row.glyphs[lo - idx];
+                        let last = &row.glyphs[hi - 1 - idx];
+                        let rect = Rect::from_min_max(
+                            galley_pos + egui::vec2(first.pos.x, row.rect.top()),
+                            galley_pos
+                                + egui::vec2(
+                                    last.pos.x + last.advance_width,
+                                    row.rect.bottom(),
+                                ),
+                        );
+                        let text: String =
+                            disp_chars[lo..hi].iter().collect();
+                        segments.push((rect, text, lo));
+                    }
+                    idx += n + usize::from(row.ends_with_newline);
+                }
+            }
+            let hovered = pointer.is_some_and(|pos| {
+                clip.contains(pos)
+                    && segments.iter().any(|(r, _, _)| r.expand2(egui::vec2(2.0, 0.0)).contains(pos))
+            });
+            if hovered {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let selected = sel_disp.0 < link.disp.end && link.disp.start < sel_disp.1
+                && sel_disp.0 != sel_disp.1;
+            for (seg_i, (rect, text, lo)) in segments.iter().enumerate() {
+                if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
+                    continue;
+                }
+                let pill_h = (rect.height() - 4.0).clamp(18.0, 30.0);
+                let pill = Rect::from_center_size(
+                    rect.center(),
+                    egui::vec2(rect.width() + tokens::S2, pill_h),
+                );
+                if !selected {
+                    let fill = if link.missing {
+                        pal.error.gamma_multiply(if hovered { 0.28 } else { 0.16 })
+                    } else if hovered {
+                        pal.accent.gamma_multiply(0.30)
+                    } else {
+                        pal.accent.gamma_multiply(0.16)
+                    };
+                    ui.painter().rect_filled(pill, pill_h / 2.0, fill);
+                }
+                // Icon in the reserved slot (first segment).
+                let mut label_x = rect.left();
+                let mut label_text = text.as_str();
+                if seg_i == 0 && *lo == link.disp.start {
+                    let icon_rect = Rect::from_center_size(
+                        egui::pos2(rect.left() + tokens::S2, rect.center().y),
+                        egui::vec2(tokens::ICON_SM, tokens::ICON_SM),
+                    );
+                    let icon = match link.kind {
+                        LinkKind::Wiki => Icon::Page,
+                        LinkKind::Md => Icon::Link,
+                        LinkKind::Url => Icon::Globe,
+                    };
+                    crate::icons::paint(
+                        ui.painter(),
+                        icon,
+                        icon_rect,
+                        if link.missing { pal.error } else { pal.accent },
+                    );
+                    // Label glyphs start after the em-space.
+                    if let Some(first) = galley.rows.iter().find_map(|row| {
+                        let mut i2 = 0usize;
+                        for r in &galley.rows {
+                            let n = r.glyphs.len();
+                            if link.disp.start + 1 >= i2 && link.disp.start + 1 < i2 + n {
+                                return Some(r.glyphs[link.disp.start + 1 - i2].pos.x);
+                            }
+                            i2 += n + usize::from(r.ends_with_newline);
+                        }
+                        let _ = row;
+                        None
+                    }) {
+                        label_x = galley_pos.x + first;
+                    }
+                    label_text = text.strip_prefix('\u{2003}').unwrap_or(text);
+                }
+                // Repaint the name over the pill tint.
+                let sty = self
                     .cont
                     .disp
-                    .links
-                    .iter()
-                    .find(|l| disp_idx >= l.disp.start && disp_idx < l.disp.end)
-                    .cloned()
-                {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    let link_line = line_of(&self.cont.source, link.src.start);
-                    if clicked && (ctrl || link.missing || link_line != prev_cursor_line) {
-                        self.cont_follow_link(&ctx, &link, pos, src_primary);
-                        return;
+                    .styles
+                    .get((lo + usize::from(seg_i == 0)).min(self.cont.disp.styles.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or_default();
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    label_text,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: style_font(Sty { link: true, ..sty }),
+                        line_height: Some(rect.height()),
+                        color: if link.missing { pal.error } else { pal.accent },
+                        strikethrough: if sty.strike {
+                            Stroke::new(1.0, pal.accent)
+                        } else {
+                            Stroke::NONE
+                        },
+                        ..Default::default()
+                    },
+                );
+                let seg_galley = ui.fonts(|f| f.layout_job(job));
+                ui.painter().galley(
+                    egui::pos2(label_x, rect.top()),
+                    seg_galley,
+                    pal.accent,
+                );
+            }
+            if clicked && hovered {
+                if let Some(pos) = pointer {
+                    link_clicked = Some((link.clone(), pos));
+                }
+            }
+        }
+        let had_link_click = link_clicked.is_some();
+        if let Some((link, pos)) = link_clicked {
+            if ctrl {
+                self.cont_follow_link(&ctx, &link, pos, src_primary);
+                return;
+            }
+            self.cont.link_popup = Some(LinkPopup {
+                label_buf: link.label.clone(),
+                target_buf: link.target.clone(),
+                pos: egui::pos2(pos.x, pos.y + tokens::S3),
+                rect: None,
+                editing: false,
+                focus: false,
+                link,
+            });
+        }
+        // Link popup body.
+        if let Some(mut popup) = self.cont.link_popup.take() {
+            let mut action: Option<&str> = None;
+            let width = if popup.editing { 320.0 } else { 220.0 };
+            let pos = egui::pos2(
+                popup.pos.x.min((ctx.screen_rect().right() - width - tokens::S2).max(0.0)),
+                popup.pos.y.min((ctx.screen_rect().bottom() - 220.0).max(0.0)),
+            );
+            let rect = popover(&ctx, pal, "lifeos_cont_link_popup", pos, width, |ui| {
+                if popup.editing {
+                    if popup.link.kind != LinkKind::Url {
+                        ui.label(
+                            egui::RichText::new(
+                                if popup.link.kind == LinkKind::Wiki {
+                                    "Label"
+                                } else {
+                                    "Name"
+                                },
+                            )
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.muted),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut popup.label_buf)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(tokens::S2);
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            if popup.link.kind == LinkKind::Wiki {
+                                "Note"
+                            } else {
+                                "Address"
+                            },
+                        )
+                        .size(tokens::TYPE_CAPTION.size)
+                        .color(pal.muted),
+                    );
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut popup.target_buf)
+                            .id(egui::Id::new("lifeos_cont_link_target"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if popup.focus {
+                        resp.request_focus();
+                        popup.focus = false;
+                    }
+                    ui.add_space(tokens::S2);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens::S2;
+                        if crate::components::primary_button(ui, pal, "Save link").clicked() {
+                            action = Some("save");
+                        }
+                        if crate::components::secondary_button(ui, pal, "Cancel").clicked() {
+                            action = Some("cancel-edit");
+                        }
+                    });
+                } else {
+                    ui.label(
+                        egui::RichText::new(&popup.link.target)
+                            .size(tokens::TYPE_CAPTION.size)
+                            .color(pal.muted),
+                    );
+                    ui.add_space(tokens::S1);
+                    for (label, act) in [
+                        (if popup.link.missing { "Create note…" } else { "Open" }, "open"),
+                        ("Edit link…", "edit"),
+                        ("Copy link", "copy"),
+                        ("Remove link", "remove"),
+                    ] {
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), tokens::ROW_H],
+                                egui::Button::new(
+                                    egui::RichText::new(label)
+                                        .size(tokens::TYPE_UI.size)
+                                        .color(if act == "remove" {
+                                            pal.error
+                                        } else {
+                                            pal.text
+                                        }),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            action = Some(act);
+                        }
+                    }
+                }
+            });
+            popup.rect = Some(rect);
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let outside = clicked
+                && pointer.is_some_and(|p| !rect.contains(p))
+                && !had_link_click;
+            match action {
+                Some("open") => {
+                    let link = popup.link.clone();
+                    self.cont_follow_link(&ctx, &link, popup.pos, src_primary);
+                }
+                Some("edit") => {
+                    popup.editing = true;
+                    popup.focus = true;
+                    self.cont.link_popup = Some(popup);
+                }
+                Some("copy") => {
+                    ctx.copy_text(popup.link.target.clone());
+                    self.status = "Link copied".to_string();
+                }
+                Some("remove") => {
+                    let (new_source, cursor) =
+                        remove_link(&self.cont.source, &popup.link);
+                    self.cont_apply(&ctx, new_source, (cursor, cursor), false);
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                }
+                Some("save") => {
+                    let valid = !popup.target_buf.trim().is_empty()
+                        && (popup.link.kind == LinkKind::Url
+                            || popup.link.kind == LinkKind::Wiki
+                            || !popup.label_buf.trim().is_empty());
+                    if valid {
+                        let new_source = rewrite_link(
+                            &self.cont.source,
+                            &popup.link,
+                            &popup.label_buf,
+                            &popup.target_buf,
+                        );
+                        let cursor = popup.link.src.start;
+                        self.cont_apply(&ctx, new_source, (cursor, cursor), false);
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                    } else {
+                        self.cont.link_popup = Some(popup);
+                    }
+                }
+                Some("cancel-edit") => {
+                    popup.editing = false;
+                    self.cont.link_popup = Some(popup);
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                }
+                _ => {
+                    if esc || outside {
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(EDITOR_ID)));
+                    } else {
+                        self.cont.link_popup = Some(popup);
                     }
                 }
             }
@@ -5872,16 +6876,18 @@ mod tests {
     const SRC: &str = "# Title\nPlain **bold** and *it* and ~~gone~~ and `c` and [txt](http://x) and [[Other Note]] and [[Missing One|alias]].\n- item\n- [ ] task\n- [x] done task\n> quote\n![alt](img.png)\n| A | B |\n| --- | --- |\nनेपाली तत्त्व";
 
     #[test]
-    fn symbols_hidden_off_cursor_line() {
+    fn symbols_never_shown_even_on_cursor_line() {
         let folded = HashSet::new();
         let mut existing = HashSet::new();
         existing.insert("other note".to_string());
         let d = build_display(SRC, 1, &opts(&folded, &existing));
         let lines: Vec<&str> = d.text.lines().collect();
         assert_eq!(lines[0], "Title");
+        // Cursor line is line 1: symbols still hidden, links
+        // are icon-slot + name pills.
         assert_eq!(
             lines[1],
-            "Plain **bold** and *it* and ~~gone~~ and `c` and [txt](http://x) and [[Other Note]] and [[Missing One|alias]]."
+            "Plain bold and it and gone and c and \u{2003}txt and \u{2003}Other Note and \u{2003}alias."
         );
         assert_eq!(lines[2], "• item");
         assert_eq!(lines[3], "□ task");
@@ -5910,18 +6916,33 @@ mod tests {
         let line = d.text.lines().nth(1).unwrap();
         assert_eq!(
             line,
-            "Plain bold and it and gone and c and txt and Other Note and alias."
+            "Plain bold and it and gone and c and \u{2003}txt and \u{2003}Other Note and \u{2003}alias."
         );
+        // Pill names recorded for the popup.
+        let labels: Vec<&str> = d.links.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["txt", "Other Note", "alias"]);
     }
 
     #[test]
-    fn cursor_line_verbatim() {
+    fn cursor_line_stays_formatted() {
         let folded = HashSet::new();
         let existing = HashSet::new();
+        for cursor in 0..10 {
+            let d = build_display(SRC, cursor, &opts(&folded, &existing));
+            assert!(!d.text.contains("**"), "cursor {cursor}: {}", d.text);
+            assert!(!d.text.contains("[ ]"), "cursor {cursor}");
+            assert!(!d.text.contains("[["));
+            assert!(!d.text.contains("](http"));
+        }
         let d = build_display(SRC, 0, &opts(&folded, &existing));
-        assert_eq!(d.text.lines().next().unwrap(), "# Title");
+        assert_eq!(d.text.lines().next().unwrap(), "Title");
         let d = build_display(SRC, 3, &opts(&folded, &existing));
-        assert_eq!(d.text.lines().nth(3).unwrap(), "- [ ] task");
+        assert_eq!(d.text.lines().nth(3).unwrap(), "□ task");
+        // Bare URL shows host only.
+        let d = build_display("see https://example.com/deep/page?q=1 end", 0, &opts(&folded, &existing));
+        assert_eq!(d.text, "see \u{2003}example.com end");
+        assert_eq!(d.links[0].label, "example.com");
+        assert_eq!(d.links[0].target, "https://example.com/deep/page?q=1");
     }
 
     #[test]
@@ -5968,7 +6989,7 @@ mod tests {
         folded.insert(key_a);
         folded.insert(key_t);
         let d = build_display(src, 4, &opts(&folded, &existing));
-        assert_eq!(d.text, "A\n# C\nbody c\n> More\nafter");
+        assert_eq!(d.text, "A\nC\nbody c\n> More\nafter");
         assert!(d.hidden_lines.contains(&1));
         assert!(d.hidden_lines.contains(&7));
         // Map still covers the whole source.
@@ -6057,8 +7078,11 @@ mod tests {
         assert_eq!(lines[2], "code");
         assert_eq!(lines[3], "");
         assert!(lines[4].chars().all(|c| c == '—'));
+        // Divider/fence symbols hidden on the cursor line too.
         let d2 = build_display(src, 4, &opts(&folded, &existing));
-        assert_eq!(d2.text.lines().nth(4).unwrap(), "---");
+        assert!(d2.text.lines().nth(4).unwrap().chars().all(|c| c == '—'));
+        let d3 = build_display(src, 1, &opts(&folded, &existing));
+        assert_eq!(d3.text.lines().nth(1).unwrap(), "");
     }
 
     #[test]
@@ -6322,9 +7346,10 @@ mod tests {
         assert_eq!(d.map[after_disp], after_src);
         assert_eq!(d.rev[after_src], after_disp);
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]));
-        // Cursor line shows raw Markdown, no placeholder.
+        // Cursor line: picture placeholder only, path hidden.
         let d2 = build_display(src, 0, &opts(&folded, &existing));
-        assert!(d2.text.starts_with("Before ![cat pic](assets/cat.png) after"));
+        assert!(!d2.text.contains("cat.png"));
+        assert_eq!(d2.images.len(), 1);
         // Deleting the whole segment deletes the Markdown.
         let nd: String = d.text.chars().take(img.disp.start)
             .chain(d.text.chars().skip(img.disp.end)).collect();
@@ -6336,7 +7361,7 @@ mod tests {
     }
 
     #[test]
-    fn reserve_keeps_following_lines_still() {
+    fn cursor_line_never_changes_layout() {
         // Headless egui layout: a wrapping bold line must
         // occupy the same height with symbols shown (cursor
         // on it) and hidden (cursor elsewhere).
@@ -6389,6 +7414,78 @@ mod tests {
 
 
 
+
+    #[test]
+    fn snap_cursor_out_of_markers_and_images() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let src = "## Head\n- item\n> quote\n![cap|center|320](assets/a.png)\nend";
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        assert_eq!(snap_cursor(&d, 0), 3); // heading content
+        assert_eq!(snap_cursor(&d, 2), 3);
+        let bullet = src.find("- item").unwrap();
+        assert_eq!(snap_cursor(&d, bullet), bullet + 2);
+        let quote = src.find("> quote").unwrap();
+        assert_eq!(snap_cursor(&d, quote + 1), quote + 2);
+        let img = src.find("![").unwrap();
+        assert_eq!(snap_cursor(&d, img + 3), img + "![cap|center|320](assets/a.png)".len());
+        // Whole-line image display: caption only, no params/path.
+        assert!(d.text.contains("■ cap"));
+        assert!(!d.text.contains("center"));
+        assert!(!d.text.contains("assets/a.png"));
+    }
+
+    #[test]
+    fn grapheme_clusters_devanagari() {
+        // तत्त्व = त + त्त्व: the conjunct cluster stays whole.
+        let chars: Vec<char> = "तत्त्व".chars().collect();
+        assert_eq!(prev_cluster_start(&chars, chars.len()), 1);
+        let chars: Vec<char> = "काठमाडौं".chars().collect();
+        // Last cluster is डौं (base + vowel sign + anusvara).
+        let start = prev_cluster_start(&chars, chars.len());
+        assert_eq!(chars[start..].iter().collect::<String>(), "डौं");
+        assert_eq!(next_cluster_end(&chars, start), chars.len());
+        let chars: Vec<char> = "aé b".chars().collect();
+        assert_eq!(prev_cluster_start(&chars, 2), 1);
+    }
+
+    #[test]
+    fn word_delete_ranges() {
+        assert_eq!(word_range_left("hello world", 11), 6..11);
+        assert_eq!(word_range_left("hello world ", 12), 6..12);
+        assert_eq!(word_range_left("hello\nworld", 6), 6..6);
+        assert_eq!(word_range_right("hello world", 0), 0..5);
+        assert_eq!(word_range_right("hello  world", 5), 5..12);
+    }
+
+    #[test]
+    fn link_rewrite_and_remove() {
+        let folded = HashSet::new();
+        let existing = HashSet::new();
+        let src = "a [Old](https://old.example) b [[Note|alias]] c https://x.example/p";
+        let d = build_display(src, 0, &opts(&folded, &existing));
+        assert_eq!(d.links.len(), 3);
+        let out = rewrite_link(src, &d.links[0], "New", "https://new.example");
+        assert!(out.contains("[New](https://new.example)"));
+        assert!(out.contains("[[Note|alias]]"));
+        let out = rewrite_link(src, &d.links[1], "", "Other");
+        assert!(out.contains("[[Other]]"));
+        let (out, _) = remove_link(src, &d.links[0]);
+        assert_eq!(out, "a Old b [[Note|alias]] c https://x.example/p");
+        let (out, _) = remove_link(src, &d.links[2]);
+        assert!(out.ends_with("c x.example"));
+    }
+
+    #[test]
+    fn strip_ordered_and_whole_line_delete() {
+        assert_eq!(strip_marker_at("3. item", 3).unwrap(), ("item".into(), 0));
+        assert_eq!(line_marker_len("  - [ ] x"), Some(8));
+        let src = "a\n![cap](x.png)\nb";
+        let img = src.find("![").unwrap();
+        let (range, cursor) = whole_line_delete_range(src, img..img + 12);
+        assert_eq!(range, 2..16);
+        assert_eq!(cursor, 2);
+    }
 
     #[test]
     fn ime_guard_commit_frame_suppresses_and_strips() {
