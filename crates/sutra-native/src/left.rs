@@ -449,6 +449,8 @@ impl SutraApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.sidebar)
+                    // 8px bottom margin = the vault bar's
+                    // bottom padding (Polish Part 4).
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -544,9 +546,11 @@ impl SutraApp {
 
                 // ---- Pinned + Recent (the only scroll) ----
                 ui.add_space(tokens::S4);
+                // Reserve exactly the vault bar below: the
+                // 1px hairline + one 40px row (Polish Part 4).
+                // The frame's 8px bottom margin pads under it.
                 let scroll_height = (ui.available_height()
                     - tokens::VAULT_ROW_H
-                    - tokens::S2
                     - 1.0)
                     .max(64.0);
                 let active_rel = match &active {
@@ -644,8 +648,10 @@ impl SutraApp {
                     scroll_out.state.offset.y,
                 );
 
-                // ---- Fixed bottom vault row ----
-                ui.add_space(tokens::S1);
+                // ---- Fixed bottom vault bar (Polish Part 4):
+                // hairline, then ONE 40px row with 8px padding
+                // and 28px icon buttons. No extra space above
+                // or below it inside the sidebar frame. ----
                 let (line_rect, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 1.0),
                     egui::Sense::hover(),
@@ -656,16 +662,22 @@ impl SutraApp {
                     egui::vec2(ui.available_width(), tokens::VAULT_ROW_H),
                 );
                 let btn = tokens::SIDEBAR_ICON_BTN;
-                // Settings, then collapse at the far right.
+                // Settings, then collapse at the far right,
+                // 8px padding inside the row on the right
+                // (was flush) and a 4px gap between buttons.
+                // Fixed rects: hover changes fill only.
                 let collapse_rect = Rect::from_min_size(
                     egui::pos2(
-                        row_rect.right() - btn,
+                        row_rect.right() - tokens::VAULT_ROW_PAD - btn,
                         row_rect.center().y - btn / 2.0,
                     ),
                     egui::vec2(btn, btn),
                 );
                 let gear_rect = Rect::from_min_size(
-                    egui::pos2(collapse_rect.left() - btn, collapse_rect.top()),
+                    egui::pos2(
+                        collapse_rect.left() - tokens::S1 - btn,
+                        collapse_rect.top(),
+                    ),
                     egui::vec2(btn, btn),
                 );
                 let trigger_rect = Rect::from_min_max(
@@ -697,8 +709,10 @@ impl SutraApp {
                     switcher_clicked = true;
                 }
                 switcher_rect = Some(trigger_rect);
-                let icon_cx =
-                    row_rect.left() + tokens::S2 + icons::ICON_MD / 2.0;
+                // 8px padding inside the row on the left too.
+                let icon_cx = row_rect.left()
+                    + tokens::VAULT_ROW_PAD
+                    + icons::ICON_MD / 2.0;
                 icons::paint(
                     ui.painter(),
                     Icon::Folder,
@@ -711,7 +725,10 @@ impl SutraApp {
                 let (shape, dot_color, dot_tip) = self.status_dot();
                 let dot_cx =
                     trigger_rect.right() - tokens::S1 - icons::ICON_MD / 2.0;
-                let name_x = row_rect.left() + tokens::S8;
+                let name_x = row_rect.left()
+                    + tokens::VAULT_ROW_PAD
+                    + icons::ICON_MD
+                    + tokens::S2;
                 let name_avail =
                     (dot_cx - icons::ICON_MD / 2.0 - tokens::S1 - name_x)
                         .max(24.0);

@@ -138,10 +138,14 @@ pub const WIDGET_FADE_H: f32 = S5;
 pub const WIDGET_ROW_H: f32 = 30.0;
 pub const WIDGET_COMPACT_ROW_H: f32 = S6;
 pub const WIDGET_DETAILED_ROW_H: f32 = ROW_H + S4;
-/// Pinned bottom vault row in the left sidebar (Round 6
-/// chunk 2): vault name + status dot left, collapse + gear
-/// right; the switcher opens above it.
-pub const VAULT_ROW_H: f32 = CONTROL_H + S2;
+/// Pinned bottom vault bar in the left sidebar (Polish
+/// Part 4): ONE 40px row, 8px padding inside it, 28px icon
+/// buttons (SIDEBAR_ICON_BTN) — vault name + status dot
+/// left, gear + collapse right; the switcher opens above
+/// it. The sidebar frame's 8px bottom margin is the padding
+/// under the row; nothing else stacks below the hairline.
+pub const VAULT_ROW_H: f32 = 40.0;
+pub const VAULT_ROW_PAD: f32 = S2;
 /// Note page header (Part C Step 3): centred column, cover
 /// 200 high, 56px icon overlapping the cover's bottom edge.
 pub const NOTE_COLUMN_W: f32 = 680.0;
@@ -516,6 +520,17 @@ mod tests {
         DueState::TodaySoon,
         DueState::Neutral,
     ];
+
+    #[test]
+    fn vault_bar_is_one_40px_row_8px_padding_28px_icons() {
+        // Polish Part 4, exactly as asked.
+        assert_eq!(VAULT_ROW_H, 40.0);
+        assert_eq!(VAULT_ROW_PAD, 8.0);
+        assert_eq!(SIDEBAR_ICON_BTN, 28.0);
+        // The 28px buttons centre in the 40px row with room
+        // to spare; hover fill never changes the row height.
+        assert!(VAULT_ROW_H > SIDEBAR_ICON_BTN);
+    }
 
     #[test]
     fn due_badge_text_meets_4_5_in_both_appearances() {
