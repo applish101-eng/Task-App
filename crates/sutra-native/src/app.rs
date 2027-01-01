@@ -152,7 +152,8 @@ mod panel_layout_tests {
 const MODAL_W: f32 = 560.0;
 
 /// Vault/sync status mark shape: status is never colour alone
-/// (skill §6) — circle = ok, ring = pending, triangle = error.
+/// (skill §6) — circle = ok, diamond = pending, triangle =
+/// error. All filled shapes; no ring stroke (v0.1.12).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StatusShape {
     Ok,
@@ -168,8 +169,17 @@ pub fn paint_status_mark(painter: &egui::Painter, rect: Rect, shape: StatusShape
             painter.circle_filled(c, tokens::S1, color);
         }
         StatusShape::Pending => {
-            painter.circle_stroke(c, tokens::S1, Stroke::new(1.5, color));
-            painter.circle_filled(c, 1.5, color);
+            let r = tokens::S1 + 1.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x, c.y - r),
+                    egui::pos2(c.x + r, c.y),
+                    egui::pos2(c.x, c.y + r),
+                    egui::pos2(c.x - r, c.y),
+                ],
+                color,
+                Stroke::NONE,
+            ));
         }
         StatusShape::Error => {
             let r = tokens::S2 - 1.0;
@@ -1420,15 +1430,32 @@ impl SutraApp {
                     ui.allocate_exact_size(rect.size(), egui::Sense::drag());
                 if resp.hovered() || resp.dragged() {
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    // Resize affordance: a soft tonal wash
+                    // strip + filled centre bar on hover/drag
+                    // only — at rest the panels separate by
+                    // their own tones, no divider line.
                     let color = if resp.dragged() {
                         pal.accent
                     } else {
                         pal.secondary
                     };
-                    ui.painter().vline(
-                        r.center().x,
-                        r.top()..=r.bottom(),
-                        Stroke::new(2.0, color),
+                    ui.painter().rect_filled(
+                        r,
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(
+                            color.r(),
+                            color.g(),
+                            color.b(),
+                            if resp.dragged() { 52 } else { 30 },
+                        ),
+                    );
+                    crate::components::paint_bar(
+                        ui.painter(),
+                        Rect::from_min_size(
+                            egui::pos2(r.center().x - 1.0, r.top()),
+                            egui::vec2(2.0, r.height()),
+                        ),
+                        color,
                     );
                 }
                 drag_started = resp.drag_started();
@@ -4034,13 +4061,30 @@ fn settings_slider(
         egui::pos2(track.left() + tokens::S2, track.center().y - 2.0),
         egui::vec2(track.width() - tokens::S4, tokens::S1),
     );
-    ui.painter().rect_filled(rail, 2.0, pal.faint);
+    ui.painter().rect_filled(rail, 2.0, pal.accent_bg);
     let filled = Rect::from_min_size(rail.min, egui::vec2(rail.width() * frac, rail.height()));
     ui.painter().rect_filled(filled, 2.0, pal.accent);
     let knob = egui::pos2(rail.left() + rail.width() * frac, track.center().y);
+    if resp.has_focus() || resp.dragged() {
+        // Focus/drag glow halo behind the knob (no ring).
+        ui.painter().circle_filled(
+            knob,
+            tokens::S2 + 5.0,
+            egui::Color32::from_rgba_unmultiplied(
+                pal.accent.r(),
+                pal.accent.g(),
+                pal.accent.b(),
+                52,
+            ),
+        );
+    }
+    // Knob separates by tone + soft shadow, no outline.
+    ui.painter().circle_filled(
+        knob + egui::vec2(0.0, 1.0),
+        tokens::S2,
+        egui::Color32::from_black_alpha(80),
+    );
     ui.painter().circle_filled(knob, tokens::S2, pal.primary);
-    ui.painter()
-        .circle_stroke(knob, tokens::S2, Stroke::new(1.0_f32, pal.border));
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let f = ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
@@ -4914,12 +4958,27 @@ impl SutraApp {
                             egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
                         );
                         let selected = self.bg.solid == rgb;
-                        ui.painter().rect_stroke(
-                            rect,
-                            tokens::RADIUS_CONTROL,
-                            Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 },
-                                if selected { pal.accent } else { pal.border }),
-                        );
+                        if selected || resp.has_focus() {
+                            crate::components::paint_focus_glow(
+                                ui.painter(),
+                                rect,
+                                tokens::RADIUS_CONTROL,
+                                pal.accent,
+                            );
+                        }
+                        if selected {
+                            // Check mark carries selection as
+                            // shape, not colour alone.
+                            crate::icons::paint(
+                                ui.painter(),
+                                crate::icons::Icon::Check,
+                                Rect::from_center_size(
+                                    rect.center(),
+                                    egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
+                                ),
+                                pal.text,
+                            );
+                        }
                         if resp.on_hover_text(name).clicked() {
                             self.bg.solid = rgb;
                             self.bg.hex_buf = crate::background::format_hex(rgb);
@@ -5374,7 +5433,8 @@ pub fn highlight_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> 
     ranges
 }
 
-/// One palette text run with query matches in clay + underline.
+/// One palette text run with query matches in clay on a
+/// tonal highlight fill (no underline, v0.1.12).
 pub(crate) fn highlighted_job(
     text: &str,
     query: &str,
@@ -5388,14 +5448,19 @@ pub(crate) fn highlighted_job(
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
-    let fmt = |color: egui::Color32, underline: bool| egui::text::TextFormat {
+    let fmt = |color: egui::Color32, marked: bool| egui::text::TextFormat {
         font_id: role.font_id(),
         color,
         line_height: Some(role.line_height),
-        underline: if underline {
-            Stroke::new(1.0_f32, highlight)
+        background: if marked {
+            egui::Color32::from_rgba_unmultiplied(
+                highlight.r(),
+                highlight.g(),
+                highlight.b(),
+                44,
+            )
         } else {
-            Stroke::NONE
+            egui::Color32::TRANSPARENT
         },
         ..Default::default()
     };
@@ -5697,7 +5762,7 @@ impl SutraApp {
                                 self.search_focus = false;
                             }
                         });
-                        ui.separator();
+                        ui.add_space(tokens::S2); // gap, no rule
                         if empty_query && hits.len() > 1 {
                             ui.label(
                                 RichText::new("Recent")
@@ -5898,7 +5963,7 @@ impl SutraApp {
                                     }
                                 });
                         }
-                        ui.separator();
+                        ui.add_space(tokens::S2); // gap, no rule
                         ui.label(
                             RichText::new(if self.search_pending_query.is_some() {
                                 "Searching… · ↑↓ navigate · Enter open · Esc close"

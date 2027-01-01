@@ -865,10 +865,16 @@ fn run_format(
         line_height: Some(role.line_height),
         color,
         italics: run.italic && (run.bold || strong_base) && !heading,
-        underline: if run.link.is_some() {
-            egui::Stroke::new(1.0_f32, pal.accent)
+        // Link = accent text on a tonal wash, no underline.
+        background: if run.link.is_some() {
+            egui::Color32::from_rgba_unmultiplied(
+                pal.accent.r(),
+                pal.accent.g(),
+                pal.accent.b(),
+                36,
+            )
         } else {
-            egui::Stroke::NONE
+            egui::Color32::TRANSPARENT
         },
         strikethrough: if run.strike {
             egui::Stroke::new(1.0_f32, color)
@@ -940,7 +946,6 @@ fn render_runs(
             };
             egui::Frame::none()
                 .fill(pal.faint)
-                .stroke(egui::Stroke::new(1.0, pal.border))
                 .rounding(tokens::RADIUS_CONTROL)
                 .inner_margin(egui::Margin::symmetric(tokens::S2, tokens::S1))
                 .show(ui, |ui| {
@@ -1011,11 +1016,6 @@ fn render_galley(
                     font_id: egui::FontId::new(code_size, egui::FontFamily::Monospace),
                     line_height: Some(role.line_height),
                     color: if run.link.is_some() { pal.accent } else { pal.text },
-                    underline: if run.link.is_some() {
-                        egui::Stroke::new(1.0_f32, pal.accent)
-                    } else {
-                        egui::Stroke::NONE
-                    },
                     ..Default::default()
                 },
             );
@@ -1314,9 +1314,9 @@ fn render_block(
         Block::Code(text) => {
             ctx.counter += 1;
             let id = ctx.counter;
+            // Code well separates by tone, no border.
             egui::Frame::none()
                 .fill(pal.well)
-                .stroke(egui::Stroke::new(1.0, pal.border))
                 .rounding(tokens::RADIUS_CARD)
                 .inner_margin(egui::Margin::same(tokens::S4))
                 .show(ui, |ui| {
@@ -1343,21 +1343,29 @@ fn render_block(
                 });
         }
         Block::Rule => {
+            // Content divider: a soft tonal band (filled,
+            // rounded), same reserved height, no rule line.
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), tokens::S2),
                 egui::Sense::hover(),
             );
-            ui.painter().hline(
-                rect.left()..=rect.right(),
-                rect.center().y,
-                egui::Stroke::new(1.0, pal.border),
+            crate::components::paint_bar(
+                ui.painter(),
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.center().y - 1.5),
+                    egui::vec2(rect.width(), 3.0),
+                ),
+                pal.accent_bg,
             );
         }
         Block::Table { head, rows } => {
             ctx.counter += 1;
             let id = ctx.counter;
+            // Table sits on a tonal surface; header text is
+            // strong, rows separate by spacing/tone — no
+            // cell borders.
             egui::Frame::none()
-                .stroke(egui::Stroke::new(1.0, pal.border))
+                .fill(pal.faint)
                 .rounding(tokens::RADIUS_CARD)
                 .inner_margin(egui::Margin::same(tokens::S3))
                 .show(ui, |ui| {

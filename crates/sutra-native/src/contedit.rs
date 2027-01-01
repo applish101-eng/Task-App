@@ -66,6 +66,7 @@ pub struct Sty {
     pub symbol: bool,
     pub heading: u8, // 0 = body, 1..=3
     pub quote: bool,
+    pub quote_marker: bool, // '|' slot (overlay paints a filled bar)
     pub placeholder: bool,
     pub table: bool,
     pub table_head: bool,
@@ -1477,7 +1478,7 @@ fn build_display_inner(
                         let last = line[indent + marker - 1].1;
                         b.hide(first, last + 1);
                         b.rev[first] = b.disp_len();
-                        b.emit(rep[0], first, Sty { quote: base.quote, done: base.done, ..Default::default() });
+                        b.emit(rep[0], first, Sty { quote: base.quote, quote_marker: true, done: base.done, ..Default::default() });
                         if rep.len() > 1 {
                             b.rev[last] = b.disp_len();
                             b.emit(rep[1], last, Sty::default());
@@ -2849,8 +2850,9 @@ fn style_line_height(sty: Sty) -> f32 {
 }
 
 fn style_color(sty: Sty, pal: &Palette) -> egui::Color32 {
-    if sty.table_grid || sty.checkbox || sty.link_icon {
-        // Overlay paints the real table grid / 16px box.
+    if sty.table_grid || sty.checkbox || sty.link_icon || sty.quote_marker || sty.divider {
+        // Overlay paints the table fills / 16px box /
+        // quote bar / divider band.
         egui::Color32::TRANSPARENT
     } else if sty.symbol {
         pal.meta
@@ -2858,7 +2860,7 @@ fn style_color(sty: Sty, pal: &Palette) -> egui::Color32 {
         pal.error
     } else if sty.link {
         pal.accent
-    } else if sty.placeholder || sty.divider {
+    } else if sty.placeholder {
         pal.meta
     } else if sty.done || sty.quote {
         pal.secondary
@@ -2977,11 +2979,6 @@ fn table_cell_job(
                 font_id: style_font(*sty),
                 line_height: Some(tokens::TYPE_BODY.line_height),
                 color,
-                underline: if sty.link {
-                    egui::Stroke::new(1.0, color)
-                } else {
-                    egui::Stroke::NONE
-                },
                 strikethrough: if sty.strike {
                     egui::Stroke::new(1.0, color)
                 } else {
@@ -2989,6 +2986,13 @@ fn table_cell_job(
                 },
                 background: if sty.code {
                     pal.well
+                } else if sty.link {
+                    egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        36,
+                    )
                 } else {
                     egui::Color32::TRANSPARENT
                 },
@@ -4364,10 +4368,17 @@ impl SutraApp {
             }
         }
         if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
-            ui.painter().rect_stroke(
+            crate::components::paint_focus_glow(
+                ui.painter(),
                 editor_rect.expand(tokens::S1),
                 tokens::RADIUS_CONTROL,
-                Stroke::new(2.0, pal.accent),
+                pal.accent,
+            );
+            crate::components::paint_focus_wash(
+                ui.painter(),
+                editor_rect.expand(tokens::S1),
+                tokens::RADIUS_CONTROL,
+                pal.accent,
             );
             ui.painter().text(
                 editor_rect.left_top() + egui::vec2(tokens::S2, tokens::S2),
@@ -4427,12 +4438,13 @@ impl SutraApp {
                             0.55 + 0.45 * (t * std::f32::consts::TAU / 1.4).cos()
                         };
                         let color = pal.text.gamma_multiply(alpha.clamp(0.1, 1.0));
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left(), cy - h / 2.0),
-                                egui::pos2(rect.left(), cy + h / 2.0),
-                            ],
-                            Stroke::new(1.5, color),
+                        crate::components::paint_bar(
+                            ui.painter(),
+                            Rect::from_min_size(
+                                egui::pos2(rect.left() - 0.75, cy - h / 2.0),
+                                egui::vec2(1.5, h),
+                            ),
+                            color,
                         );
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     }
@@ -5447,6 +5459,75 @@ impl SutraApp {
             }
         }
 
+        // ---- quote bars + divider bands (filled marks) ----
+        {
+            let styles = self.cont.disp.styles.clone();
+            let mut i = 0;
+            while i < styles.len() {
+                let sty = styles[i];
+                if sty.quote_marker {
+                    if let Some(rect) = char_rect(galley, galley_pos, i) {
+                        if rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                            crate::components::paint_bar(
+                                ui.painter(),
+                                Rect::from_min_size(
+                                    egui::pos2(
+                                        rect.left(),
+                                        rect.top() + tokens::S1 / 2.0,
+                                    ),
+                                    egui::vec2(
+                                        3.0,
+                                        (tokens::TYPE_BODY.line_height - tokens::S1)
+                                            .max(8.0),
+                                    ),
+                                ),
+                                egui::Color32::from_rgba_unmultiplied(
+                                    pal.accent.r(),
+                                    pal.accent.g(),
+                                    pal.accent.b(),
+                                    150,
+                                ),
+                            );
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                if sty.divider {
+                    // Whole divider row: cover the glyphs and
+                    // paint one soft tonal band.
+                    let mut j = i + 1;
+                    while j < styles.len() && styles[j].divider {
+                        j += 1;
+                    }
+                    if let Some(rect) = char_rect(galley, galley_pos, i) {
+                        if rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                            let band = Rect::from_min_size(
+                                egui::pos2(galley_pos.x, rect.center().y - 1.5),
+                                egui::vec2(text_w, 3.0),
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    egui::pos2(galley_pos.x, rect.top()),
+                                    egui::vec2(text_w, rect.height()),
+                                ),
+                                0.0,
+                                pal.workspace,
+                            );
+                            crate::components::paint_bar(
+                                ui.painter(),
+                                band,
+                                pal.accent_bg,
+                            );
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+
         // ---- heading/toggle fold chevrons (reserved slot) ----
         let mut fold_toggle: Option<String> = None;
         for h in &self.cont.disp.headings {
@@ -5568,11 +5649,14 @@ impl SutraApp {
                         Stroke::new(1.8_f32, tick_text),
                     ));
                 } else {
-                    p.rect_stroke(
-                        box_rect,
-                        tokens::RADIUS_CHIP,
-                        Stroke::new(1.5_f32, pal.secondary),
+                    // Unchecked: filled tonal box (same
+                    // recipe as components::paint_checkbox_t).
+                    let rest = crate::popup::blend(
+                        pal.well,
+                        pal.text,
+                        if pal.dark { 0.10 } else { 0.04 },
                     );
+                    p.rect_filled(box_rect, tokens::RADIUS_CHIP, rest);
                 }
             }
             let hit = Rect::from_center_size(
@@ -5604,12 +5688,14 @@ impl SutraApp {
             }
         }
 
-        // ---- table grid (Part 4): normal text font,
-        // clear cell borders, 8x12px cell padding, header
-        // row lightly filled, columns aligned exactly at
-        // shared column widths. Painted over the
-        // placeholder row; the cursor row shows raw
-        // Markdown for cell editing instead.
+        // ---- table (Part 4, tonal since v0.1.12): normal
+        // text font, NO cell borders — header row filled
+        // accent_bg, body rows alternate faint/canvas and
+        // alternate columns carry a faint tint, 8x12px
+        // cell padding, columns aligned exactly at shared
+        // column widths. Painted over the placeholder row;
+        // the cursor row shows raw Markdown instead.
+        let mut table_body_idx = 0usize;
         for trow in &self.cont.disp.table_rows.clone() {
             if trow.src_line == self.cont.disp.cursor_line {
                 continue;
@@ -5622,10 +5708,52 @@ impl SutraApp {
             }
             let widths = table_col_widths(&trow.col_weights, text_w);
             let p = ui.painter();
-            // Cover the placeholder glyphs.
+            // Cover the placeholder glyphs, then the tonal
+            // row fill (1px canvas gap between rows/columns
+            // is the separation — no border lines).
             p.rect_filled(row, 0.0, pal.workspace);
             if trow.head {
-                p.rect_filled(row, 0.0, pal.accent_bg);
+                table_body_idx = 0;
+                p.rect_filled(
+                    row.shrink2(egui::vec2(0.0, 1.0)),
+                    tokens::RADIUS_CHIP,
+                    pal.accent_bg,
+                );
+            } else if trow.sep {
+                p.rect_filled(
+                    row.shrink2(egui::vec2(0.0, 1.0)),
+                    tokens::RADIUS_CHIP,
+                    pal.faint,
+                );
+            } else {
+                if table_body_idx % 2 == 1 {
+                    p.rect_filled(
+                        row.shrink2(egui::vec2(0.0, 1.0)),
+                        tokens::RADIUS_CHIP,
+                        pal.faint,
+                    );
+                }
+                // Alternate-column tint over the row fill.
+                let mut cx = row.left();
+                for (ci, col_w) in widths.iter().enumerate() {
+                    if ci % 2 == 1 {
+                        p.rect_filled(
+                            Rect::from_min_size(
+                                egui::pos2(cx + 1.0, row.top() + 1.0),
+                                egui::vec2((col_w - 2.0).max(0.0), (row.height() - 2.0).max(0.0)),
+                            ),
+                            tokens::RADIUS_CHIP,
+                            egui::Color32::from_rgba_unmultiplied(
+                                pal.text.r(),
+                                pal.text.g(),
+                                pal.text.b(),
+                                if pal.dark { 14 } else { 12 },
+                            ),
+                        );
+                    }
+                    cx += col_w;
+                }
+                table_body_idx += 1;
             }
             // Cell text, alignment honoured.
             if !trow.sep {
@@ -5651,26 +5779,8 @@ impl SutraApp {
                     x += col_w;
                 }
             }
-            // Borders: verticals at exact column edges,
-            // horizontal under each row (the separator
-            // band's centre line is the header rule), top
-            // edge on the header row.
-            let border = Stroke::new(1.0_f32, pal.border);
-            let mut x = row.left();
-            p.vline(x, row.top()..=row.bottom(), border);
-            for col_w in &widths {
-                x += col_w;
-                p.vline(x, row.top()..=row.bottom(), border);
-            }
-            if trow.head {
-                p.hline(row.left()..=row.right(), row.top(), border);
-            }
-            let rule_y = if trow.sep {
-                row.center().y
-            } else {
-                row.bottom()
-            };
-            p.hline(row.left()..=row.right(), rule_y, border);
+            // No cell borders: tonal row/column fills above
+            // are the whole grid.
         }
 
         // ---- images (whole-line row + inline segment) ----
@@ -5842,11 +5952,6 @@ impl SutraApp {
                         draw_rect = Some(chip);
                     }
                     ui.painter().rect_filled(chip, tokens::RADIUS_CONTROL, pal.surface);
-                    ui.painter().rect_stroke(
-                        chip,
-                        tokens::RADIUS_CONTROL,
-                        Stroke::new(1.0, pal.border),
-                    );
                     let icon_rect = Rect::from_center_size(
                         egui::pos2(chip.left() + tokens::S4, chip.center().y),
                         egui::vec2(tokens::ICON_MD, tokens::ICON_MD),
@@ -5892,10 +5997,13 @@ impl SutraApp {
                         img_action = Some(ImgAction::Select(img.src_line));
                     }
                     if selected {
-                        ui.painter().rect_stroke(
+                        // Selection = accent glow halo around
+                        // the image, never an outline stroke.
+                        crate::components::paint_focus_glow(
+                            ui.painter(),
                             draw.expand(1.0),
                             tokens::IMAGE_RADIUS,
-                            Stroke::new(1.5, pal.accent),
+                            pal.accent,
                         );
                         // Corner handles.
                         let corners = [
@@ -5919,15 +6027,17 @@ impl SutraApp {
                             if resp.hovered() || resp.dragged() {
                                 ctx.set_cursor_icon(cursor);
                             }
+                            // Handle: filled accent square with
+                            // a light centre dot (no outline).
                             ui.painter().rect_filled(
                                 Rect::from_center_size(corner, egui::vec2(10.0, 10.0)),
                                 2.0,
-                                pal.elevated,
+                                pal.accent,
                             );
-                            ui.painter().rect_stroke(
-                                Rect::from_center_size(corner, egui::vec2(10.0, 10.0)),
+                            ui.painter().circle_filled(
+                                corner,
                                 2.0,
-                                Stroke::new(1.5, pal.accent),
+                                tokens::color::today_disc(pal.dark).1,
                             );
                             let pressed_handle = ctx.input(|i| {
                                 i.pointer

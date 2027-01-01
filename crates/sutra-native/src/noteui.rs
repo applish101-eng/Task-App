@@ -486,13 +486,18 @@ impl SutraApp {
             egui::vec2(tokens::OBJECT_ICON_BADGE, tokens::OBJECT_ICON_BADGE),
         );
         let pill = tokens::tag_pill(pal.dark);
+        // Badge separates by its neutral fill + shadow.
+        ui.painter().add(
+            egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 1.0),
+                blur: 6.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(70),
+            }
+            .as_shape(badge, egui::Rounding::same(tokens::RADIUS_CONTROL)),
+        );
         ui.painter()
             .rect_filled(badge, tokens::RADIUS_CONTROL, pill.bg);
-        ui.painter().rect_stroke(
-            badge,
-            tokens::RADIUS_CONTROL,
-            Stroke::new(1.0_f32, pal.border),
-        );
         let glyph = Rect::from_center_size(
             badge.center(),
             egui::vec2(
@@ -1937,13 +1942,16 @@ impl SutraApp {
                                                         ),
                                                     )
                                                 {
-                                                    ui.painter().rect_stroke(
+                                                    crate::components::paint_focus_glow(
+                                                        ui.painter(),
                                                         rect.shrink(1.0),
                                                         tokens::RADIUS_CONTROL,
-                                                        Stroke::new(
-                                                            1.5,
-                                                            pal.accent,
-                                                        ),
+                                                        pal.accent,
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        rect.shrink(1.0),
+                                                        tokens::RADIUS_CONTROL,
+                                                        pal.accent_bg,
                                                     );
                                                 }
                                                 if let Some(tex) = self
@@ -2021,18 +2029,25 @@ impl SutraApp {
                                 egui::vec2(tokens::S6, tokens::S6),
                                 Sense::click(),
                             );
+                            if picker.lucide_color == named.color {
+                                // Selected halo disc behind the
+                                // swatch (fill, no ring).
+                                ui.painter().circle_filled(
+                                    rect.center(),
+                                    tokens::S3 + 4.0,
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        pal.accent.r(),
+                                        pal.accent.g(),
+                                        pal.accent.b(),
+                                        90,
+                                    ),
+                                );
+                            }
                             ui.painter().circle_filled(
                                 rect.center(),
                                 tokens::S3,
                                 named.color,
                             );
-                            if picker.lucide_color == named.color {
-                                ui.painter().circle_stroke(
-                                    rect.center(),
-                                    tokens::S3 + 2.0,
-                                    Stroke::new(1.5, pal.text),
-                                );
-                            }
                             resp.clone().on_hover_text(named.name);
                             if resp.clicked() {
                                 picker.lucide_color = named.color;
@@ -2110,13 +2125,16 @@ impl SutraApp {
                                                         ))
                                                     })
                                                 {
-                                                    ui.painter().rect_stroke(
+                                                    crate::components::paint_focus_glow(
+                                                        ui.painter(),
                                                         rect.shrink(1.0),
                                                         tokens::RADIUS_CONTROL,
-                                                        Stroke::new(
-                                                            1.5,
-                                                            pal.accent,
-                                                        ),
+                                                        pal.accent,
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        rect.shrink(1.0),
+                                                        tokens::RADIUS_CONTROL,
+                                                        pal.accent_bg,
                                                     );
                                                 }
                                                 if let Some(icon) =
@@ -2291,10 +2309,11 @@ impl SutraApp {
                                     named.color,
                                 );
                                 if resp.hovered() {
-                                    ui.painter().rect_stroke(
+                                    crate::components::paint_focus_glow(
+                                        ui.painter(),
                                         rect.shrink(1.0),
                                         tokens::RADIUS_CONTROL,
-                                        Stroke::new(1.5, pal.text),
+                                        pal.accent,
                                     );
                                 }
                                 resp.clone().on_hover_text(named.name);
@@ -2353,10 +2372,11 @@ impl SutraApp {
                                         ui, rect, grad.name,
                                     );
                                     if resp.hovered() {
-                                        ui.painter().rect_stroke(
+                                        crate::components::paint_focus_glow(
+                                            ui.painter(),
                                             rect.shrink(1.0),
                                             tokens::RADIUS_CONTROL,
-                                            Stroke::new(1.5, pal.text),
+                                            pal.accent,
                                         );
                                     }
                                     ui.label(

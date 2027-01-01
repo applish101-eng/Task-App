@@ -1209,15 +1209,39 @@ impl SutraApp {
             }
             let r = node_radius(&self.graph, node);
             let color = fade(folder_color(&pal, &node.folder), i);
-            if node.rel.is_none() {
-                painter.circle_stroke(sp, r, Stroke::new(1.4, color));
-            } else {
-                painter.circle_filled(sp, r, color);
-            }
             let is_root = self.graph.local
                 && self.graph.local_root.as_deref() == node.rel.as_deref();
             if is_root || hover == Some(i) {
-                painter.circle_stroke(sp, r + 4.0, Stroke::new(1.6, pal.accent));
+                // Hover/root halo: layered accent discs
+                // behind the node, never a ring stroke.
+                for (extra, alpha) in [(7.0, 36u8), (4.0, 72)] {
+                    painter.circle_filled(
+                        sp,
+                        r + extra,
+                        egui::Color32::from_rgba_unmultiplied(
+                            pal.accent.r(),
+                            pal.accent.g(),
+                            pal.accent.b(),
+                            alpha,
+                        ),
+                    );
+                }
+            }
+            if node.rel.is_none() {
+                // Unlinked/missing target: filled diamond
+                // (shape, not a hollow ring).
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(sp.x, sp.y - r),
+                        egui::pos2(sp.x + r, sp.y),
+                        egui::pos2(sp.x, sp.y + r),
+                        egui::pos2(sp.x - r, sp.y),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            } else {
+                painter.circle_filled(sp, r, color);
             }
             let label = show_labels
                 || hover == Some(i)
@@ -1438,13 +1462,22 @@ impl SutraApp {
                             let x0 = track.left() + 8.0;
                             let x1 = track.right() - 8.0;
                             let knob_x = x0 + t * (x1 - x0);
-                            ui.painter().line_segment(
-                                [egui::pos2(x0, y), egui::pos2(x1, y)],
-                                Stroke::new(3.0, pal.border),
+                            // Slider track/fill are filled bars.
+                            crate::components::paint_bar(
+                                ui.painter(),
+                                egui::Rect::from_min_size(
+                                    egui::pos2(x0, y - 1.5),
+                                    egui::vec2(x1 - x0, 3.0),
+                                ),
+                                pal.accent_bg,
                             );
-                            ui.painter().line_segment(
-                                [egui::pos2(x0, y), egui::pos2(knob_x, y)],
-                                Stroke::new(3.0, pal.accent),
+                            crate::components::paint_bar(
+                                ui.painter(),
+                                egui::Rect::from_min_size(
+                                    egui::pos2(x0, y - 1.5),
+                                    egui::vec2(knob_x - x0, 3.0),
+                                ),
+                                pal.accent,
                             );
                             ui.painter().circle_filled(
                                 egui::pos2(knob_x, y),
