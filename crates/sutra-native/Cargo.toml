@@ -48,3 +48,13 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # exposes clipboard text, so read clipboard images directly.
 # arboard is already in the tree via eframe's clipboard.
 arboard = "3"
+
+# Editor PROTOTYPE (2027-01-01, behind Settings toggle /
+# SUTRA_PROTO_EDITOR=1, sample document only — old editor stays
+# default). cosmic-text chosen over parley: HarfBuzz-lineage
+# shaping (harfrust; rustybuzz in older releases) for Devanagari
+# conjuncts, fontdb already in the tree for font pickers,
+# Buffer/Cursor/Motion editing APIs, and swash rasterization
+# included. Parley would add fontique + ICU4X and still need a
+# separate rasterizer. See protoedit.rs header.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }

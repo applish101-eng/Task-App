@@ -33,6 +33,7 @@ mod noteui;
 mod outline;
 mod pomodoro;
 mod popup;
+mod protoedit;
 mod contedit;
 mod right;
 mod schedule;
@@ -231,6 +232,7 @@ impl eframe::App for SutraApp {
         // field owns it (editor/drawer keep their own undo).
         if ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift)
             && !ctx.wants_keyboard_input()
+            && !self.proto_editor
         {
             self.undo_last();
         }

@@ -501,6 +501,30 @@ impl SutraApp {
                     );
                 }
 
+                // ---- editor prototype (sample document only) ----
+                if self.proto_editor {
+                    egui::ScrollArea::vertical()
+                        .id_salt("proto-editor-scroll")
+                        // Drag belongs to text selection, not
+                        // drag-scrolling.
+                        .drag_to_scroll(false)
+                        .show(ui, |ui| {
+                            ui.add_space(tokens::S3);
+                            ui.horizontal(|ui| {
+                                ui.add_space(tokens::S5);
+                                ui.label(
+                                    RichText::new(
+                                        "Prototype editor — sample document, not saved. Settings > Editor turns it off.",
+                                    )
+                                    .size(tokens::TYPE_CAPTION.size)
+                                    .color(pal.secondary),
+                                );
+                            });
+                            self.proto.show(ui, &pal);
+                        });
+                    return;
+                }
+
                 // ---- active view ----
                 // Centre margin: compact 20px page margin for
                 // app views (Pass 2); note/page keep the

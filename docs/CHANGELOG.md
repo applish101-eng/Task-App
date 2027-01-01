@@ -4,6 +4,31 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## Unreleased — Editor prototype (2027-01-01, local only)
+
+Prototype only, stop-for-approval: not pushed, tagged or
+released, no exe sent. The current editor stays default.
+
+- **Prototype editor** behind Settings > Editor >
+  "Prototype editor (sample document)" or the QA hook
+  `SUTRA_PROTO_EDITOR=1`. A from-scratch egui widget
+  (`protoedit.rs`, no `TextEdit`) over a built-in sample
+  document only — it never opens or saves a user note.
+  cosmic-text 0.19 shapes every block (harfrust shaping,
+  fontdb fallback; chosen over parley — see the module
+  header), swash rasterizes glyphs into a cached egui
+  texture per glyph. Typing, caret arrows/Home/End,
+  click-to-place, drag + Shift+arrow selection with tonal
+  highlight, heading, bullet list with indent, an inline
+  image block the caret moves past, Devanagari conjuncts
+  (तत्त्व, हिन्दी, क्षत्रिय) shaped and never split by the
+  caret, 1.5px blinking caret at 1.2x font, 1.6 line
+  height, 720px centred column.
+- Not in the prototype: undo, IME composition, tables,
+  links/pills, slash menu, autosave/byte-identical source
+  sync, image drag/resize. Those are the full-editor risks
+  listed in the prototype report.
+
 ## 0.1.12 — No borders, tonal separation (2027-01-01)
 
 Version bumped to 0.1.12 locally; not pushed, tagged or

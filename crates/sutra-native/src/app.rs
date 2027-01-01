@@ -700,6 +700,12 @@ pub struct SutraApp {
     /// Continuous editor state (display buffer, undo,
     /// menus, folds). One surface, symbols on cursor line.
     pub cont: crate::contedit::ContState,
+    /// Editor PROTOTYPE (2027-01-01): cosmic-text shaped-text
+    /// widget over a built-in sample document, behind Settings >
+    /// Editor or SUTRA_PROTO_EDITOR=1. Old editor stays default;
+    /// the prototype never touches a user note.
+    pub proto_editor: bool,
+    pub proto: crate::protoedit::ProtoEditor,
     pub status: String,
 
     // Layout (persisted in the settings table, scope 'device')
@@ -1096,6 +1102,9 @@ impl SutraApp {
             dirty: false,
             last_edit: None,
             cont: crate::contedit::ContState::default(),
+            // QA hook: SUTRA_PROTO_EDITOR=1 opens the prototype.
+            proto_editor: std::env::var("SUTRA_PROTO_EDITOR").as_deref() == Ok("1"),
+            proto: crate::protoedit::ProtoEditor::default(),
             status: String::new(),
             left_open: true,
             right_open: true,
@@ -2022,6 +2031,11 @@ impl SutraApp {
                 if let Some(w) = v["editor_width"].as_f64() {
                     self.editor_width = (w as f32).clamp(560.0, 1000.0);
                 }
+                // Prototype editor toggle; QA env hook wins.
+                if std::env::var("SUTRA_PROTO_EDITOR").is_err() {
+                    self.proto_editor =
+                        v["proto_editor"].as_bool().unwrap_or(false);
+                }
                 if let Some(m) = v["centre_margin"].as_f64() {
                     self.centre_margin = (m as f32).clamp(0.0, 96.0);
                 }
@@ -2292,6 +2306,7 @@ impl SutraApp {
             "updates_auto": self.update_auto,
             "editor_width": self.editor_width,
             "centre_margin": self.centre_margin,
+            "proto_editor": self.proto_editor,
             "editor_default_view": self.editor_default_mode.name(),
             "fonts": {
                 "title": self.font_choices.title,
@@ -4868,6 +4883,16 @@ impl SutraApp {
             ui,
             pal,
             "How notes open. Rendered hides the Markdown symbols. Changing this applies everywhere; Ctrl+E still cycles the view for the open note.",
+        );
+        ui.add_space(tokens::S3); // sections 12
+        if components::checkbox(ui, pal, self.proto_editor, "Prototype editor (sample document)") {
+            self.proto_editor = !self.proto_editor;
+            self.layout_dirty = true;
+        }
+        settings_helper(
+            ui,
+            pal,
+            "A from-scratch shaped-text editor (cosmic-text) over a built-in sample document, for evaluation only. Your notes keep using the current editor; nothing in the prototype is saved. Turn it off to return.",
         );
     }
 
