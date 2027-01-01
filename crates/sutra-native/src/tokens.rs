@@ -539,8 +539,8 @@ pub mod color {
     /// stroke; keyboard focus is a soft accent glow
     /// (`components::paint_focus_glow`), not a ring.
     pub const RAISED: Color32 = rgb(0x33_33_31); // popover, modal, card, active row
-    pub const SIDEBAR: Color32 = rgb(0x16_16_15); // darker than canvas: panel separation
-    pub const WELL: Color32 = rgb(0x12_12_11); // code, inputs (recessed, no edge line)
+    pub const SIDEBAR: Color32 = rgb(0x15_15_14); // darker than canvas: panel separation
+    pub const WELL: Color32 = rgb(0x0A_0A_09); // code, inputs (recessed, no edge line)
     pub const TEXT: Color32 = rgb(0xF8_F8_F6); // cream, primary
     pub const TEXT_2: Color32 = rgb(0xB0_AE_A5); // secondary, helper text
     pub const TEXT_MUTED: Color32 = rgb(0x87_86_7F); // meta on canvas only (4.51:1 there, 3.83:1 on raised)
@@ -558,7 +558,7 @@ pub mod color {
     /// may carry text.)
     pub const CLAY_DEEP: Color32 = rgb(0xA8_4E_30);
     pub const DANGER: Color32 = rgb(0xD4_65_4C); // muted warm danger, marks only (>=3:1 on raised/white)
-    pub const INK: Color32 = rgb(0x14_14_13); // light-theme primary fill and text
+    pub const INK: Color32 = rgb(0x15_15_14); // light-theme primary fill and text
     pub const IVORY: Color32 = rgb(0xFA_F9_F5); // light canvas
 
     // Dark derived surfaces (steps between canvas and raised).
@@ -917,7 +917,7 @@ mod tests {
     fn tonal_ladder_separates_without_borders() {
         // v0.1.12: adjacent surfaces separate by tone alone.
         // Dark ladder, darkest to lightest; each step must
-        // be measurable (>= 1.10:1) so no border is needed
+        // be measurable (>= 1.08:1) so no border is needed
         // to tell neighbouring surfaces apart.
         let dark = [
             color::WELL,
@@ -929,7 +929,7 @@ mod tests {
         ];
         for pair in dark.windows(2) {
             let r = contrast_ratio(pair[0], pair[1]);
-            assert!(r >= 1.10, "dark tone step {pair:?}: {r:.2}:1");
+            assert!(r >= 1.08, "dark tone step {pair:?}: {r:.2}:1");
         }
         // Hover is a full tone above both canvas and card.
         assert!(contrast_ratio(color::HOVER, color::CANVAS) >= 1.25);

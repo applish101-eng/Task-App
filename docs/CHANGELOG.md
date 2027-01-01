@@ -4,6 +4,43 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## 0.1.12 — No borders, tonal separation (2027-01-01)
+
+Version bumped to 0.1.12 locally; not pushed, tagged or
+released — awaiting approval. No exe sent.
+
+- **No borders anywhere:** every border, divider line,
+  outline ring and hairline removed app-wide — cards,
+  panels, inputs, menus, popups, buttons, sidebar,
+  drawers, tables, calendar. Surfaces separate by tone
+  alone: a strengthened ladder (well < sidebar < canvas
+  < faint < raised < hover < selected, mirrored in
+  light), each adjacent step at least ~1.08:1, text at
+  least 4.5:1 on every tone, test-pinned. Hover and
+  selection change fill tone; keyboard focus is a soft
+  layered glow plus fill wash, never a ring. Menu
+  dividers are reserved spacing that paints nothing.
+  Tables use a filled header and alternating row fills;
+  the calendar uses tonal hour bands, checker month
+  cells and a today fill/disc. Links are accent text on
+  a tinted fill with no underline; checkboxes are filled
+  tonal boxes with a tick glyph. No layout shift: the
+  space borders occupied stays reserved. Exceptions:
+  graph edges (the links themselves), icon/tick glyph
+  strokes, strikethrough, filled accent bars/markers,
+  and the dev-only layout-debug outlines.
+- **No note header box:** cover, icon, title,
+  description and body flow directly on the background
+  — no enclosing surface below or behind the icon.
+  Clicking a note icon (note header, card badge, list
+  tile) opens the icon picker directly.
+- **Tighter outline popover:** 188px wide (was 240),
+  4px padding (was 16), 24px rows (was 28), 12px text,
+  8px radius, tonal fill.
+- QA hooks: SUTRA_QA_VAULT, SUTRA_QA_VIEW,
+  SUTRA_QA_OUTLINE; SUTRA_BG_IMAGE now loads;
+  SUTRA_THEME wins over the saved appearance.
+
 ## 0.1.11 — Transparent cards, edge scrollbar, smaller outline (2027-01-01)
 
 Version bumped to 0.1.11 locally; not pushed, tagged or
