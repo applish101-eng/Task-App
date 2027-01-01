@@ -2224,7 +2224,8 @@ impl SutraApp {
         ui.set_width(avail + tokens::SCROLL_GUTTER);
         let out = area.show_rows(ui, row_h, items.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for rel in &items[range] {
+            for (row_idx, rel) in items[range.clone()].iter().enumerate() {
+                let row_idx = range.start + row_idx;
                 let Some(data) = st.row(rel).cloned() else {
                     continue;
                 };
@@ -2243,6 +2244,11 @@ impl SutraApp {
                 } else if resp.hovered() {
                     ui.painter()
                         .rect_filled(rect, tokens::COMPACT_RADIUS, pal.hover);
+                } else if row_idx % 2 == 1 {
+                    // Alternating tonal row fill replaces
+                    // cell borders (v0.1.12).
+                    ui.painter()
+                        .rect_filled(rect, tokens::COMPACT_RADIUS, pal.faint);
                 }
                 let name_y = if searching {
                     rect.top() + tokens::S1 + tokens::TYPE_C_BODY.line_height / 2.0
@@ -2378,6 +2384,9 @@ impl SutraApp {
             egui::vec2(ui.available_width(), tokens::COMPACT_ROW_H),
             Sense::hover(),
         );
+        // Header separates by a tonal fill, not a rule.
+        ui.painter()
+            .rect_filled(rect, tokens::COMPACT_RADIUS, pal.faint);
         // (sort column if sortable, label, x, width, right-aligned)
         let cols: [(Option<SortCol>, &str, f32, f32, bool); 4] = [
             (Some(SortCol::Name), "Name", rect.left(), name_w, false),
@@ -2479,11 +2488,7 @@ impl SutraApp {
                 );
             }
         }
-        ui.painter().hline(
-            rect.left()..=rect.right(),
-            rect.bottom(),
-            Stroke::new(1.0_f32, pal.border),
-        );
+        // No header rule: the faint fill is the separation.
     }
 }
 

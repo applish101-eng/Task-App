@@ -1002,11 +1002,8 @@ impl SutraApp {
             tokens::RADIUS_CARD,
             egui::Color32::from_black_alpha(150),
         );
-        ui.painter().rect_stroke(
-            rect,
-            tokens::RADIUS_CARD,
-            Stroke::new(1.0_f32, pal.border),
-        );
+        // Hero separates by its image/scrim tone + shadow
+        // from the card surface; no border stroke.
         let bs = ad_to_bs(today)
             .map(format_bs_en)
             .unwrap_or_default();
@@ -1269,20 +1266,19 @@ impl SutraApp {
                         ui.ctx()
                             .set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    ui.painter().circle_stroke(
+                    // Upcoming marker: filled tonal disc
+                    // (event = accent, to-do = secondary).
+                    ui.painter().circle_filled(
                         egui::pos2(
                             rect.left() + tokens::S2 + 6.0,
                             rect.center().y,
                         ),
                         5.0,
-                        Stroke::new(
-                            1.5_f32,
-                            if *is_event {
-                                pal.accent
-                            } else {
-                                pal.secondary
-                            },
-                        ),
+                        if *is_event {
+                            pal.accent
+                        } else {
+                            pal.secondary
+                        },
                     );
                     paint_line(
                         ui,

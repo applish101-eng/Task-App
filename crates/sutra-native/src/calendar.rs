@@ -149,7 +149,8 @@ pub fn month_pill_rows(cell_h: f32, count: usize) -> (usize, usize) {
 }
 
 /// Full-width month calendar for the central workspace: seven equal columns
-/// spanning the whole available width, hairline grid, BS day large with the
+/// spanning the whole available width, tonal checker cells (no grid
+/// lines, v0.1.12), BS day large with the
 /// AD date small beneath it, event/task annotations as quiet pills, and
 /// click-to-select. Returns (clicked day, "+N more" click
 /// with its rect for the day-items popup).
@@ -253,12 +254,13 @@ pub fn show(
     let cell_h = ((ui.available_height() - tokens::S6) / weeks as f32).clamp(52.0, 160.0);
     let meta = pal.meta;
 
-    // Weekday header
+    // Weekday header on a tonal band (no rule under it).
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         for wd in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] {
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(col_w, tokens::S6), egui::Sense::hover());
+            ui.painter().rect_filled(rect.shrink(1.0), tokens::RADIUS_CONTROL, pal.faint);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -278,6 +280,12 @@ pub fn show(
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(col_w, cell_h), egui::Sense::click());
                 if idx < first_weekday || idx >= total_cells {
+                    // Empty cells keep the checker tone so the
+                    // month block reads as one tonal surface.
+                    if (week + col) % 2 == 0 {
+                        ui.painter()
+                            .rect_filled(rect.shrink(1.0), tokens::RADIUS_CONTROL, pal.faint);
+                    }
                     continue;
                 }
                 let day = (idx - first_weekday + 1) as u32;
@@ -285,16 +293,30 @@ pub fn show(
                 let is_today = today_bs == Some(bs);
                 let is_selected = bs == selected;
                 let p = ui.painter();
+                // Tonal checker instead of a grid: alternate
+                // cells one tone up, 2px of canvas showing
+                // between cells; selected a full tone above
+                // that plus glow, hover the hover tone.
+                let cell = rect.shrink(1.0);
                 if is_selected {
-                    p.rect_filled(rect, 0.0, pal.accent_bg);
+                    crate::components::paint_focus_glow(
+                        p,
+                        cell,
+                        tokens::RADIUS_CONTROL,
+                        pal.accent,
+                    );
+                    p.rect_filled(cell, tokens::RADIUS_CONTROL, pal.accent_bg);
+                } else if resp.hovered() {
+                    let t = crate::motion::hover_t(ui, resp.id, true);
+                    p.rect_filled(
+                        cell,
+                        tokens::RADIUS_CONTROL,
+                        crate::motion::lerp(pal.faint, pal.hover, t),
+                    );
                 } else {
-                    let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-                    if t > 0.0 {
-                        p.rect_filled(
-                            rect,
-                            0.0,
-                            crate::motion::lerp(egui::Color32::TRANSPARENT, pal.hover, t),
-                        );
+                    let _ = crate::motion::hover_t(ui, resp.id, false);
+                    if (week + col) % 2 == 0 {
+                        p.rect_filled(cell, tokens::RADIUS_CONTROL, pal.faint);
                     }
                 }
                 // BS day number (H3); today gets a disc in the
@@ -356,7 +378,8 @@ pub fn show(
                             egui::pos2(rect.left() + 2.0, y),
                             egui::vec2(rect.width() - 4.0, tokens::S5),
                         );
-                        p.rect_filled(pill, tokens::RADIUS_CHIP, pal.faint);
+                        // Pill tone steps above both checker tones.
+                        p.rect_filled(pill, tokens::RADIUS_CHIP, pal.surface);
                         let mut job = egui::text::LayoutJob::default();
                         job.append(
                             note,
@@ -434,21 +457,9 @@ pub fn show(
             }
         });
     }
-    // Hairline grid over the whole month block.
-    let grid_rect = egui::Rect::from_min_size(
-        grid_min,
-        egui::vec2(total_w, cell_h * weeks as f32),
-    );
-    let p = ui.painter();
-    let stroke = egui::Stroke::new(1.0, pal.border);
-    for w in 0..=weeks {
-        let y = grid_rect.top() + cell_h * w as f32;
-        p.hline(grid_rect.left()..=grid_rect.right(), y, stroke);
-    }
-    for c in 0..=7 {
-        let x = grid_rect.left() + col_w * c as f32;
-        p.vline(x, grid_rect.top()..=grid_rect.bottom(), stroke);
-    }
+    // No grid lines (v0.1.12): the tonal checker cells
+    // above are the separation.
+    let _ = grid_min;
     // A "+N more" click opens the popup; it must not also
     // jump to Day view through the cell underneath.
     if more_clicked.is_some() {
@@ -749,34 +760,30 @@ pub fn compact(
                     let (rect, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
                     // Filled rounded block, inset so neighbouring
                     // days keep their gap: clay for today (the
-                    // measured today colours), raised + clay
-                    // edge for the selected day, hover wash else.
+                    // measured today colours), selected tone +
+                    // accent glow for the selected day, faint
+                    // rest tone / hover tone else. No outline.
                     let block = rect.shrink(tokens::CAL_TODAY_INSET);
                     let (disc_fill, disc_text) = color::today_disc(pal.dark);
                     if is_today {
                         ui.painter()
                             .rect_filled(block, tokens::COMPACT_RADIUS, disc_fill);
                     } else if is_selected {
-                        ui.painter()
-                            .rect_filled(block, tokens::COMPACT_RADIUS, pal.accent_bg);
-                        ui.painter().rect_stroke(
+                        crate::components::paint_focus_glow(
+                            ui.painter(),
                             block,
                             tokens::COMPACT_RADIUS,
-                            egui::Stroke::new(1.0_f32, pal.accent),
+                            pal.accent,
                         );
+                        ui.painter()
+                            .rect_filled(block, tokens::COMPACT_RADIUS, pal.accent_bg);
                     } else {
                         let t = crate::motion::hover_t(ui, resp.id, resp.hovered());
-                        if t > 0.0 {
-                            ui.painter().rect_filled(
-                                block,
-                                tokens::COMPACT_RADIUS,
-                                crate::motion::lerp(
-                                    egui::Color32::TRANSPARENT,
-                                    pal.hover,
-                                    t,
-                                ),
-                            );
-                        }
+                        ui.painter().rect_filled(
+                            block,
+                            tokens::COMPACT_RADIUS,
+                            crate::motion::lerp(pal.faint, pal.hover, t),
+                        );
                     }
                     let primary_color = if is_today { disc_text } else { pal.text };
                     let secondary_color = if is_today { disc_text } else { meta };

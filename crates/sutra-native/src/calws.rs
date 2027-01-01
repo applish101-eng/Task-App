@@ -1125,6 +1125,8 @@ impl SutraApp {
             let (strip, _) =
                 ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
             let p = ui.painter();
+            // All-day strip: tonal band, no rule under it.
+            p.rect_filled(strip, tokens::RADIUS_CONTROL, pal.faint);
             p.text(
                 strip.min + egui::vec2(GUTTER_W - tokens::S2, tokens::S1),
                 egui::Align2::RIGHT_TOP,
@@ -1214,14 +1216,10 @@ impl SutraApp {
                     });
                 }
             }
-            p.hline(
-                strip.left()..=strip.right(),
-                strip.bottom() - 0.5,
-                egui::Stroke::new(1.0, pal.border),
-            );
         } else {
             let (strip, _) = ui.allocate_exact_size(egui::vec2(avail_w, strip_h), egui::Sense::hover());
             let p = ui.painter();
+            p.rect_filled(strip, tokens::RADIUS_CONTROL, pal.faint);
             p.text(
                 strip.min + egui::vec2(GUTTER_W - tokens::S2, tokens::S1),
                 egui::Align2::RIGHT_TOP,
@@ -1295,10 +1293,11 @@ impl SutraApp {
                         r.min + egui::vec2(tokens::S2, tokens::S2),
                         egui::vec2(tokens::S2, tokens::S2),
                     );
-                    p.rect_stroke(
+                    // Mini checkbox: filled tonal box, no outline.
+                    p.rect_filled(
                         box_rect,
                         2.0,
-                        egui::Stroke::new(1.2, bar_text),
+                        blend(bar_fill, bar_text, 0.30),
                     );
                     if it.done {
                         p.line_segment(
@@ -1428,7 +1427,7 @@ impl SutraApp {
                     }
                 }
             }
-            p.hline(strip.left()..=strip.right(), strip.bottom() - 0.5, egui::Stroke::new(1.0, pal.border));
+            // (strip separates by its faint band fill above)
         }
 
         // ---- time grid ----
@@ -1451,8 +1450,39 @@ impl SutraApp {
                 // with Saturday's warmer, stronger tint. When today
                 // is Saturday the two blend instead of one hiding
                 // the other.
+                // Tonal grid (v0.1.12, no lines): alternate
+                // hour rows and alternate day columns carry
+                // a faint fill; Saturday/today tints lay
+                // over that. Hour labels stay in the gutter.
+                for h in 0..24 {
+                    if h % 2 == 0 {
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(rect.left() + GUTTER_W, rect.top() + h as f32 * HOUR_H),
+                                egui::vec2(rect.width() - GUTTER_W, HOUR_H),
+                            ),
+                            0.0,
+                            pal.faint,
+                        );
+                    }
+                }
                 for (di, day) in days.iter().enumerate() {
                     let x = rect.left() + GUTTER_W + di as f32 * col_w;
+                    if di % 2 == 1 {
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(x, rect.top()),
+                                egui::vec2(col_w, 24.0 * HOUR_H),
+                            ),
+                            0.0,
+                            egui::Color32::from_rgba_unmultiplied(
+                                pal.text.r(),
+                                pal.text.g(),
+                                pal.text.b(),
+                                10,
+                            ),
+                        );
+                    }
                     let sat = weekday_idx(*day) == 6;
                     let is_today = *day == today;
                     let tint = match (sat, is_today) {
@@ -1472,9 +1502,8 @@ impl SutraApp {
                             tint,
                         );
                     }
-                    p.vline(x, rect.top()..=grid_bottom, egui::Stroke::new(1.0, pal.border));
                 }
-                p.vline(rect.right(), rect.top()..=grid_bottom, egui::Stroke::new(1.0, pal.border));
+                let _ = grid_bottom;
                 // Now minutes (Asia/Kathmandu, the app's fixed
                 // calendar timezone), needed before the hour
                 // labels so the now pill can hide the label it
@@ -1485,14 +1514,10 @@ impl SutraApp {
                     .unwrap_or(0);
                 let now_min = (((now_secs + 20_700) % 86_400) / 60) as f32;
                 let show_now = days.contains(&today);
-                // Hour lines + gutter labels.
+                // Hour gutter labels (rows separate by the
+                // alternating tonal bands above, no lines).
                 for h in 0..=24i64 {
                     let y = rect.top() + h as f32 * HOUR_H;
-                    p.hline(
-                        (rect.left() + GUTTER_W)..=rect.right(),
-                        y,
-                        egui::Stroke::new(1.0, pal.border),
-                    );
                     if h < 24
                         && !(show_now && hour_label_hidden_by_now(now_min, h))
                     {
@@ -1516,17 +1541,34 @@ impl SutraApp {
                 // Now line + gutter pill.
                 if show_now {
                     let y = rect.top() + now_min / 60.0 * HOUR_H;
-                    // Faint line across the whole grid, strong in
-                    // today's column, with a time pill in the gutter.
-                    p.hline(
-                        (rect.left() + GUTTER_W)..=rect.right(),
-                        y,
-                        egui::Stroke::new(1.0, pal.accent),
+                    // Now bar: faint filled bar across the
+                    // grid, strong in today's column, with a
+                    // time pill in the gutter. A mark, not a
+                    // border.
+                    crate::components::paint_bar(
+                        p,
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + GUTTER_W, y - 0.5),
+                            egui::vec2(rect.width() - GUTTER_W, 1.0),
+                        ),
+                        egui::Color32::from_rgba_unmultiplied(
+                            pal.accent.r(),
+                            pal.accent.g(),
+                            pal.accent.b(),
+                            120,
+                        ),
                     );
                     for (di, day) in days.iter().enumerate() {
                         if *day == today {
                             let x = rect.left() + GUTTER_W + di as f32 * col_w;
-                            p.hline(x..=(x + col_w), y, egui::Stroke::new(1.6, pal.accent));
+                            crate::components::paint_bar(
+                                p,
+                                egui::Rect::from_min_size(
+                                    egui::pos2(x, y - 1.0),
+                                    egui::vec2(col_w, 2.0),
+                                ),
+                                pal.accent,
+                            );
                             p.circle_filled(egui::pos2(x + 3.0, y), 3.0, pal.accent);
                         }
                     }
@@ -1669,9 +1711,22 @@ impl SutraApp {
                         // text stays at text-2 (muted on these
                         // tints measures under 4.5:1).
                         let title_color = if past { pal.secondary } else { pal.text };
+                        if is_dragged || is_resizing {
+                            crate::components::paint_focus_glow(
+                                p,
+                                r,
+                                tokens::RADIUS_CONTROL,
+                                pal.accent,
+                            );
+                        }
                         p.rect_filled(r, tokens::RADIUS_CONTROL, tint);
                         if is_dragged || is_resizing {
-                            p.rect_stroke(r, tokens::RADIUS_CONTROL, egui::Stroke::new(1.6, pal.accent));
+                            crate::components::paint_focus_wash(
+                                p,
+                                r,
+                                tokens::RADIUS_CONTROL,
+                                pal.accent,
+                            );
                         }
                         // Edge in a deeper shade of the event's own
                         // category tint (not a uniform accent bar).
@@ -1748,14 +1803,16 @@ impl SutraApp {
                                 pal.secondary,
                             );
                         }
-                        // Resize grip: a short centred line on
-                        // the lower edge, visible on hover/drag.
+                        // Resize grip: a short centred filled
+                        // bar on the lower edge, on hover/drag.
                         if handle_resp.hovered() || is_resizing {
-                            let gy = r.bottom() - 3.0;
-                            p.hline(
-                                (r.center().x - 12.0)..=(r.center().x + 12.0),
-                                gy,
-                                egui::Stroke::new(2.0, pal.secondary),
+                            crate::components::paint_bar(
+                                p,
+                                egui::Rect::from_min_size(
+                                    egui::pos2(r.center().x - 12.0, r.bottom() - 4.0),
+                                    egui::vec2(24.0, 2.0),
+                                ),
+                                pal.secondary,
                             );
                         }
                         resp.clone().on_hover_text(format!(

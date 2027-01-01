@@ -444,9 +444,10 @@ if components::menu_item_danger(ui, pal, Icon::Trash, "Delete…").clicked() {
 
 fn paint_update_dot(ui: &egui::Ui, pal: &crate::theme::Palette, gear_rect: egui::Rect) {
     let centre = egui::pos2(gear_rect.right() - 6.0, gear_rect.top() + 6.0);
+    // Halo disc in the sidebar tone behind the accent dot
+    // (fill separation, no ring stroke).
+    ui.painter().circle_filled(centre, 5.5, pal.sidebar);
     ui.painter().circle_filled(centre, 4.0, pal.accent);
-    ui.painter()
-        .circle_stroke(centre, 4.0, egui::Stroke::new(1.5_f32, pal.sidebar));
 }
 
 /// The five destinations, in sidebar order.
@@ -560,18 +561,22 @@ impl SutraApp {
                     ),
                     egui::vec2(tokens::ICON_BTN, tokens::ICON_BTN),
                 );
-                ui.painter().rect(
+                if sresp.has_focus() {
+                    crate::components::paint_focus_glow(
+                        ui.painter(),
+                        srect,
+                        tokens::RADIUS_CONTROL,
+                        pal.accent,
+                    );
+                }
+                ui.painter().rect_filled(
                     srect,
                     tokens::RADIUS_CONTROL,
-                    pal.well,
-                    egui::Stroke::new(
-                        1.0_f32,
-                        if sresp.hovered() || sresp.has_focus() {
-                            pal.accent
-                        } else {
-                            pal.border
-                        },
-                    ),
+                    if sresp.hovered() || sresp.has_focus() {
+                        pal.hover
+                    } else {
+                        pal.well
+                    },
                 );
                 icons::paint(
                     ui.painter(),
@@ -651,7 +656,7 @@ impl SutraApp {
                 // ---- Pinned + Recent (the only scroll) ----
                 ui.add_space(tokens::S3);
                 // Reserve exactly the vault bar below: the
-                // 1px hairline + one 40px row (Polish Part 4).
+                // 1px gap slot + one 40px row (Polish Part 4).
                 // The frame's 8px bottom margin pads under it.
                 let scroll_height = (ui.available_height()
                     - tokens::VAULT_ROW_H
@@ -753,14 +758,17 @@ impl SutraApp {
                 );
 
                 // ---- Fixed bottom vault bar (Polish Part 4):
-                // hairline, then ONE 40px row with 8px padding
-                // and 28px icon buttons. No extra space above
-                // or below it inside the sidebar frame. ----
-                let (line_rect, _) = ui.allocate_exact_size(
+                // a 1px reserved gap slot (was the hairline;
+                // no line is painted now), then ONE row with
+                // 8px padding and 28px icon buttons. ----
+                // Reserved 1px slot where the hairline was:
+                // geometry unchanged, nothing painted. The
+                // vault row separates by its own tonal fill
+                // below.
+                let _ = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 1.0),
                     egui::Sense::hover(),
                 );
-                ui.painter().rect_filled(line_rect, 0.0, pal.border);
                 let row_rect = Rect::from_min_size(
                     ui.cursor().min,
                     egui::vec2(ui.available_width(), tokens::VAULT_ROW_H),
@@ -787,6 +795,13 @@ impl SutraApp {
                 let trigger_rect = Rect::from_min_max(
                     row_rect.min,
                     egui::pos2(gear_rect.left() - tokens::S1, row_rect.bottom()),
+                );
+                // Vault bar separates by a tonal fill one
+                // step above the sidebar (no hairline).
+                ui.painter().rect_filled(
+                    row_rect,
+                    tokens::RADIUS_CONTROL,
+                    pal.faint,
                 );
                 let trigger_resp = ui.interact(
                     trigger_rect,
@@ -1340,7 +1355,7 @@ impl SutraApp {
                     {
                         expand = true;
                     }
-                    ui.separator();
+                    ui.add_space(tokens::S2); // group gap, no rule
                     if components::icon_button(
                         ui,
                         &pal,

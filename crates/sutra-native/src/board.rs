@@ -309,11 +309,13 @@ pub fn task_card_face_lifted(
             Color32::from_rgba_unmultiplied(40, 32, 24, (20.0 + 60.0 * lift) as u8)
         },
     };
+    // Card separates from its column by tone + shadow;
+    // lift raises the tone (and shadow), never a border.
     egui::Frame::none()
-        .fill(crate::motion::lerp(pal.surface, pal.elevated, lift))
-        .stroke(egui::Stroke::new(
-            1.0 + 0.5 * lift,
-            if lift > 0.6 { pal.accent } else { pal.border },
+        .fill(crate::motion::lerp(
+            pal.surface,
+            if lift > 0.6 { pal.accent_bg } else { pal.elevated },
+            lift,
         ))
         .rounding(tokens::RADIUS_CARD)
         .shadow(shadow)
@@ -1627,11 +1629,7 @@ if components::menu_item_danger(
                                             tokens::RADIUS_CARD,
                                             pal.faint,
                                         );
-                                        ui.painter().rect_stroke(
-                                            r,
-                                            tokens::RADIUS_CARD,
-                                            egui::Stroke::new(1.0, pal.border),
-                                        );
+                                        // Placeholder: tonal fill only.
                                     }
                                     ui.ctx().data_mut(|d| {
                                         d.insert_temp(
@@ -1730,9 +1728,9 @@ if components::menu_item_danger(
                         },
                     )
                 });
-                // Clear drop marker (Final Phase 4): the column
-                // outlines and a clay insertion line shows exactly
-                // where the card will land, between/within columns.
+                // Clear drop marker: the column glows and a
+                // clay insertion bar shows exactly where the
+                // card will land, between/within columns.
                 let drag_card_id = match &hover {
                     Some(payload) => match &**payload {
                         DragItem::Card(id) => Some(id.clone()),
@@ -1741,10 +1739,17 @@ if components::menu_item_danger(
                     None => None,
                 };
                 if let Some(drag_id) = &drag_card_id {
-                    ui.painter().rect_stroke(
+                    crate::components::paint_focus_glow(
+                        ui.painter(),
                         zone.response.rect,
                         tokens::RADIUS_CARD,
-                        egui::Stroke::new(1.5, pal.accent),
+                        pal.accent,
+                    );
+                    crate::components::paint_focus_wash(
+                        ui.painter(),
+                        zone.response.rect,
+                        tokens::RADIUS_CARD,
+                        pal.accent,
                     );
                     let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
                     let others: Vec<&(String, egui::Rect)> = card_rects
@@ -1764,10 +1769,13 @@ if components::menu_item_danger(
                     };
                     let x0 = zone.response.rect.left();
                     let x1 = zone.response.rect.right();
-                    ui.painter().hline(
-                        x0..=x1,
-                        y,
-                        egui::Stroke::new(2.0, pal.accent),
+                    crate::components::paint_bar(
+                        ui.painter(),
+                        egui::Rect::from_min_size(
+                            egui::pos2(x0, y - 1.0),
+                            egui::vec2(x1 - x0, 2.0),
+                        ),
+                        pal.accent,
                     );
                     ui.painter()
                         .circle_filled(egui::pos2(x0 + tokens::S1, y), tokens::S1, pal.accent);
@@ -2824,11 +2832,20 @@ impl SutraApp {
                                                 pal.hover,
                                             );
                                         }
-                                        if is_today {
-                                            ui.painter().rect_stroke(
+                                        if is_today && !is_selected {
+                                            // Today: accent tonal wash
+                                            // + glow, no box outline.
+                                            crate::components::paint_focus_glow(
+                                                ui.painter(),
                                                 cell_rect.shrink(2.0),
                                                 tokens::RADIUS_CONTROL,
-                                                egui::Stroke::new(1.0, pal.accent),
+                                                pal.accent,
+                                            );
+                                            crate::components::paint_focus_wash(
+                                                ui.painter(),
+                                                cell_rect.shrink(2.0),
+                                                tokens::RADIUS_CONTROL,
+                                                pal.accent,
                                             );
                                         }
                                         // One large number, centred

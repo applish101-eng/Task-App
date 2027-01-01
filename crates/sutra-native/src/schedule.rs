@@ -504,8 +504,8 @@ impl SutraApp {
         let is_today = iso.as_deref() == Some(today_iso.as_str());
         let is_saturday = title == "Saturday";
         // One neutral ground for every day column; today reads by
-        // contrast (elevated + hairline + accent title), Saturday by
-        // its name. Colour is for the work, not the chrome.
+        // tone (elevated vs faint, no border) + accent title,
+        // Saturday by its name. Colour is for the work.
         let _ = is_saturday;
         let bg = if is_today { pal.elevated } else { pal.faint };
         // Final Phase 2: 12px padding inside the column, 8px
@@ -519,11 +519,6 @@ impl SutraApp {
             |ui| {
                 egui::Frame::none()
                     .fill(bg)
-                    .stroke(if is_today {
-                        egui::Stroke::new(1.0, pal.border)
-                    } else {
-                        egui::Stroke::NONE
-                    })
                     .rounding(crate::tokens::RADIUS_CARD)
                     .inner_margin(egui::Margin::same(crate::tokens::S3))
                     .show(ui, |ui| {
@@ -640,11 +635,8 @@ impl SutraApp {
                                                     crate::tokens::RADIUS_CARD,
                                                     pal.faint,
                                                 );
-                                                ui.painter().rect_stroke(
-                                                    r,
-                                                    crate::tokens::RADIUS_CARD,
-                                                    egui::Stroke::new(1.0, pal.border),
-                                                );
+                                                // Lifted placeholder:
+                                                // tonal fill only.
                                             }
                                             if inner.response.clicked()
                                                 && !inner
@@ -719,10 +711,19 @@ impl SutraApp {
                             },
                         );
                         if droppable && hover.is_some() {
-                            ui.painter().rect_stroke(
+                            // Drop target: accent glow + wash,
+                            // never an outline.
+                            crate::components::paint_focus_glow(
+                                ui.painter(),
                                 zone.response.rect,
                                 crate::tokens::RADIUS_CARD,
-                                egui::Stroke::new(1.5, pal.accent),
+                                pal.accent,
+                            );
+                            crate::components::paint_focus_wash(
+                                ui.painter(),
+                                zone.response.rect,
+                                crate::tokens::RADIUS_CARD,
+                                pal.accent,
                             );
                         }
                         if droppable {
@@ -873,12 +874,16 @@ impl SutraApp {
                             );
                             let strike_t = strike_phase;
                             if strike_t > 0.0 {
-                                ui.painter().hline(
-                                    resp.rect.left()
-                                        ..=(resp.rect.left()
-                                            + resp.rect.width() * strike_t),
-                                    resp.rect.center().y - 2.0,
-                                    egui::Stroke::new(1.0_f32, pal.secondary),
+                                crate::components::paint_bar(
+                                    ui.painter(),
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            resp.rect.left(),
+                                            resp.rect.center().y - 2.5,
+                                        ),
+                                        egui::vec2(resp.rect.width() * strike_t, 1.0),
+                                    ),
+                                    pal.secondary,
                                 );
                             }
                             if resp.clicked() {
@@ -986,9 +991,7 @@ impl SutraApp {
                             );
                         });
                         });
-                        let r = ui.max_rect();
-                        let y = ui.cursor().top();
-                        ui.painter().hline(r.left()..=r.right(), y, egui::Stroke::new(1.0, pal.border));
+                        // Section gap is spacing only (no rule).
                         ui.add_space(crate::tokens::S1);
                     }
                     ui.add_space(crate::tokens::S3); // sections 12

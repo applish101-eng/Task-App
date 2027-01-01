@@ -872,13 +872,10 @@ impl SutraApp {
                     }
                     sync.last_src = src_off;
 
-                    let (div, _) = ui
+                    // Split gutter is spacing only — the two
+                    // panes separate by tone/content, no line.
+                    let _ = ui
                         .allocate_exact_size(egui::vec2(tokens::S6, avail_h), Sense::hover());
-                    ui.painter().vline(
-                        div.center().x,
-                        div.top()..=div.bottom(),
-                        Stroke::new(1.0, pal.border),
-                    );
 
                     let pending_rnd = pending_rnd.or_else(|| sync.pending_rnd.take());
                     let (rnd_off, rnd_max) = ui
@@ -1105,10 +1102,18 @@ impl SutraApp {
                 } else {
                     pal.secondary.gamma_multiply(0.55)
                 };
-                ui.painter().hline(
-                    (rail.right() - tokens::S1 - w)..=(rail.right() - tokens::S1),
-                    y,
-                    Stroke::new(tokens::OUTLINE_DASH_STROKE, color),
+                // Outline dash: a filled tonal bar (mark,
+                // not a border stroke), same geometry.
+                crate::components::paint_bar(
+                    ui.painter(),
+                    egui::Rect::from_min_size(
+                        egui::pos2(
+                            rail.right() - tokens::S1 - w,
+                            y - tokens::OUTLINE_DASH_STROKE / 2.0,
+                        ),
+                        egui::vec2(w, tokens::OUTLINE_DASH_STROKE),
+                    ),
+                    color,
                 );
             }
         } else {
@@ -1119,11 +1124,16 @@ impl SutraApp {
             }
             for (i, w) in [tokens::S4, tokens::S3, tokens::S2].iter().enumerate() {
                 let y = trigger.center().y + (i as f32 - 1.0) * 6.0;
-                ui.painter().hline(
-                    (trigger.center().x - tokens::S2)
-                        ..=(trigger.center().x - tokens::S2 + w),
-                    y,
-                    Stroke::new(tokens::OUTLINE_DASH_STROKE, pal.secondary),
+                crate::components::paint_bar(
+                    ui.painter(),
+                    egui::Rect::from_min_size(
+                        egui::pos2(
+                            trigger.center().x - tokens::S2,
+                            y - tokens::OUTLINE_DASH_STROKE / 2.0,
+                        ),
+                        egui::vec2(*w, tokens::OUTLINE_DASH_STROKE),
+                    ),
+                    pal.secondary,
                 );
             }
         }

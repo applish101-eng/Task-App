@@ -658,10 +658,17 @@ impl SutraApp {
                                             },
                                         );
                                     if hover.is_some() {
-                                        ui.painter().rect_stroke(
+                                        crate::components::paint_focus_glow(
+                                            ui.painter(),
                                             zone.response.rect,
                                             crate::theme::R_MD,
-                                            Stroke::new(1.5, pal.accent),
+                                            pal.accent,
+                                        );
+                                        crate::components::paint_focus_wash(
+                                            ui.painter(),
+                                            zone.response.rect,
+                                            crate::theme::R_MD,
+                                            pal.accent,
                                         );
                                     }
                                     if let Some(payload) = released {
@@ -707,10 +714,17 @@ impl SutraApp {
                                     );
                                 });
                             if hover.is_some() {
-                                ui.painter().rect_stroke(
+                                crate::components::paint_focus_glow(
+                                    ui.painter(),
                                     zone.response.rect,
                                     crate::theme::R_MD,
-                                    Stroke::new(1.5, pal.accent),
+                                    pal.accent,
+                                );
+                                crate::components::paint_focus_wash(
+                                    ui.painter(),
+                                    zone.response.rect,
+                                    crate::theme::R_MD,
+                                    pal.accent,
                                 );
                             }
                             if let Some(payload) = released {
@@ -1668,7 +1682,7 @@ impl SutraApp {
                     {
                         open = true;
                     }
-                    ui.separator();
+                    ui.add_space(tokens::S2); // group gap, no rule
                     // Panel toggles, vertical; adding one opens the side.
                     for kind in SidePanelKind::ALL {
                         let tip = if self.panel_open(kind) {
@@ -1688,7 +1702,7 @@ impl SutraApp {
                             it.toggle_panel = Some(kind);
                         }
                     }
-                    ui.separator();
+                    ui.add_space(tokens::S2); // group gap, no rule
                     if components::icon_button_compact(
                         ui,
                         &pal,
@@ -1711,7 +1725,7 @@ impl SutraApp {
                     {
                         it.go = Some(TabView::Board);
                     }
-                    ui.separator();
+                    ui.add_space(tokens::S2); // group gap, no rule
                     // Rail is 48px: day number only, full date
                     // in the tooltip (QA W2 clipped text).
                     ui.label(
@@ -1720,7 +1734,7 @@ impl SutraApp {
                             .color(pal.muted),
                     )
                     .on_hover_text(format_bs_en(self.selected_bs));
-                    ui.separator();
+                    ui.add_space(tokens::S2); // group gap, no rule
                     ui.label(
                         RichText::new(self.pomodoro.display())
                             .size(tokens::TYPE_C_META.size)
