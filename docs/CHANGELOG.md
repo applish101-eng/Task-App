@@ -34,6 +34,9 @@ released — awaiting approval. No exe sent.
   — no enclosing surface below or behind the icon.
   Clicking a note icon (note header, card badge, list
   tile) opens the icon picker directly.
+- **No tag pills on gallery cards:** removed from
+  All notes cards (card 162→136px, space reclaimed);
+  tags remain in list/table views.
 - **Tighter outline popover:** 188px wide (was 240),
   4px padding (was 16), 24px rows (was 28), 12px text,
   8px radius, tonal fill.

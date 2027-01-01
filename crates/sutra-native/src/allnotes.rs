@@ -11,7 +11,7 @@
 //! when present.
 //!
 //! Views: **Gallery** (dark cards — icon+label header,
-//! cover on top, title, preview, tag pills, link/date
+//! cover on top, title, preview, link/date
 //! meta, ⋮), **List** (Integrations style — icon tile
 //! left, title, one-line muted description, chevron
 //! right, two columns when wide) and **Table** (name,
@@ -27,7 +27,7 @@
 //! search runs off-thread debounced, and every layout is
 //! virtualised — only visible objects paint. Hover, focus
 //! and selection change colour only; every slot (cover,
-//! pin, ⋮, chevron, tag pills) is reserved in advance so
+//! pin, ⋮, chevron) is reserved in advance so
 //! nothing shifts.
 
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke};
@@ -1697,12 +1697,12 @@ impl SutraApp {
         icons::paint(ui.painter(), Icon::Check, badge.shrink(2.0), pal.bg);
     }
 
-    /// Anytype card gallery: dark cards with an
-    /// icon+label header, cover on top (the object's cover
-    /// when set, else a warm gradient + its icon — never a
-    /// grey box), title below, two-line preview, tag
-    /// pills, and link/date meta. Fixed card height, equal
-    /// widths, hover changes fill/stroke only.
+    /// Anytype card gallery: cover on top (the object's
+    /// cover when set, else a warm gradient + its icon —
+    /// never a grey box), title below with pin/⋮ right,
+    /// one-line preview, and link/date meta. No tag pills
+    /// on cards (waa 2027-01-01; tags stay in list/table).
+    /// Fixed card height, equal widths, hover fill only.
     fn all_notes_gallery(
         &mut self,
         ui: &mut egui::Ui,
@@ -1870,75 +1870,6 @@ impl SutraApp {
                         1,
                         if searching { &query } else { "" },
                     );
-                    // Tag pills, one reserved row.
-                    let pills_y = rect.bottom()
-                        - tokens::OBJECT_CARD_PAD
-                        - tokens::TYPE_C_META.line_height
-                        - tokens::S2
-                        - tokens::OBJECT_TAG_PILL_H;
-                    let tags = data.tag_labels();
-                    let mut pill_x = inner.left();
-                    let mut shown_tags = 0usize;
-                    for tag in &tags {
-                        if shown_tags >= 3 {
-                            break;
-                        }
-                        let w = text_width(ui, tag, tokens::TYPE_C_META)
-                            + 2.0 * tokens::S2;
-                        if pill_x + w > inner.right() && shown_tags > 0 {
-                            break;
-                        }
-                        let pill = Rect::from_min_size(
-                            egui::pos2(pill_x, pills_y),
-                            egui::vec2(w.min(inner.width()), tokens::OBJECT_TAG_PILL_H),
-                        );
-                        let pill_colors = tokens::tag_pill(pal.dark);
-                        ui.painter().rect_filled(
-                            pill,
-                            tokens::OBJECT_TAG_PILL_H / 2.0,
-                            pill_colors.bg,
-                        );
-                        paint_text(
-                            ui,
-                            egui::pos2(
-                                pill.left() + tokens::S2,
-                                pill.center().y - tokens::TYPE_C_META.line_height / 2.0,
-                            ),
-                            tag,
-                            tokens::TYPE_C_META,
-                            pill_colors.fg,
-                            pal.accent,
-                            (pill.width() - 2.0 * tokens::S2).max(8.0),
-                            1,
-                            "",
-                        );
-                        pill_x += w + tokens::S1;
-                        shown_tags += 1;
-                    }
-                    if tags.len() > shown_tags {
-                        let more = format!("+{}", tags.len() - shown_tags);
-                        let w = text_width(ui, &more, tokens::TYPE_C_META)
-                            + 2.0 * tokens::S2;
-                        if pill_x + w <= inner.right() {
-                            let pill = Rect::from_min_size(
-                                egui::pos2(pill_x, pills_y),
-                                egui::vec2(w, tokens::OBJECT_TAG_PILL_H),
-                            );
-                            let pill_colors = tokens::tag_pill(pal.dark);
-                            ui.painter().rect_filled(
-                                pill,
-                                tokens::OBJECT_TAG_PILL_H / 2.0,
-                                pill_colors.bg,
-                            );
-                            ui.painter().text(
-                                pill.center(),
-                                Align2::CENTER_CENTER,
-                                more,
-                                tokens::TYPE_C_META.font_id(),
-                                pill_colors.fg,
-                            );
-                        }
-                    }
                     // Meta: link count · edited date.
                     let (date, _tip) = edited_labels(data.mtime, today);
                     let meta_y = rect.bottom()

@@ -195,20 +195,20 @@ pub const COMPACT_PAD_X: f32 = S2;
 pub const COMPACT_RADIUS: f32 = 6.0;
 pub const COMPACT_ROW_H: f32 = 28.0;
 pub const COMPACT_ICON_BTN: f32 = 28.0;
-/// Anytype object gallery (All notes, 2026-12-31): dark
-/// cards, cover on top, title/preview/tag pills/meta below.
+/// Anytype object gallery (All notes, 2026-12-31): cards,
+/// cover on top, title/preview/meta below, no tag pills
+/// (removed 2027-01-01, space reclaimed).
 /// Cards aim for OBJECT_CARD_TARGET_W; columns follow the
 /// width and cards stretch equally. Height is the sum of
 /// its reserved slots (pad + cover + gap + title + gap +
-/// preview 1 line + gap + tag pills + gap + meta + pad),
-/// so nothing shifts when a cover or preview lands. No
-/// type-label header row; the ⋮ sits in the title row.
+/// preview 1 line + gap + meta + pad), so nothing shifts
+/// when a cover or preview lands. No type-label header
+/// row; the ⋮ sits in the title row.
 /// NOT a Finder/file-manager icon grid.
 pub const OBJECT_CARD_TARGET_W: f32 = 176.0;
 pub const OBJECT_CARD_GAP: f32 = S2;
 pub const OBJECT_CARD_PAD: f32 = S2;
 pub const OBJECT_COVER_H: f32 = 56.0;
-pub const OBJECT_TAG_PILL_H: f32 = 18.0;
 /// Object icon badge at the cover's bottom-left (2026-12-31
 /// fix round): same placement language on the card cover
 /// (this size, inset S2) and the note-page cover (NOTE_ICON,
@@ -221,8 +221,6 @@ pub const OBJECT_CARD_H: f32 = OBJECT_CARD_PAD
     + 16.0 // title, TYPE_C_BODY line
     + S1
     + 14.0 // preview, one TYPE_C_META line
-    + S2
-    + OBJECT_TAG_PILL_H
     + S2
     + 14.0 // meta, TYPE_C_META line
     + OBJECT_CARD_PAD;
@@ -784,7 +782,7 @@ mod tests {
         assert_eq!(OBJECT_CARD_TARGET_W, 176.0);
         assert_eq!(OBJECT_CARD_GAP, 8.0);
         assert_eq!(OBJECT_COVER_H, 56.0);
-        assert_eq!(OBJECT_CARD_H, 162.0);
+        assert_eq!(OBJECT_CARD_H, 136.0);
         assert_eq!(OBJECT_ROW_H, 52.0);
         assert_eq!(TYPE_C_TITLE.size, 20.0);
         assert_eq!(TYPE_C_BODY.size, 13.0);
