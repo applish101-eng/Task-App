@@ -677,6 +677,7 @@ impl AllNotesState {
 #[derive(Default)]
 struct Intents {
     open_note: Option<String>,
+    change_icon: Option<String>,
     duplicate: Option<String>,
     export: Option<String>,
     local_graph: Option<String>,
@@ -1781,7 +1782,23 @@ impl SutraApp {
                     }
                     // Icon bottom-left of the cover, real
                     // cover or placeholder alike.
-                    self.paint_object_icon_badge(ui, cover, rel, pal);
+                    let badge = self.paint_object_icon_badge(ui, cover, rel, pal);
+                    // Clicking the icon changes it directly
+                    // (v0.1.12): picker opens, note does not.
+                    let badge_resp = ui.interact(
+                        badge,
+                        ui.id().with(("all_notes_icon", rel.as_str())),
+                        Sense::click(),
+                    );
+                    if badge_resp.hovered() {
+                        ui.ctx()
+                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let badge_clicked = badge_resp.clicked();
+                    if badge_clicked {
+                        it.change_icon = Some(rel.clone());
+                    }
+                    badge_resp.on_hover_text("Change icon");
                     // Title row below the cover: title left,
                     // pin mark and ⋮ reserved right, so the
                     // title truncates before them and hover
@@ -1974,7 +1991,9 @@ impl SutraApp {
                         crate::layout_debug::outline(ui.ctx(), rect);
                     }
                     self.object_menu_button(ui, pal, st, it, rel, pinned, rect, menu_rect);
-                    self.object_interact(ui, pal, st, it, rel, &resp, pinned, menu_rect);
+                    if !badge_clicked {
+                        self.object_interact(ui, pal, st, it, rel, &resp, pinned, menu_rect);
+                    }
                 }
             }
         });
@@ -2078,6 +2097,22 @@ impl SutraApp {
                         rel,
                         pal.secondary,
                     );
+                    // Icon tile click changes the icon
+                    // directly (v0.1.12), like the card badge.
+                    let tile_resp = ui.interact(
+                        tile,
+                        ui.id().with(("all_notes_row_icon", rel.as_str())),
+                        Sense::click(),
+                    );
+                    if tile_resp.hovered() {
+                        ui.ctx()
+                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let tile_clicked = tile_resp.clicked();
+                    if tile_clicked {
+                        it.change_icon = Some(rel.clone());
+                    }
+                    tile_resp.on_hover_text("Change icon");
                     // Chevron right, ⋮ slot before it, meta
                     // column before that — all reserved.
                     let chev_rect = Rect::from_center_size(
@@ -2187,7 +2222,9 @@ impl SutraApp {
                     }
                     crate::layout_debug::outline(ui.ctx(), rect);
                     self.object_menu_button(ui, pal, st, it, rel, pinned, rect, menu_rect);
-                    self.object_interact(ui, pal, st, it, rel, &resp, pinned, menu_rect);
+                    if !tile_clicked {
+                        self.object_interact(ui, pal, st, it, rel, &resp, pinned, menu_rect);
+                    }
                 }
             }
         });
@@ -3127,6 +3164,9 @@ impl SutraApp {
             // New objects land in the vault root; folders
             // are storage, not a place the user picks here.
             self.vault_new_note("");
+        }
+        if let Some(rel) = it.change_icon {
+            self.open_icon_picker(crate::app::IconTarget::Note(rel));
         }
         if let Some(rel) = it.open_note {
             self.open_view(TabView::Note(rel));

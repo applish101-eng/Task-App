@@ -311,7 +311,6 @@ pub struct OutlineState {
 }
 
 const OUTLINE_ID: &str = "lifeos_outline";
-const OUTLINE_POPOVER_W: f32 = 240.0;
 
 /// Dash length by heading level (longer = higher level).
 /// v0.1.11: smaller (S4/S3/S2, was S6/S4/S3) and only
@@ -1028,6 +1027,15 @@ impl SutraApp {
         outline
             .popup
             .set_open_delay(tokens::OUTLINE_OPEN_DELAY_SECS);
+        // QA hook: SUTRA_QA_OUTLINE=1 pins the popover open
+        // for screenshot proof.
+        if std::env::var("SUTRA_QA_OUTLINE").as_deref() == Ok("1")
+            && !outline.popup.open
+        {
+            outline.popup.pin();
+            outline.selected = current;
+            outline.ensure_selected = true;
+        }
         // A hover-open coming due this tick selects the
         // current section, like an instant open would.
         let opened = outline.popup.tick(now);
@@ -1149,12 +1157,12 @@ impl SutraApp {
         let screen = ui.ctx().screen_rect();
         let preview_units = 0usize;
         let content_units = entries.len() + preview_units;
-        let max_units = (((screen.height() * 0.7 - 2.0 * tokens::S4) / tokens::ROW_H)
+        let max_units = (((screen.height() * 0.7 - 2.0 * tokens::OUTLINE_POP_PAD) / tokens::OUTLINE_ROW_H)
             .floor() as usize)
             .max(1);
         let visible_units = content_units.min(max_units);
-        let viewport_h = visible_units as f32 * tokens::ROW_H;
-        let pop_h = viewport_h + 2.0 * tokens::S4;
+        let viewport_h = visible_units as f32 * tokens::OUTLINE_ROW_H;
+        let pop_h = viewport_h + 2.0 * tokens::OUTLINE_POP_PAD;
         if outline.ensure_selected {
             outline.scroll_units = outline_ensure_visible(
                 outline.scroll_units,
@@ -1175,7 +1183,7 @@ impl SutraApp {
         // edges aligned.
         let pop_pos = if gutter_fits {
             egui::pos2(
-                (dash_rect.left() - tokens::POPUP_GAP - OUTLINE_POPOVER_W)
+                (dash_rect.left() - tokens::POPUP_GAP - tokens::OUTLINE_POPOVER_W)
                     .max(screen.left() + tokens::S2),
                 (dash_rect.center().y - pop_h / 2.0).clamp(
                     screen.top() + tokens::S2,
@@ -1184,12 +1192,12 @@ impl SutraApp {
             )
         } else {
             egui::pos2(
-                (trigger.right() - OUTLINE_POPOVER_W).max(screen.left() + tokens::S2),
+                (trigger.right() - tokens::OUTLINE_POPOVER_W).max(screen.left() + tokens::S2),
                 (trigger.bottom() + tokens::POPUP_GAP)
                     .min((screen.bottom() - pop_h - tokens::S2).max(screen.top() + tokens::S2)),
             )
         };
-        let pop_rect = Rect::from_min_size(pop_pos, egui::vec2(OUTLINE_POPOVER_W, pop_h));
+        let pop_rect = Rect::from_min_size(pop_pos, egui::vec2(tokens::OUTLINE_POPOVER_W, pop_h));
 
         // Wheel over the popover scrolls it (inside itself) in
         // whole rows; the editor behind does not move.
@@ -1202,13 +1210,13 @@ impl SutraApp {
                 d
             });
             outline.scroll_accum += -delta;
-            while outline.scroll_accum >= tokens::ROW_H {
+            while outline.scroll_accum >= tokens::OUTLINE_ROW_H {
                 outline.scroll_units += 1;
-                outline.scroll_accum -= tokens::ROW_H;
+                outline.scroll_accum -= tokens::OUTLINE_ROW_H;
             }
-            while outline.scroll_accum <= -tokens::ROW_H {
+            while outline.scroll_accum <= -tokens::OUTLINE_ROW_H {
                 outline.scroll_units = outline.scroll_units.saturating_sub(1);
-                outline.scroll_accum += tokens::ROW_H;
+                outline.scroll_accum += tokens::OUTLINE_ROW_H;
             }
             outline.scroll_units =
                 outline_scroll_clamp(outline.scroll_units, content_units, visible_units);
@@ -1229,8 +1237,8 @@ impl SutraApp {
             .fixed_pos(pop_pos + egui::vec2(0.0, rise))
             .show(ui.ctx(), |ui| {
                 ui.set_opacity(fade);
-                crate::popup::popup_frame(ui, &pal, egui::Margin::same(tokens::S4), |ui, pal| {
-                        let inner_w = OUTLINE_POPOVER_W - 2.0 * tokens::S4;
+                crate::popup::themed_frame(ui, &pal, egui::Margin::same(tokens::OUTLINE_POP_PAD), egui::Rounding::same(tokens::OUTLINE_POP_RADIUS), |ui, pal| {
+                        let inner_w = tokens::OUTLINE_POPOVER_W - 2.0 * tokens::OUTLINE_POP_PAD;
                         ui.set_width(inner_w);
                         let (viewport, _) = ui.allocate_exact_size(
                             egui::vec2(inner_w, viewport_h),
@@ -1246,15 +1254,15 @@ impl SutraApp {
                         // units from the top of the content.
                         let mut unit = 0usize;
                         for (i, e) in entries.iter().enumerate() {
-                            let indent = tokens::S3 * (e.level - 1) as f32;
+                            let indent = tokens::S2 * (e.level - 1) as f32;
                             if unit >= scroll && unit < scroll + visible_units {
                                 let rect = Rect::from_min_size(
                                     egui::pos2(
                                         viewport.left(),
                                         viewport.top()
-                                            + (unit - scroll) as f32 * tokens::ROW_H,
+                                            + (unit - scroll) as f32 * tokens::OUTLINE_ROW_H,
                                     ),
-                                    egui::vec2(row_w, tokens::ROW_H),
+                                    egui::vec2(row_w, tokens::OUTLINE_ROW_H),
                                 );
                                 let resp = ui.interact(
                                     rect,
@@ -1266,7 +1274,7 @@ impl SutraApp {
                                     ui.painter().rect_filled(
                                         rect,
                                         tokens::RADIUS_CONTROL,
-                                        pal.hover,
+                                        pal.accent_bg,
                                     );
                                 } else {
                                     let t = crate::motion::hover_t(
@@ -1319,8 +1327,8 @@ impl SutraApp {
                                     &e.text,
                                     0.0,
                                     egui::TextFormat {
-                                        font_id: tokens::TYPE_UI.font_id(),
-                                        line_height: Some(tokens::TYPE_UI.line_height),
+                                        font_id: tokens::TYPE_C_CONTROL.font_id(),
+                                        line_height: Some(tokens::TYPE_C_CONTROL.line_height),
                                         color,
                                         ..Default::default()
                                     },
@@ -1328,8 +1336,8 @@ impl SutraApp {
                                 job.wrap.max_width = (rect.width()
                                     - indent
                                     - tokens::ICON_SM
-                                    - tokens::S2
-                                    - tokens::S2)
+                                    - tokens::S1
+                                    - tokens::S1)
                                     .max(40.0);
                                 job.wrap.max_rows = 1;
                                 job.wrap.break_anywhere = true;
@@ -1340,7 +1348,7 @@ impl SutraApp {
                                         rect.left()
                                             + indent
                                             + tokens::ICON_SM
-                                            + tokens::S2,
+                                            + tokens::S1,
                                         rect.center().y - galley.size().y / 2.0,
                                     ),
                                     galley,

@@ -1957,6 +1957,10 @@ impl SutraApp {
                     );
                 }
                 self.dark = v["dark"].as_bool().unwrap_or(false);
+                // QA hook SUTRA_THEME wins over the saved value.
+                if std::env::var("SUTRA_THEME").is_ok() {
+                    self.follow_system = false;
+                } else {
                 self.appearance = match v["appearance"].as_str() {
                     Some("dark") => Appearance::Dark,
                     Some("glass") => Appearance::Glass,
@@ -1972,6 +1976,7 @@ impl SutraApp {
                     Some(_) => false,
                     None => true,
                 };
+                }
                 self.dark = self.appearance.is_dark();
                 if let Some(m) = v["board_mode"].as_u64() {
                     self.board_mode = (m as u8).min(2);
@@ -2094,6 +2099,12 @@ impl SutraApp {
                         }
                     }
                 }
+                // QA background image: schedule its processing
+                // (the saved-value branch above is skipped when
+                // SUTRA_BG_IMAGE is set, so nothing loaded it).
+                if std::env::var("SUTRA_BG_IMAGE").is_ok() {
+                    self.bg.schedule_reprocess();
+                }
                 // Home hero image (vault-relative assets path).
                 if let Some(h) = v["home_hero"].as_str() {
                     if !h.is_empty() {
@@ -2181,9 +2192,17 @@ impl SutraApp {
         self.archived = read_list(ARCHIVED_KEY);
         self.collapsed = read_list(COLLAPSED_KEY).into_iter().collect();
         self.recent_vaults = read_list(RECENT_VAULTS_KEY);
+        // QA hooks (screenshots on copied/sample data only):
+        // SUTRA_QA_VAULT=<path> opens that vault instead of
+        // the saved one; SUTRA_QA_VIEW=<tab string> (home,
+        // tasks, board, calendar, all-notes, graph,
+        // note:<rel>) opens that centre view.
+        let qa_vault = std::env::var("SUTRA_QA_VAULT").ok();
         if let Ok(Some(raw)) = db.get_setting(VAULT_PATH_KEY) {
             // Stored as a plain path; tolerate a JSON-quoted value too.
-            let path = raw.trim().trim_matches('"').to_string();
+            let path = qa_vault
+                .clone()
+                .unwrap_or_else(|| raw.trim().trim_matches('"').to_string());
             if !path.is_empty() {
                 let vault = crate::vault::Vault::new(PathBuf::from(&path));
                 if vault.exists() {
@@ -2204,6 +2223,24 @@ impl SutraApp {
                 }
             }
         }
+        if self.vault.is_none() {
+            if let Some(path) = &qa_vault {
+                let vault = crate::vault::Vault::new(PathBuf::from(path));
+                if vault.exists() {
+                    self.vault_tree = vault.scan();
+                    self.widgets = crate::widgets::WidgetState::load(&vault.root);
+                    self.vault_collapsed = self.widgets.collapsed_folders.clone();
+                    self.trash_entries = vault.trash_entries();
+                    self.vault = Some(vault);
+                }
+            }
+        }
+        if let Ok(view) = std::env::var("SUTRA_QA_VIEW") {
+            if let Some(view) = tab_from_str(&view) {
+                self.pending_tabs = Some((vec![view], 0));
+            }
+        }
+        if self.pending_tabs.is_none() {
         if let Ok(Some(json)) = db.get_setting(TABS_KEY) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
                 let tabs: Vec<TabView> = v["tabs"]
@@ -2219,6 +2256,7 @@ impl SutraApp {
                     self.pending_tabs = Some((tabs, active));
                 }
             }
+        }
         }
     }
 

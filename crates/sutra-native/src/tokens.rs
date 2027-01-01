@@ -157,13 +157,22 @@ pub const OUTLINE_DASH_STROKE: f32 = 1.5;
 /// area (the window edge when no right panel is open),
 /// never inset by the reading column (v0.1.11).
 pub const NOTE_SCROLLBAR_STRIP: f32 = 12.0;
+/// Outline popover (tightened v0.1.12, waa screenshot:
+/// "box too big"): minimal menu-like box — 188 wide,
+/// 4px frame padding, 24px rows, 12px text, 8px radius,
+/// tonal fill with no border. Was 240 wide / 16 padding /
+/// 28 rows / 13px text.
+pub const OUTLINE_POPOVER_W: f32 = 188.0;
+pub const OUTLINE_ROW_H: f32 = 24.0;
+pub const OUTLINE_POP_PAD: f32 = S1;
+pub const OUTLINE_POP_RADIUS: f32 = 8.0;
 /// Keyboard focus glow (v0.1.12 no-borders): layered
 /// translucent accent fills expanding past the control —
 /// a soft halo, never a stroke/ring. Alphas fall off with
 /// distance; the innermost layer also tints the control
 /// fill so focus reads even where the halo is clipped.
-pub const FOCUS_GLOW_LAYERS: [(f32, u8); 3] = [(5.0, 36), (3.0, 64), (1.5, 110)];
-pub const FOCUS_FILL_ALPHA: u8 = 46;
+pub const FOCUS_GLOW_LAYERS: [(f32, u8); 3] = [(6.0, 18), (4.0, 30), (2.0, 48)];
+pub const FOCUS_FILL_ALPHA: u8 = 30;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 /// Non-button hit areas (checkbox, outline dashes) use it, and
 /// so do the sidebar bottom row's Settings/collapse buttons.

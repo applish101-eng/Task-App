@@ -1451,8 +1451,11 @@ impl SutraApp {
                 // is Saturday the two blend instead of one hiding
                 // the other.
                 // Tonal grid (v0.1.12, no lines): alternate
-                // hour rows and alternate day columns carry
-                // a faint fill; Saturday/today tints lay
+                // hour rows carry a faint fill (a translucent
+                // column wash read far too strong in egui's
+                // gamma blending, so columns separate by the
+                // Saturday/today tints and spacing alone);
+                // Saturday/today tints lay
                 // over that. Hour labels stay in the gutter.
                 for h in 0..24 {
                     if h % 2 == 0 {
@@ -1468,21 +1471,6 @@ impl SutraApp {
                 }
                 for (di, day) in days.iter().enumerate() {
                     let x = rect.left() + GUTTER_W + di as f32 * col_w;
-                    if di % 2 == 1 {
-                        p.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(x, rect.top()),
-                                egui::vec2(col_w, 24.0 * HOUR_H),
-                            ),
-                            0.0,
-                            egui::Color32::from_rgba_unmultiplied(
-                                pal.text.r(),
-                                pal.text.g(),
-                                pal.text.b(),
-                                10,
-                            ),
-                        );
-                    }
                     let sat = weekday_idx(*day) == 6;
                     let is_today = *day == today;
                     let tint = match (sat, is_today) {

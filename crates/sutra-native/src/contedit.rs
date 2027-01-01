@@ -5690,8 +5690,8 @@ impl SutraApp {
 
         // ---- table (Part 4, tonal since v0.1.12): normal
         // text font, NO cell borders — header row filled
-        // accent_bg, body rows alternate faint/canvas and
-        // alternate columns carry a faint tint, 8x12px
+        // accent_bg, body rows alternate faint/canvas,
+        // 8x12px
         // cell padding, columns aligned exactly at shared
         // column widths. Painted over the placeholder row;
         // the cursor row shows raw Markdown instead.
@@ -5733,26 +5733,9 @@ impl SutraApp {
                         pal.faint,
                     );
                 }
-                // Alternate-column tint over the row fill.
-                let mut cx = row.left();
-                for (ci, col_w) in widths.iter().enumerate() {
-                    if ci % 2 == 1 {
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                egui::pos2(cx + 1.0, row.top() + 1.0),
-                                egui::vec2((col_w - 2.0).max(0.0), (row.height() - 2.0).max(0.0)),
-                            ),
-                            tokens::RADIUS_CHIP,
-                            egui::Color32::from_rgba_unmultiplied(
-                                pal.text.r(),
-                                pal.text.g(),
-                                pal.text.b(),
-                                if pal.dark { 14 } else { 12 },
-                            ),
-                        );
-                    }
-                    cx += col_w;
-                }
+                // No column tint: header + alternating row
+                // fills carry the table (translucent washes
+                // read too strong in gamma blending).
                 table_body_idx += 1;
             }
             // Cell text, alignment honoured.
