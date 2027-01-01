@@ -39,6 +39,16 @@ pub struct Frost {
     pub tex_size: [usize; 2],
     /// Theme tint laid over the crop (alpha included).
     pub tint: Color32,
+    /// Card tint (v0.1.11): much lighter than the menu
+    /// `tint`. Cards paint crop + the backdrop's own dim
+    /// overlay + this tint, so the blurred picture shows
+    /// through at close to backdrop strength instead of
+    /// the heavy menu-alpha slab.
+    pub card_tint: Color32,
+    /// The backdrop dim overlay (black/white at the
+    /// effective dim), repainted over the card crop so a
+    /// card matches the dimmed picture around it.
+    pub dim: Color32,
 }
 
 /// The popup surface for the current background/theme,
@@ -69,6 +79,11 @@ pub struct PopupTheme {
     /// solid/plain themes get a tinted surface of that
     /// colour, a step subtler than the popup surface.
     pub card_surface: Color32,
+    /// Worst-case colour card text can sit on (frosted:
+    /// card tint over the dimmed extreme pixel; tinted:
+    /// the card surface itself). Secondary/muted/meta are
+    /// measured against this in `background::palette`.
+    pub card_worst: Color32,
 }
 
 const THEME_ID: &str = "lifeos_popup_theme";
@@ -112,12 +127,14 @@ fn finish(
     dark: bool,
     frost: Option<Frost>,
     card_surface: Color32,
+    card_worst: Color32,
 ) -> PopupTheme {
     let text = if dark { color::TEXT } else { color::INK };
     PopupTheme {
         surface,
         worst,
         card_surface,
+        card_worst,
         // Soft border: the surface stepped toward the text
         // colour — visible on any crop, never a hard line.
         border: blend(surface, text, 0.20),
@@ -138,11 +155,11 @@ pub fn for_appearance(appearance: Appearance) -> PopupTheme {
             // Cards sit a step quieter than popups on plain
             // dark: a tinted lift of the canvas, not black.
             let card = blend(color::CANVAS, color::TEXT, 0.07);
-            finish(surface, surface, true, None, card)
+            finish(surface, surface, true, None, card, card)
         }
         Appearance::Light => {
             let surface = blend(color::IVORY, Color32::WHITE, 0.70);
-            finish(surface, surface, false, None, surface)
+            finish(surface, surface, false, None, surface, surface)
         }
         Appearance::Glass => {
             // Translucent elevated ivory: the warm backdrop
@@ -153,7 +170,7 @@ pub fn for_appearance(appearance: Appearance) -> PopupTheme {
             let surface = Color32::from_rgba_unmultiplied(0xFF, 0xFE, 0xFA, 232);
             let worst = composite(surface, color::CLAY);
             let mut theme =
-                finish(composite(surface, color::IVORY), worst, false, None, surface);
+                finish(composite(surface, color::IVORY), worst, false, None, surface, worst);
             theme.surface = surface;
             theme
         }
@@ -174,38 +191,74 @@ pub fn for_solid(rgb: [u8; 3], light_text: bool) -> PopupTheme {
     loop {
         let surface = blend(solid, base, t);
         if tokens::contrast_ratio(text, surface) >= 4.5 || t >= 0.9 {
-            return finish(surface, surface, light_text, None, surface);
+            return finish(surface, surface, light_text, None, surface, surface);
         }
         t += 0.04;
     }
 }
 
-/// Picture background: frosted crop + theme tint. The tint
-/// alpha is set so primary text clears 4.5:1 over the worst
-/// possible pixel (white under cream text, black under ink);
-/// `representative` is the image's mid percentile colour,
-/// used for the opaque surface native menus fall back to.
+/// Picture background: frosted crop + theme tint. The menu
+/// tint alpha is set so primary text clears 4.5:1 over the
+/// worst possible pixel (white under cream text, black
+/// under ink); `representative` is the image's mid
+/// percentile colour, used for the opaque surface native
+/// menus fall back to.
+///
+/// Cards (v0.1.11, waa: "more transparent"): a card paints
+/// the crop, then the backdrop's own dim overlay, then a
+/// card tint whose alpha is the smallest value (floor
+/// `CARD_TINT_MIN_ALPHA`, never above the menu alpha) that
+/// still clears 4.6:1 over the dimmed extreme pixel. At
+/// the default 70% dim the dim alone already guarantees
+/// contrast, so cards sit at the floor alpha and the
+/// blurred picture shows through near backdrop strength;
+/// at a low dim the alpha rises only as far as contrast
+/// needs. Menus keep the exact subtlety waa liked.
+pub const CARD_TINT_MIN_ALPHA: u8 = 72;
+
 pub fn for_image(
     texture: egui::TextureId,
     tex_size: [usize; 2],
     representative: [u8; 3],
     light_text: bool,
+    dim: f32,
 ) -> PopupTheme {
-    let (base, alpha, extreme) = if light_text {
-        (color::CANVAS, 186u8, Color32::WHITE)
+    let (base, alpha, extreme, text) = if light_text {
+        (color::CANVAS, 186u8, Color32::WHITE, color::TEXT)
     } else {
-        (color::IVORY, 192u8, Color32::BLACK)
+        (color::IVORY, 192u8, Color32::BLACK, color::INK)
     };
     let tint = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha);
+    let dim = dim.clamp(0.0, 0.9);
+    let dim_overlay = if light_text {
+        Color32::from_black_alpha((dim * 255.0).round() as u8)
+    } else {
+        Color32::from_white_alpha((dim * 255.0).round() as u8)
+    };
+    let dimmed_extreme = composite(dim_overlay, extreme);
+    let mut card_alpha = alpha;
+    for a in CARD_TINT_MIN_ALPHA..=alpha {
+        let candidate =
+            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), a);
+        if tokens::contrast_ratio(text, composite(candidate, dimmed_extreme)) >= 4.6 {
+            card_alpha = a;
+            break;
+        }
+    }
+    let card_tint =
+        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), card_alpha);
     let rep = Color32::from_rgb(representative[0], representative[1], representative[2]);
     let surface = composite(tint, rep);
     let worst = composite(tint, extreme);
+    let card_surface = composite(card_tint, composite(dim_overlay, rep));
+    let card_worst = composite(card_tint, dimmed_extreme);
     finish(
         surface,
         worst,
         light_text,
-        Some(Frost { texture, tex_size, tint }),
-        surface,
+        Some(Frost { texture, tex_size, tint, card_tint, dim: dim_overlay }),
+        card_surface,
+        card_worst,
     )
 }
 
@@ -363,21 +416,21 @@ fn frost_mesh(frost: &Frost, rect: Rect, rounding: Rounding, screen: Rect) -> eg
     mesh
 }
 
-/// Paint a card/note surface in the submenu's subtle
-/// frosted transparency (2026-12-31 fix round, waa: "likes
-/// sub menu subtle transparent style — match that exact
-/// subtlety for frosted cards, don't make cards
-/// heavy/opaque"): with a picture background, the matching
-/// crop of the already-blurred texture + the popup tint
-/// (same alpha as the menu); solid/plain themes get the
-/// tinted `card_surface`. No live blur, no shadow (cards
-/// are level 1, popups level 2). `stroke` is the caller's
-/// border colour (hover/selection change colour only —
-/// geometry never moves). Text contrast: primary text is
-/// built to clear 4.5:1 over `worst` (the tint over the
-/// extreme pixel); secondary/muted/meta are measured
-/// against the same worst case in `background::palette`
-/// and `inner_palette`.
+/// Paint a card/note surface, more transparent than the
+/// submenu (v0.1.11, waa: cards more transparent in the
+/// background+blur theme; the submenu's subtle style is
+/// the reference, menus themselves unchanged): with a
+/// picture background, the matching crop of the
+/// already-blurred texture + the backdrop's own dim
+/// overlay + the light card tint (see `for_image`);
+/// solid/plain themes get the tinted `card_surface`. No
+/// live blur, no shadow (cards are level 1, popups level
+/// 2). `stroke` is the caller's border colour
+/// (hover/selection change colour only — geometry never
+/// moves). Text contrast: primary text clears 4.6:1 over
+/// `card_worst` (card tint over the dimmed extreme
+/// pixel); secondary/muted/meta are measured against the
+/// same worst case in `background::palette`.
 pub fn paint_card_surface(
     ui: &Ui,
     pal: &Palette,
@@ -393,7 +446,8 @@ pub fn paint_card_surface(
         Some(frost) => {
             let mesh = frost_mesh(frost, rect, rounding, ui.ctx().screen_rect());
             painter.add(egui::Shape::Mesh(mesh));
-            painter.rect_filled(rect, rounding, frost.tint);
+            painter.rect_filled(rect, rounding, frost.dim);
+            painter.rect_filled(rect, rounding, frost.card_tint);
         }
         None => {
             painter.rect_filled(rect, rounding, theme.card_surface);
@@ -547,20 +601,59 @@ mod tests {
                 );
             }
         }
-        // Picture: the card tint is exactly the submenu tint
-        // (same alpha — subtle, not heavy/opaque), and text
-        // passes over the worst pixel it can cover.
+        // Picture (v0.1.11): cards are more transparent
+        // than the submenu — crop + backdrop dim + a light
+        // card tint. At the default 70% dim the card alpha
+        // sits at the floor, far under the menu alpha, and
+        // primary text still clears 4.6:1 over the dimmed
+        // extreme pixel (card_worst). At lower dims the
+        // alpha rises only as far as contrast needs, never
+        // above the menu alpha; menus are unchanged.
         for light_text in [true, false] {
+            let text = if light_text { color::TEXT } else { color::INK };
+            let menu_alpha = if light_text { 186 } else { 192 };
+            let mut prev_alpha = u8::MAX;
+            for dim in [0.0f32, 0.3, 0.5, 0.7, 0.9] {
+                let theme = for_image(
+                    egui::TextureId::default(),
+                    [1365, 768],
+                    [160, 32, 32],
+                    light_text,
+                    dim,
+                );
+                let frost = theme.frost.expect("frosted");
+                assert_eq!(frost.tint.a(), menu_alpha, "menu tint unchanged");
+                assert!(frost.card_tint.a() <= menu_alpha);
+                assert!(
+                    frost.card_tint.a() <= prev_alpha,
+                    "card alpha must not rise as dim rises"
+                );
+                prev_alpha = frost.card_tint.a();
+                assert!(
+                    tokens::contrast_ratio(text, theme.card_worst) >= 4.6,
+                    "dim {dim} card worst {:?}: {:.2}:1",
+                    theme.card_worst,
+                    tokens::contrast_ratio(text, theme.card_worst)
+                );
+                assert!(tokens::contrast_ratio(text, theme.worst) >= 4.5);
+                if dim >= 0.7 {
+                    assert_eq!(
+                        frost.card_tint.a(),
+                        CARD_TINT_MIN_ALPHA,
+                        "default dim: card alpha at the floor"
+                    );
+                }
+            }
+            // Representative card surface at default dim:
+            // the dimmed picture, lightly tinted — text
+            // passes with room to spare.
             let theme = for_image(
                 egui::TextureId::default(),
                 [1365, 768],
                 [160, 32, 32],
                 light_text,
+                0.7,
             );
-            let frost = theme.frost.expect("frosted");
-            assert!(frost.tint.a() < 210, "card tint too heavy: {}", frost.tint.a());
-            let text = if light_text { color::TEXT } else { color::INK };
-            assert!(tokens::contrast_ratio(text, theme.worst) >= 4.5);
             assert!(tokens::contrast_ratio(text, theme.card_surface) >= 4.5);
         }
         // Solid red (waa's background family): tinted, not black.
@@ -601,6 +694,7 @@ mod tests {
                 [1365, 768],
                 [128, 96, 80],
                 light_text,
+                0.7,
             );
             assert!(theme.frost.is_some());
             let pal = palette_for(if light_text {
@@ -623,6 +717,8 @@ mod tests {
             texture: egui::TextureId::default(),
             tex_size: [2000, 1000],
             tint: Color32::TRANSPARENT,
+            card_tint: Color32::TRANSPARENT,
+            dim: Color32::TRANSPARENT,
         };
         let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 1000.0));
         // Popup covering the whole screen: UVs span the

@@ -546,6 +546,7 @@ impl BgState {
                                 self.tex_size,
                                 rep,
                                 read.light_text,
+                                read.effective_dim,
                             );
                         }
                     }
@@ -628,6 +629,12 @@ impl BgState {
             read.worst_bg,
             popup.surface,
             popup.worst,
+            // v0.1.11: card text sits on the lighter card
+            // tint over the dimmed crop — measure the
+            // secondary/muted/meta roles against that
+            // worst case too, not just the menu surface.
+            popup.card_worst,
+            popup.card_surface,
             pal.surface,
             pal.elevated,
             pal.well,
