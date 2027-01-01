@@ -311,19 +311,48 @@ pub struct OutlineState {
 }
 
 const OUTLINE_ID: &str = "lifeos_outline";
-/// Gutter reserved right of the editor for the resting rail.
-/// B2: the outline dashes own a 40px gutter; note text
-/// never runs under them at any width.
-const OUTLINE_GUTTER: f32 = 40.0;
 const OUTLINE_POPOVER_W: f32 = 240.0;
 
 /// Dash length by heading level (longer = higher level).
+/// v0.1.11: smaller (S4/S3/S2, was S6/S4/S3) and only
+/// slightly visible at rest, in a slim 20px rail at the
+/// centre's right edge (was a 40px gutter).
 fn outline_dash_w(level: u8) -> f32 {
     match level {
-        1 => tokens::S6,
-        2 => tokens::S4,
-        _ => tokens::S3,
+        1 => tokens::S4,
+        2 => tokens::S3,
+        _ => tokens::S2,
     }
+}
+
+/// Note content layout inside the full-width scroll area
+/// (v0.1.11): the reading column stays centred at its
+/// canvas width while the scroll area itself spans the
+/// whole centre, so the scrollbar sits at the centre's
+/// rightmost edge instead of inset by the column. The
+/// outline rail + scrollbar strip are always reserved on
+/// the right, so text never runs under the dashes and
+/// nothing shifts when an outline appears. Returns
+/// (left pad, content width).
+fn note_content_layout(avail_w: f32, canvas_w: f32) -> (f32, f32) {
+    let reserve = tokens::OUTLINE_RAIL_W + tokens::NOTE_SCROLLBAR_STRIP;
+    let content_w = canvas_w.min((avail_w - reserve).max(0.0));
+    let pad = ((avail_w - reserve - content_w) / 2.0).max(0.0);
+    (pad, content_w)
+}
+
+/// The outline rail: slim, at the centre's right edge,
+/// just left of the scrollbar strip.
+fn outline_rail_rect(editor_rect: Rect) -> Rect {
+    Rect::from_min_size(
+        egui::pos2(
+            editor_rect.right()
+                - tokens::NOTE_SCROLLBAR_STRIP
+                - tokens::OUTLINE_RAIL_W,
+            editor_rect.top(),
+        ),
+        egui::vec2(tokens::OUTLINE_RAIL_W, editor_rect.height()),
+    )
 }
 
 /// Vertical pitch of the resting dashes: spread over the
@@ -334,7 +363,7 @@ fn outline_dash_pitch(editor_h: f32, n: usize) -> f32 {
 
 /// The dashes' own bounds inside the rail (Polish Part 2):
 /// first dash top to last dash bottom, longest dash wide,
-/// right edges aligned S2 from the rail edge. Painting and
+/// right edges aligned S1 from the rail edge. Painting and
 /// the hover trigger both derive from this rect, so they
 /// can never drift apart.
 fn outline_dash_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Rect {
@@ -350,8 +379,8 @@ fn outline_dash_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Re
     let top = y0 + pitch / 2.0 - 1.0;
     let bottom = y0 + total_h - pitch / 2.0 + 1.0;
     Rect::from_min_max(
-        egui::pos2(rail.right() - tokens::S2 - w, top),
-        egui::pos2(rail.right() - tokens::S2, bottom.max(top + 2.0)),
+        egui::pos2(rail.right() - tokens::S1 - w, top),
+        egui::pos2(rail.right() - tokens::S1, bottom.max(top + 2.0)),
     )
 }
 
@@ -360,7 +389,13 @@ fn outline_dash_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Re
 /// spanned the whole editor height, so pointing below the
 /// lines opened the outline.
 fn outline_trigger_rect(rail: Rect, entries: &[crate::outline::OutlineEntry]) -> Rect {
-    outline_dash_rect(rail, entries).expand(tokens::OUTLINE_TRIGGER_PAD)
+    // Expand by the pad, but never into the scrollbar strip
+    // right of the rail: that strip belongs to the
+    // scrollbar at the centre's edge (v0.1.11).
+    let mut trigger =
+        outline_dash_rect(rail, entries).expand(tokens::OUTLINE_TRIGGER_PAD);
+    trigger.max.x = trigger.max.x.min(rail.right());
+    trigger
 }
 
 /// Ctrl+Shift+O (main.rs): toggle the outline popover.
@@ -502,14 +537,24 @@ impl SutraApp {
                 } else {
                     crate::motion::view_t(ui.ctx(), &view_key)
                 };
-                let centre_margin = match view {
+                // Note/page: the margin applies on the left
+                // only — the scroll area runs to the centre's
+                // rightmost edge so its scrollbar hugs that
+                // edge (v0.1.11), with the reading column
+                // centred inside it (note_content_layout).
+                let (margin_left, margin_right) = match view {
                     TabView::Note(_) | TabView::Page(_) => {
-                        self.centre_margin.max(tokens::PAGE_MARGIN_MIN)
+                        (self.centre_margin.max(tokens::PAGE_MARGIN_MIN), 0.0)
                     }
-                    _ => tokens::PAGE_MARGIN_MIN,
+                    _ => (tokens::PAGE_MARGIN_MIN, tokens::PAGE_MARGIN_MIN),
                 };
                 egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(centre_margin, 0.0))
+                    .inner_margin(egui::Margin {
+                        left: margin_left,
+                        right: margin_right,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
                     .show(ui, |ui| {
                         crate::motion::translate(
                             ui,
@@ -538,15 +583,20 @@ impl SutraApp {
             });
     }
 
-    /// One editor scroll pane: 16px between text and scrollbar,
-    /// 48px after the last line (Part 4). `offset` is a one-shot
-    /// scroll position (split sync); passing it every frame would
-    /// fight the user's own scrolling, so callers pass it only
-    /// when the other pane moved. Returns (offset, max offset).
+    /// One editor scroll pane, spanning the full width it
+    /// is given so the scrollbar sits at that area's right
+    /// edge (v0.1.11); `left_pad`/`right_pad` centre the
+    /// reading column inside it. 48px after the last line
+    /// (Part 4). `offset` is a one-shot scroll position
+    /// (split sync); passing it every frame would fight the
+    /// user's own scrolling, so callers pass it only when
+    /// the other pane moved. Returns (offset, max offset).
     fn editor_scroll(
         ui: &mut egui::Ui,
         id: &str,
         offset: Option<f32>,
+        left_pad: f32,
+        right_pad: f32,
         body: impl FnOnce(&mut egui::Ui),
     ) -> (f32, f32) {
         let mut area = egui::ScrollArea::vertical()
@@ -558,8 +608,8 @@ impl SutraApp {
         let out = area.show(ui, |ui| {
             egui::Frame::none()
                 .inner_margin(egui::Margin {
-                    left: 0.0,
-                    right: tokens::S4,
+                    left: left_pad,
+                    right: right_pad,
                     top: 0.0,
                     bottom: 0.0,
                 })
@@ -686,16 +736,19 @@ impl SutraApp {
                 outline.popup.close();
             }
         }
-        // B2: the outline owns a 40px gutter at the editor's
-        // right edge at every width. The old code called
-        // set_max_width(editor - gutter), but egui unions the
-        // new max rect with the already-allocated title width,
-        // so the text column never actually narrowed and the
-        // dashes sat on top of the words. Now the editor body
-        // is allocated inside an exact-width region that ends
-        // where the gutter begins (below).
+        // v0.1.11: the scroll area spans the full centre
+        // width, so its scrollbar sits at the centre's
+        // rightmost edge (window edge with no right panel),
+        // not inset by the reading column. The column stays
+        // centred inside the scroll area via pads
+        // (note_content_layout), and the outline dashes
+        // live in a slim rail just left of the scrollbar
+        // strip — text never runs under them at any width.
         let editor_rect = ui.available_rect_before_wrap();
         let gutter_fits = has_outline;
+        let (col_pad, col_w) =
+            note_content_layout(editor_rect.width(), self.editor_canvas_w(mode));
+        let col_right_pad = (editor_rect.width() - col_pad - col_w).max(0.0);
         // Pending jump targets (§3): Lively glides to the
         // heading over 300ms and the heading flashes once;
         // Subtle lands instantly and only flashes (opacity
@@ -745,21 +798,9 @@ impl SutraApp {
         let mut cap_off = 0.0f32;
         let mut cap_pos: Vec<(u8, f32)> = Vec::new();
 
-        // Exact-width editor region: full width, or full minus
-        // the outline gutter. allocate_ui_with_layout pins the
-        // max rect, unlike set_max_width (see above).
-        let body_w = if gutter_fits {
-            (editor_rect.width() - OUTLINE_GUTTER).max(0.0)
-        } else {
-            editor_rect.width()
-        };
-        ui.allocate_ui_with_layout(
-            egui::vec2(body_w, avail_h),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
         match mode {
             EditorMode::Rendered => {
-                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, |ui| {
+                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_rnd, col_pad, col_right_pad, |ui| {
                     // Header scrolls with the note (Step 3):
                     // a 200px cover must not pin forever.
                     if let Some(rel) = header_rel {
@@ -779,7 +820,7 @@ impl SutraApp {
                 cap_off = off;
             }
             EditorMode::Source => {
-                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_src, |ui| {
+                let (off, _max) = Self::editor_scroll(ui, "editor_scroll", pending_src, col_pad, col_right_pad, |ui| {
                     if let Some(rel) = header_rel {
                         self.note_header(ui, &pal, rel);
                     }
@@ -788,8 +829,11 @@ impl SutraApp {
                 cap_off = off;
             }
             EditorMode::Split => {
-                // 24px gutter with a hairline; each pane reserves
-                // its own 16px before its scrollbar.
+                // 24px gutter with a hairline. The left pane
+                // keeps 16px before its scrollbar; the right
+                // pane's scrollbar hugs the centre edge, with
+                // the outline rail + strip reserved before it
+                // so text never runs under the dashes.
                 let pane_w = ((ui.available_width() - tokens::S6) / 2.0).max(0.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -803,6 +847,8 @@ impl SutraApp {
                                     ui,
                                     "editor_scroll_src",
                                     pending_src,
+                                    0.0,
+                                    tokens::S4,
                                     |ui| self.source_edit(ui, avail_h),
                                 )
                             },
@@ -844,6 +890,9 @@ impl SutraApp {
                                     ui,
                                     "editor_scroll_rnd",
                                     pending_rnd,
+                                    0.0,
+                                    tokens::OUTLINE_RAIL_W
+                                        + tokens::NOTE_SCROLLBAR_STRIP,
                                     |ui| {
                                         cap_pos = self.continuous_editor(ui, &pal, avail_h);
                                     },
@@ -868,8 +917,6 @@ impl SutraApp {
                 });
             }
         }
-            },
-        );
         if !cap_pos.is_empty() {
             outline.rnd_pos = cap_pos;
         }
@@ -909,9 +956,12 @@ impl SutraApp {
                         };
                         let y = editor_rect.top() + target_y - cap_off;
                         let flash_rect = Rect::from_min_size(
-                            egui::pos2(editor_rect.left(), y - tokens::S1),
+                            egui::pos2(
+                                editor_rect.left() + col_pad,
+                                y - tokens::S1,
+                            ),
                             egui::vec2(
-                                (body_w - tokens::S4).max(0.0),
+                                (col_w - tokens::S4).max(0.0),
                                 line_h + tokens::S2,
                             ),
                         )
@@ -991,14 +1041,13 @@ impl SutraApp {
         let was_open = outline.popup.open;
 
         // Trigger geometry (Polish Part 2): the dashes' own
-        // bounds plus 8px in the gutter, else a 28px button
-        // at the editor's top-right. Never the full rail
-        // height — pointing below the lines must not open it.
+        // bounds plus 8px in the slim rail at the centre's
+        // right edge (left of the scrollbar strip), else a
+        // 28px button at the editor's top-right. Never the
+        // full rail height — pointing below the lines must
+        // not open it.
         let (trigger, rail_rect, dash_rect) = if gutter_fits {
-            let rail = Rect::from_min_size(
-                egui::pos2(editor_rect.right() - OUTLINE_GUTTER, editor_rect.top()),
-                egui::vec2(OUTLINE_GUTTER, editor_rect.height()),
-            );
+            let rail = outline_rail_rect(editor_rect);
             let dashes = outline_dash_rect(rail, &entries);
             (outline_trigger_rect(rail, &entries), Some(rail), dashes)
         } else {
@@ -1039,8 +1088,10 @@ impl SutraApp {
         }
 
         if let Some(rail) = rail_rect {
-            // Resting dashes: longer for higher levels, current
-            // section brighter. Pitch compresses for long notes.
+            // Resting dashes (v0.1.11): smaller, only
+            // slightly visible at rest (secondary at 55%),
+            // current section full text colour, hover/open
+            // secondary. Pitch compresses for long notes.
             // Same geometry as the trigger (outline_dash_rect).
             let pitch = outline_dash_pitch(editor_rect.height(), entries.len());
             let y0 = rail.center().y - pitch * entries.len() as f32 / 2.0;
@@ -1052,12 +1103,12 @@ impl SutraApp {
                 } else if trigger_resp.hovered() || outline.popup.open {
                     pal.secondary
                 } else {
-                    pal.meta
+                    pal.secondary.gamma_multiply(0.55)
                 };
                 ui.painter().hline(
-                    (rail.right() - tokens::S2 - w)..=(rail.right() - tokens::S2),
+                    (rail.right() - tokens::S1 - w)..=(rail.right() - tokens::S1),
                     y,
-                    Stroke::new(2.0, color),
+                    Stroke::new(tokens::OUTLINE_DASH_STROKE, color),
                 );
             }
         } else {
@@ -1072,7 +1123,7 @@ impl SutraApp {
                     (trigger.center().x - tokens::S2)
                         ..=(trigger.center().x - tokens::S2 + w),
                     y,
-                    Stroke::new(2.0, pal.secondary),
+                    Stroke::new(tokens::OUTLINE_DASH_STROKE, pal.secondary),
                 );
             }
         }
@@ -1477,8 +1528,13 @@ impl SutraApp {
         }
         let mode_key = format!("page:{page_id}");
         let mode = self.editor_mode(&mode_key);
-        let canvas_w = self.editor_canvas_w(mode);
-        components::canvas(ui, canvas_w, |ui| {
+        // Full centre width (v0.1.11): the editor scroll
+        // area runs to the right edge; the title keeps the
+        // centred column's left edge via the same layout.
+        let (col_pad, col_w) =
+            note_content_layout(ui.available_width(), self.editor_canvas_w(mode));
+        let col_right_pad = (ui.available_width() - col_pad - col_w).max(0.0);
+        {
             // No header row: view choice lives in Settings
             // (Default editor view); Ctrl+E cycles per page.
             ui.add_space(tokens::S4);
@@ -1491,8 +1547,8 @@ impl SutraApp {
             };
             let title_resp = egui::Frame::none()
                 .inner_margin(egui::Margin {
-                    left: title_indent,
-                    right: 0.0,
+                    left: col_pad + title_indent,
+                    right: col_right_pad,
                     top: 0.0,
                     bottom: 0.0,
                 })
@@ -1525,7 +1581,7 @@ impl SutraApp {
             }
             ui.add_space(tokens::S4);
             self.editor_body(ui, mode, None);
-        });
+        }
     }
 
     fn note_view(&mut self, ui: &mut egui::Ui) {
@@ -1542,13 +1598,24 @@ impl SutraApp {
         let mode_key = format!("note:{rel}");
         let mode = self.editor_mode(&mode_key);
         let mut reload = false;
-        let canvas_w = self.editor_canvas_w(mode);
-        components::canvas(ui, canvas_w, |ui| {
+        // Full centre width (v0.1.11): scrollbar at the
+        // centre's right edge, column centred inside.
+        let (col_pad, _col_w) =
+            note_content_layout(ui.available_width(), self.editor_canvas_w(mode));
+        {
             ui.add_space(tokens::S4);
             // No header row: view choice lives in Settings
             // (Default editor view); Ctrl+E cycles per note.
             // Only a real conflict speaks up, with Reload.
             if self.note_conflict {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin {
+                        left: col_pad,
+                        right: 0.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens::S2;
                     ui.label(
@@ -1560,6 +1627,7 @@ impl SutraApp {
                         reload = true;
                     }
                 });
+                    });
                 ui.add_space(tokens::S2);
             }
             // Note header (Step 3): cover, overlapping icon,
@@ -1579,7 +1647,7 @@ impl SutraApp {
                 // Header inside the scroll (editor_body).
                 self.editor_body(ui, mode, Some(&rel));
             }
-        });
+        }
         if reload {
             self.load_note(&rel);
         }
@@ -2204,10 +2272,20 @@ mod tests {
         // plus 8px count.
         let entries = crate::outline::parse_outline("# One\n\n## Two\n\n## Three\n");
         assert_eq!(entries.len(), 3);
-        let rail = Rect::from_min_size(egui::pos2(1000.0, 0.0), egui::vec2(40.0, 768.0));
+        // v0.1.11 slim rail: 20px, dashes S4/S3/S2.
+        let rail = Rect::from_min_size(
+            egui::pos2(1000.0, 0.0),
+            egui::vec2(tokens::OUTLINE_RAIL_W, 768.0),
+        );
         let dashes = outline_dash_rect(rail, &entries);
+        assert_eq!(dashes.width(), tokens::S4);
+        assert_eq!(dashes.right(), rail.right() - tokens::S1);
         let trigger = outline_trigger_rect(rail, &entries);
-        assert_eq!(trigger, dashes.expand(8.0));
+        // Dashes + 8px, clamped out of the scrollbar strip
+        // right of the rail.
+        let mut expected = dashes.expand(8.0);
+        expected.max.x = rail.right();
+        assert_eq!(trigger, expected);
         assert_eq!(trigger.center().y, rail.center().y);
         let cx = dashes.center().x;
         assert!(trigger.contains(egui::pos2(cx, dashes.center().y)));
@@ -2223,6 +2301,30 @@ mod tests {
         let trigger = outline_trigger_rect(rail, &entries);
         assert!(trigger.height() < rail.height() * 0.7);
         assert!(!trigger.contains(egui::pos2(cx, rail.bottom() - 4.0)));
+    }
+
+    #[test]
+    fn note_column_centres_while_scrollbar_hugs_edge() {
+        // v0.1.11: 1365px window, left 232 + right 288 +
+        // left margin 20 => 825px for the editor. Column
+        // 720 centred in the space left of rail+strip;
+        // rail+strip (32) reserved at the right edge.
+        let (pad, col_w) = note_content_layout(825.0, 720.0);
+        assert_eq!(col_w, 720.0);
+        assert_eq!(pad, (825.0 - 32.0 - 720.0) / 2.0);
+        assert!(pad + col_w <= 825.0 - 32.0);
+        // Narrow centre: column shrinks, reserve stays, so
+        // text never runs under dashes/scrollbar and the
+        // layout does not shift when an outline appears.
+        let (pad, col_w) = note_content_layout(444.0, 720.0);
+        assert_eq!(col_w, 444.0 - 32.0);
+        assert_eq!(pad, 0.0);
+        // Rail sits just left of the scrollbar strip at
+        // the editor's right edge.
+        let editor = Rect::from_min_size(egui::pos2(252.0, 0.0), egui::vec2(825.0, 768.0));
+        let rail = outline_rail_rect(editor);
+        assert_eq!(rail.width(), tokens::OUTLINE_RAIL_W);
+        assert_eq!(rail.right(), editor.right() - tokens::NOTE_SCROLLBAR_STRIP);
     }
 
     #[test]

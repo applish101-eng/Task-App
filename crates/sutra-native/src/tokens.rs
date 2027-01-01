@@ -145,6 +145,18 @@ pub const OUTLINE_OPEN_DELAY_SECS: f64 = 0.150;
 /// area is the dashes' own bounds plus this on every side —
 /// no taller. Pointer below the lines must not open it.
 pub const OUTLINE_TRIGGER_PAD: f32 = S2;
+/// Note outline rail (v0.1.11): the dashes sit in this slim
+/// rail just left of the scrollbar strip at the centre's
+/// right edge — smaller dashes, less edge space than the
+/// old 40px gutter. Dash lengths by level are S4/S3/S2.
+pub const OUTLINE_RAIL_W: f32 = S5; // 20
+pub const OUTLINE_DASH_STROKE: f32 = 1.5;
+/// Strip reserved at the centre's right edge for the note
+/// scrollbar (egui floating bar, 10px at its widest, + 2):
+/// the scrollbar hugs the rightmost edge of the centre
+/// area (the window edge when no right panel is open),
+/// never inset by the reading column (v0.1.11).
+pub const NOTE_SCROLLBAR_STRIP: f32 = 12.0;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 /// Non-button hit areas (checkbox, outline dashes) use it, and
 /// so do the sidebar bottom row's Settings/collapse buttons.
