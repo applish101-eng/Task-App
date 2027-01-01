@@ -1271,7 +1271,7 @@ impl SutraApp {
                 pal,
                 block,
                 egui::Rounding::same(tokens::RADIUS_CARD),
-                pal.border,
+                crate::popup::CardState::Rest,
             );
         }
 
@@ -1472,7 +1472,11 @@ impl SutraApp {
                     pal,
                     icon_rect.expand(tokens::S1),
                     egui::Rounding::same(tokens::RADIUS_CARD),
-                    if resp.hovered() { pal.secondary } else { pal.border },
+                    if resp.hovered() {
+                        crate::popup::CardState::Hover
+                    } else {
+                        crate::popup::CardState::Rest
+                    },
                 );
             }
             if resp.hovered() {

@@ -29,6 +29,57 @@ use crate::motion;
 use crate::theme::{Palette, R_MD};
 use crate::tokens::{self, DueState};
 
+/// Keyboard-focus / selected glow (v0.1.12 no-borders):
+/// layered translucent accent fills expanding past the
+/// control — a soft halo, never a stroke or ring. Paint
+/// before the control fill so the halo sits behind it;
+/// the innermost layer tints the edge zone. Geometry of
+/// the control itself never changes (no layout shift).
+pub fn paint_focus_glow(
+    painter: &egui::Painter,
+    rect: Rect,
+    rounding: impl Into<egui::Rounding>,
+    accent: Color32,
+) {
+    let rounding = rounding.into();
+    for (expand, alpha) in tokens::FOCUS_GLOW_LAYERS {
+        let r = rect.expand(expand);
+        let rad = egui::Rounding {
+            nw: rounding.nw + expand,
+            ne: rounding.ne + expand,
+            sw: rounding.sw + expand,
+            se: rounding.se + expand,
+        };
+        painter.rect_filled(
+            r,
+            rad,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
+        );
+    }
+}
+
+/// Accent wash over a focused/selected fill, so focus
+/// reads even where the halo is clipped by a scroll area.
+pub fn paint_focus_wash(painter: &egui::Painter, rect: Rect, radius: f32, accent: Color32) {
+    painter.rect_filled(
+        rect,
+        radius,
+        Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            tokens::FOCUS_FILL_ALPHA,
+        ),
+    );
+}
+
+/// A filled tonal bar (drop marker, accent bar, strike):
+/// separation/marks are fills, never line strokes.
+pub fn paint_bar(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = (rect.height().min(rect.width()) / 2.0).min(2.0);
+    painter.rect_filled(rect, r, color);
+}
+
 /// A quiet sentence-case label above a group — never tracked capitals.
 pub fn section_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.label(
@@ -140,9 +191,15 @@ fn fold_button_sized(ui: &mut Ui, pal: &Palette, t: f32, tooltip: &str, size: f3
         resp.is_pointer_button_down_on(),
     );
     let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
+    if resp.has_focus() {
+        paint_focus_glow(ui.painter(), rect, btn_radius(size), pal.accent);
+    }
     motion::translate(ui, egui::vec2(0.0, dy), |ui| {
         if fill.a() > 0 {
             ui.painter().rect_filled(rect, btn_radius(size), fill);
+        }
+        if resp.has_focus() {
+            paint_focus_wash(ui.painter(), rect, btn_radius(size), pal.accent);
         }
         let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
         icons::chevron_rot(
@@ -209,9 +266,15 @@ fn icon_button_active_sized(
     };
     // Press: down 1px and darken (80ms, Lively travel only).
     let dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
+    if resp.has_focus() {
+        paint_focus_glow(ui.painter(), rect, btn_radius(size), pal.accent);
+    }
     motion::translate(ui, egui::vec2(0.0, dy), |ui| {
         if fill.a() > 0 {
             ui.painter().rect_filled(rect, btn_radius(size), fill);
+        }
+        if resp.has_focus() {
+            paint_focus_wash(ui.painter(), rect, btn_radius(size), pal.accent);
         }
         let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(ICON_MD, ICON_MD));
         icons::paint(
@@ -246,7 +309,8 @@ struct ButtonTone {
     base: Color32,
     hover: Color32,
     press: Color32,
-    stroke: Option<Stroke>,
+    /// Selected tone (chip): accent wash + glow, no stroke.
+    selected: bool,
     text: Color32,
     hover_text: Option<Color32>,
 }
@@ -318,19 +382,21 @@ fn painted_button_capped(
     // only): down 1px while held, Lively only.
     let press_dy = if motion::movement(ui.ctx()) { press } else { 0.0 };
     let p = ui.painter();
-    if fill.a() > 0 {
-        p.rect_filled(
-            rect.translate(egui::vec2(0.0, press_dy)),
-            radius,
-            fill,
-        );
+    let paint_rect = rect.translate(egui::vec2(0.0, press_dy));
+    // No borders (v0.1.12): tone separates the button;
+    // keyboard focus / selected state is a soft glow.
+    if resp.has_focus() || tone.selected {
+        // Accent is read from the published palette via
+        // the tone text fallback: use the theme accent.
+        let accent = crate::theme::palette_of(ui.ctx()).accent;
+        paint_focus_glow(p, paint_rect, radius, accent);
     }
-    if let Some(s) = tone.stroke {
-        p.rect_stroke(
-            rect.translate(egui::vec2(0.0, press_dy)),
-            radius,
-            s,
-        );
+    if fill.a() > 0 {
+        p.rect_filled(paint_rect, radius, fill);
+    }
+    if resp.has_focus() {
+        let accent = crate::theme::palette_of(ui.ctx()).accent;
+        paint_focus_wash(p, paint_rect, radius, accent);
     }
     let text_color = match tone.hover_text {
         Some(ht) => motion::lerp(
@@ -374,18 +440,20 @@ fn primary_tone(pal: &Palette) -> ButtonTone {
         base: pal.primary,
         hover: pal.primary_hover,
         press: pal.primary_press,
-        stroke: None,
+        selected: false,
         text: pal.on_primary,
         hover_text: None,
     }
 }
 
 fn secondary_tone(pal: &Palette) -> ButtonTone {
+    // Tonal surface one step above the canvas/card it sits
+    // on; hover steps a tone further. No border.
     ButtonTone {
         base: pal.surface,
         hover: pal.hover,
-        press: pal.faint,
-        stroke: Some(Stroke::new(1.0, pal.border)),
+        press: pal.accent_bg,
+        selected: false,
         text: pal.text,
         hover_text: None,
     }
@@ -402,7 +470,7 @@ pub fn primary_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) 
     painted_button(ui, label, primary_tone(pal), Some(width))
 }
 
-/// Secondary: tonal surface with a hairline.
+/// Secondary: tonal surface, no border.
 pub fn secondary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
     painted_button(ui, label, secondary_tone(pal), None)
 }
@@ -424,7 +492,7 @@ pub fn ghost_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
             base: Color32::TRANSPARENT,
             hover: pal.hover,
             press: pal.accent_bg,
-            stroke: None,
+            selected: false,
             text: pal.secondary,
             hover_text: Some(pal.text),
         },
@@ -442,7 +510,7 @@ pub fn ghost_button_wide(ui: &mut Ui, pal: &Palette, label: &str, width: f32) ->
             base: Color32::TRANSPARENT,
             hover: pal.hover,
             press: pal.accent_bg,
-            stroke: None,
+            selected: false,
             text: pal.secondary,
             hover_text: Some(pal.text),
         },
@@ -470,7 +538,7 @@ fn ghost_tone(pal: &Palette) -> ButtonTone {
         base: Color32::TRANSPARENT,
         hover: pal.hover,
         press: pal.accent_bg,
-        stroke: None,
+        selected: false,
         text: pal.secondary,
         hover_text: Some(pal.text),
     }
@@ -548,8 +616,8 @@ pub fn chip_button_capped(
         ButtonTone {
             base: selected_fill.unwrap_or(pal.accent_bg),
             hover: selected_fill.unwrap_or(pal.accent_bg),
-            press: pal.faint,
-            stroke: Some(Stroke::new(1.0, pal.accent)),
+            press: pal.accent_bg,
+            selected: true,
             text: pal.text,
             hover_text: None,
         }
@@ -558,7 +626,7 @@ pub fn chip_button_capped(
             base: pal.faint,
             hover: pal.hover,
             press: pal.accent_bg,
-            stroke: Some(Stroke::new(1.0, pal.border)),
+            selected: false,
             text: pal.secondary,
             hover_text: Some(pal.text),
         }
@@ -568,9 +636,9 @@ pub fn chip_button_capped(
 
 /// Filter chip (All notes folder chips, Part 2): CHIP_H
 /// (24) high, S2 side padding, RADIUS_CHIP corners, caption
-/// text with a quiet count. Selected = accent fill + accent
-/// stroke (shape, not colour alone); `drop_target` paints
-/// the drag-over state while a note is dragged onto it.
+/// text with a quiet count. Selected = selected-tone fill
+/// + accent glow (no border); `drop_target` paints the
+/// drag-over state while a note is dragged onto it.
 /// Click-and-drag sense so callers can context-menu it and
 /// read its rect as a drop zone.
 pub fn filter_chip_width(ui: &Ui, label: &str, count: Option<usize>) -> f32 {
@@ -642,19 +710,13 @@ pub fn filter_chip_icon(
             motion::hover_t(ui, resp.id, resp.hovered()),
         )
     };
-    ui.painter().rect(
-        rect,
-        tokens::RADIUS_CHIP,
-        fill,
-        Stroke::new(
-            if drop_target { 2.0 } else { 1.0 },
-            if selected || drop_target {
-                pal.accent
-            } else {
-                pal.border
-            },
-        ),
-    );
+    if selected || drop_target || resp.has_focus() {
+        paint_focus_glow(ui.painter(), rect, tokens::RADIUS_CHIP, pal.accent);
+    }
+    ui.painter().rect_filled(rect, tokens::RADIUS_CHIP, fill);
+    if drop_target || resp.has_focus() {
+        paint_focus_wash(ui.painter(), rect, tokens::RADIUS_CHIP, pal.accent);
+    }
     let text_color = if selected || resp.hovered() {
         pal.text
     } else {
@@ -762,8 +824,8 @@ fn menu_fills(ui: &Ui, pal: &Palette) -> (Color32, Color32) {
                 if theme.dark { tokens::color::CANVAS } else { tokens::color::IVORY },
             );
             (
-                crate::popup::blend(surface, pal.text, 0.11),
-                crate::popup::blend(surface, pal.text, 0.15),
+                crate::popup::blend(surface, pal.text, 0.17),
+                crate::popup::blend(surface, pal.text, 0.22),
             )
         }
         None => (pal.hover, pal.accent_bg),
@@ -832,12 +894,10 @@ fn menu_row(
         let _ = motion::hover_t(ui, resp.id, false);
     }
     if resp.has_focus() {
-        // Focus ring inside the reserved row: colour only.
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            radius,
-            Stroke::new(1.5, pal.accent),
-        );
+        // Keyboard focus: accent glow + wash inside the
+        // reserved row — fill only, no ring, no shift.
+        paint_focus_glow(ui.painter(), rect.shrink(2.0), radius, pal.accent);
+        paint_focus_wash(ui.painter(), rect, radius, pal.accent);
     }
     let dim = if opts.enabled { 1.0 } else { 0.4 };
     let text_color = if opts.danger {
@@ -975,22 +1035,16 @@ pub fn check_menu_button_c(
     .0
 }
 
-/// Divider between menu groups: a soft line in a fixed slot.
-pub fn menu_divider(ui: &mut Ui, pal: &Palette) {
-    // Same hug rule as menu rows in a free Area.
+/// Gap between menu groups (v0.1.12 no-borders): the
+/// same reserved slot the divider line used, now pure
+/// spacing — groups separate by space, never a line.
+/// Height is unchanged, so menus do not shift.
+pub fn menu_divider(ui: &mut Ui, _pal: &Palette) {
     let avail = ui.available_width();
     let width = if avail > 420.0 { 200.0 } else { avail };
-    let (rect, _) = ui.allocate_exact_size(
+    let _ = ui.allocate_exact_size(
         egui::vec2(width, tokens::S2 + 1.0),
         Sense::hover(),
-    );
-    let color = crate::popup::of(ui.ctx())
-        .map(|t| t.border)
-        .unwrap_or(pal.border);
-    ui.painter().hline(
-        (rect.left() + tokens::S2)..=(rect.right() - tokens::S2),
-        rect.center().y,
-        Stroke::new(1.0, color),
     );
 }
 
@@ -1127,7 +1181,8 @@ pub fn chip_icon_rect(rect: Rect) -> Rect {
 
 /// The one shared single-line input: 28 high,
 /// 12 side padding, text and placeholder vertically centred,
-/// visible edge, clay ring on focus (skill §9). Every standard
+/// recessed tonal well, accent glow on focus (no border).
+/// Every standard
 /// field uses this — schedule/board quick-add, search cards,
 /// right-panel quick task, sync address/code, event/card dates,
 /// location, hex. The only single-line fields that are not this
@@ -1192,7 +1247,6 @@ fn text_input_impl(
     let inner_w = (width - 2.0 * pad_x).max(0.0);
     let out = egui::Frame::none()
         .fill(pal.well)
-        .stroke(Stroke::new(1.0, pal.border))
         .rounding(radius)
         .inner_margin(egui::Margin::symmetric(pad_x, 0.0))
         .show(ui, |ui| {
@@ -1213,11 +1267,8 @@ fn text_input_impl(
             .inner
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(
-            out.response.rect,
-            radius,
-            Stroke::new(2.0, pal.accent),
-        );
+        paint_focus_glow(ui.painter(), out.response.rect, radius, pal.accent);
+        paint_focus_wash(ui.painter(), out.response.rect, radius, pal.accent);
     }
     out.inner
 }
@@ -1285,18 +1336,12 @@ fn dropdown_impl<R>(
             motion::hover_t(ui, resp.id, resp.hovered()),
         )
     };
-    ui.painter().rect(
-        rect,
-        radius,
-        fill,
-        Stroke::new(1.0, pal.border),
-    );
     if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            radius,
-            Stroke::new(1.5, pal.accent),
-        );
+        paint_focus_glow(ui.painter(), rect, radius, pal.accent);
+    }
+    ui.painter().rect_filled(rect, radius, fill);
+    if resp.has_focus() {
+        paint_focus_wash(ui.painter(), rect, radius, pal.accent);
     }
     let chevron_slot = tokens::S2 + crate::icons::ICON_SM;
     let mut job = egui::text::LayoutJob::default();
@@ -1465,27 +1510,19 @@ pub fn paint_checkbox_t(
     let t = draw.clamp(0.0, 1.0);
     let box_rect = Rect::from_center_size(box_rect.center(), box_rect.size() * scale);
     let p = ui.painter();
-    if t > 0.0 {
-        p.rect_filled(
-            box_rect,
-            tokens::RADIUS_CHIP * scale,
-            motion::lerp(Color32::TRANSPARENT, pal.accent, t),
-        );
-    }
-    if t < 1.0 {
-        p.rect_stroke(
-            box_rect,
-            tokens::RADIUS_CHIP * scale,
-            Stroke::new(
-                1.4_f32,
-                motion::lerp(
-                    if hovered { pal.text } else { pal.secondary },
-                    pal.accent,
-                    t,
-                ),
-            ),
-        );
-    }
+    // No outline (v0.1.12): the unchecked box is a filled
+    // tonal well stepped clear of card/canvas; hover steps
+    // it a tone lighter; checking fills it with accent.
+    // The tick itself is a glyph (like an icon stroke).
+    let rest = if hovered { pal.accent_bg } else { pal.well };
+    // On a well-coloured ground the box must still read:
+    // blend the rest tone toward the text colour a step.
+    let rest = crate::popup::blend(rest, pal.text, if pal.dark { 0.10 } else { 0.04 });
+    p.rect_filled(
+        box_rect,
+        tokens::RADIUS_CHIP * scale,
+        motion::lerp(rest, pal.accent, t),
+    );
     if t > 0.0 {
         let a = box_rect.left_top() + egui::vec2(4.0, 8.0) * scale;
         let b = box_rect.left_top() + egui::vec2(7.0, 11.0) * scale;
@@ -1581,6 +1618,9 @@ pub fn checkbox(ui: &mut Ui, pal: &Palette, checked: bool, label: &str) -> bool 
         egui::pos2(rect.left() + tokens::HIT_MIN / 2.0, rect.center().y - 2.0),
         egui::vec2(16.0, 16.0),
     );
+    if resp.has_focus() {
+        paint_focus_glow(ui.painter(), box_rect.expand(2.0), tokens::RADIUS_CHIP, pal.accent);
+    }
     paint_checkbox(ui, pal, box_rect, checked, resp.hovered(), resp.id);
     ui.painter().text(
         egui::pos2(rect.left() + tokens::HIT_MIN + tokens::S2, rect.center().y),
@@ -2181,10 +2221,15 @@ fn task_row_impl(
         .map(|ph| ph.strike)
         .unwrap_or(if done { 1.0 } else { 0.0 });
     if strike_t > 0.0 {
-        ui.painter().hline(
-            title_x..=(title_x + first_line_w * strike_t),
-            optical_y,
-            Stroke::new(1.0_f32, pal.secondary),
+        // Strike is a filled bar (text decoration), not a
+        // border stroke.
+        paint_bar(
+            ui.painter(),
+            Rect::from_min_size(
+                egui::pos2(title_x, optical_y - 0.5),
+                egui::vec2(first_line_w * strike_t, 1.0),
+            ),
+            pal.secondary,
         );
     }
     // Tooltip only when the title is actually cut off
@@ -2624,11 +2669,11 @@ fn segmented_sized(
         hl_radius,
         motion::lerp(pal.elevated, pal.accent_bg, seg_press),
     );
-    ui.painter().rect_stroke(
-        hl,
-        hl_radius,
-        Stroke::new(1.0, pal.border),
-    );
+    // Selected segment separates by tone (elevated on the
+    // faint track); keyboard focus adds the accent glow.
+    if resp.has_focus() {
+        paint_focus_glow(ui.painter(), hl, hl_radius, pal.accent);
+    }
     let pointer = resp.hover_pos();
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
@@ -2728,11 +2773,14 @@ fn icon_segmented_impl(
         (radius - tokens::SEGMENT_PAD).max(0.0),
         motion::lerp(pal.elevated, pal.accent_bg, seg_press),
     );
-    ui.painter().rect_stroke(
-        hl,
-        (radius - tokens::SEGMENT_PAD).max(0.0),
-        Stroke::new(1.0, pal.border),
-    );
+    if resp.has_focus() {
+        paint_focus_glow(
+            ui.painter(),
+            hl,
+            (radius - tokens::SEGMENT_PAD).max(0.0),
+            pal.accent,
+        );
+    }
     let pointer = resp.hover_pos();
     let mut clicked = None;
     for (i, (icon, tip)) in items.iter().enumerate() {
@@ -2791,13 +2839,13 @@ pub fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32) {
     }
 }
 
-/// A card: the one card recipe — elevated surface, one hairline,
-/// R_MD corners, soft shadow. Used where a block of content needs to
-/// read as one thing; panels themselves stay unboxed.
+/// A card: the one card recipe — elevated tonal surface,
+/// R_MD corners, soft shadow, no border (v0.1.12). Used
+/// where a block of content needs to read as one thing;
+/// panels themselves stay unboxed.
 pub fn card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
         .fill(pal.elevated)
-        .stroke(Stroke::new(1.0, pal.border))
         .rounding(R_MD)
         .shadow(egui::epaint::Shadow {
             offset: egui::vec2(0.0, 1.0),
@@ -2851,8 +2899,8 @@ pub struct CardSlots {
     pub meta: Rect,
 }
 
-/// Paint one item-card surface (elevated, hairline, card
-/// radius; selected/hover change colour only) and return its
+/// Paint one item-card surface (elevated tone, card
+/// radius; selected/hover change fill tone/glow only) and return its
 /// content slots. Geometry comes from tokens: CARD_PAD
 /// padding, CARD_IMAGE_H image, CARD_IMAGE_TITLE_GAP,
 /// title line, CARD_TITLE_META_GAP, meta line.
@@ -2863,20 +2911,18 @@ pub fn item_card(
     selected: bool,
     hovered: bool,
 ) -> CardSlots {
-    let fill = if selected { pal.accent_bg } else { pal.elevated };
-    ui.painter().rect(
-        rect,
-        tokens::RADIUS_CARD,
-        fill,
-        Stroke::new(
-            1.0,
-            if selected { pal.accent } else { pal.border },
-        ),
-    );
-    if hovered && !selected {
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CARD, pal.hover);
+    if selected {
+        paint_focus_glow(ui.painter(), rect, tokens::RADIUS_CARD, pal.accent);
     }
+    let fill = if selected {
+        pal.accent_bg
+    } else if hovered {
+        pal.hover
+    } else {
+        pal.elevated
+    };
+    ui.painter()
+        .rect_filled(rect, tokens::RADIUS_CARD, fill);
     let inner = rect.shrink(tokens::CARD_PAD);
     let image = Rect::from_min_size(inner.min, egui::vec2(inner.width(), tokens::CARD_IMAGE_H));
     let title = Rect::from_min_size(

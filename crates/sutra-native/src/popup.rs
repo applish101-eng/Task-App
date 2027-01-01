@@ -12,7 +12,8 @@
 //!   one small mesh + one tint rect per popup.
 //! - Plain colour / theme: a tinted surface derived from that
 //!   colour (never the stock raised grey).
-//! - Every popup: soft border, soft shadow, 12px radius
+//! - Every popup: tonal separation + soft shadow, 12px
+//!   radius, no border stroke anywhere (v0.1.12)
 //!   (drawer: 12px on the free edge), dialogs dim behind
 //!   (`scrim`).
 //! - Text is measured, not eyeballed: the tint/surface is
@@ -26,7 +27,7 @@
 //! reserved shape placeholders, so opening/hovering never
 //! moves layout; hover changes fill colour only.
 
-use eframe::egui::{self, Color32, Rect, Rounding, Stroke, Ui};
+use eframe::egui::{self, Color32, Rect, Rounding, Ui};
 
 use crate::background::cover_uv;
 use crate::theme::{Appearance, Palette};
@@ -300,11 +301,13 @@ pub fn inner_palette(pal: &Palette, theme: &PopupTheme) -> Palette {
             t -= 0.01;
         }
     };
-    p.elevated = step(0.04);
-    p.surface = step(0.07);
-    p.faint = step(0.05);
-    p.hover = step(0.11);
-    p.accent_bg = step(0.15);
+    // No borders (v0.1.12): inner steps are a full tone
+    // apart so controls/hover/selected separate by fill.
+    p.elevated = step(0.06);
+    p.surface = step(0.10);
+    p.faint = step(0.07);
+    p.hover = step(0.17);
+    p.accent_bg = step(0.22);
     p.well = if theme.dark {
         blend(surface, Color32::BLACK, 0.22)
     } else {
@@ -416,32 +419,58 @@ fn frost_mesh(frost: &Frost, rect: Rect, rounding: Rounding, screen: Rect) -> eg
     mesh
 }
 
+/// Card interaction state for `paint_card_surface`:
+/// hover/selected change fill tone (and the selected
+/// glow) only — geometry never moves, no border stroke.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CardState {
+    Rest,
+    Hover,
+    Selected,
+}
+
 /// Paint a card/note surface, more transparent than the
-/// submenu (v0.1.11, waa: cards more transparent in the
-/// background+blur theme; the submenu's subtle style is
-/// the reference, menus themselves unchanged): with a
-/// picture background, the matching crop of the
-/// already-blurred texture + the backdrop's own dim
-/// overlay + the light card tint (see `for_image`);
-/// solid/plain themes get the tinted `card_surface`. No
-/// live blur, no shadow (cards are level 1, popups level
-/// 2). `stroke` is the caller's border colour
-/// (hover/selection change colour only — geometry never
-/// moves). Text contrast: primary text clears 4.6:1 over
-/// `card_worst` (card tint over the dimmed extreme
-/// pixel); secondary/muted/meta are measured against the
-/// same worst case in `background::palette`.
+/// submenu (v0.1.11; the submenu's subtle style is the
+/// reference, menus themselves unchanged): with a picture
+/// background, the matching crop of the already-blurred
+/// texture + the backdrop's own dim overlay + the light
+/// card tint (see `for_image`); solid/plain themes get
+/// the tinted `card_surface`. No live blur. Separation
+/// is tonal + a soft shadow (v0.1.12 no-borders): hover
+/// lays a light tonal wash over the card, selected a
+/// stronger accent wash plus the soft accent glow.
+/// Text contrast: primary text clears 4.6:1 over
+/// `card_worst`; the washes step away from the text
+/// colour's opposite (toward text at low alpha on dark
+/// is capped so secondary still clears 4.5:1 — measured
+/// in `background::palette` against `card_worst` plus
+/// the wash in the tests below).
 pub fn paint_card_surface(
     ui: &Ui,
     pal: &Palette,
     rect: Rect,
     rounding: Rounding,
-    stroke: Color32,
+    state: CardState,
 ) {
     let theme = of(ui.ctx()).unwrap_or_else(|| {
         for_appearance(if pal.dark { Appearance::Dark } else { Appearance::Light })
     });
     let painter = ui.painter();
+    // Soft shadow: the card lifts off the backdrop by
+    // tone, never by an outline.
+    painter.add(
+        egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 2.0),
+            blur: 10.0,
+            spread: 0.0,
+            color: if pal.dark {
+                Color32::from_black_alpha(72)
+            } else {
+                Color32::from_rgba_unmultiplied(40, 32, 24, 34)
+            },
+        }
+        .as_shape(rect, rounding),
+    );
     match &theme.frost {
         Some(frost) => {
             let mesh = frost_mesh(frost, rect, rounding, ui.ctx().screen_rect());
@@ -453,11 +482,33 @@ pub fn paint_card_surface(
             painter.rect_filled(rect, rounding, theme.card_surface);
         }
     }
-    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, stroke));
+    match state {
+        CardState::Rest => {}
+        CardState::Hover => {
+            // One tone up: text-colour wash at low alpha.
+            let wash = Color32::from_rgba_unmultiplied(
+                pal.text.r(),
+                pal.text.g(),
+                pal.text.b(),
+                if pal.dark { 22 } else { 18 },
+            );
+            painter.rect_filled(rect, rounding, wash);
+        }
+        CardState::Selected => {
+            crate::components::paint_focus_glow(painter, rect, rounding, pal.accent);
+            let wash = Color32::from_rgba_unmultiplied(
+                pal.accent.r(),
+                pal.accent.g(),
+                pal.accent.b(),
+                44,
+            );
+            painter.rect_filled(rect, rounding, wash);
+        }
+    }
 }
 
 /// The one popup frame: shadow, frosted crop or tinted
-/// surface, theme tint, soft border — 12px radius unless the
+/// surface, theme tint, no border — 12px radius unless the
 /// caller passes drawer rounding. Content receives the
 /// inner palette; egui widgets inside (dropdowns, text
 /// fields, selectable rows) get matching visuals. The
@@ -481,7 +532,7 @@ pub fn themed_frame<R>(
         // egui-native widgets inside the popup match it too.
         let v = &mut ui.style_mut().visuals;
         v.window_fill = theme.surface;
-        v.window_stroke = Stroke::new(1.0_f32, theme.border);
+        v.window_stroke = egui::Stroke::NONE;
         v.window_rounding = Rounding::same(tokens::RADIUS_CARD);
         v.menu_rounding = Rounding::same(tokens::RADIUS_CARD);
         v.popup_shadow = theme.shadow;
@@ -491,14 +542,18 @@ pub fn themed_frame<R>(
         v.override_text_color = Some(inner_pal.text);
         v.widgets.inactive.bg_fill = inner_pal.surface;
         v.widgets.inactive.weak_bg_fill = inner_pal.surface;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, inner_pal.border);
+        v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
         v.widgets.hovered.bg_fill = inner_pal.hover;
         v.widgets.hovered.weak_bg_fill = inner_pal.hover;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, inner_pal.border);
+        v.widgets.hovered.bg_stroke = egui::Stroke::NONE;
         v.widgets.active.bg_fill = inner_pal.accent_bg;
         v.widgets.active.weak_bg_fill = inner_pal.accent_bg;
+        v.widgets.active.bg_stroke = egui::Stroke::NONE;
         v.widgets.open.bg_fill = inner_pal.hover;
         v.widgets.open.weak_bg_fill = inner_pal.hover;
+        v.widgets.open.bg_stroke = egui::Stroke::NONE;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+        v.selection.stroke = egui::Stroke::NONE;
         body(ui, &inner_pal)
     });
     let rect = inner.response.rect;
@@ -524,10 +579,9 @@ pub fn themed_frame<R>(
             paint.set(slots[2], egui::Shape::Noop);
         }
     }
-    paint.set(
-        slots[3],
-        egui::epaint::RectShape::stroke(rect, rounding, Stroke::new(1.0_f32, theme.border)),
-    );
+    // No border stroke (v0.1.12): tone + shadow separate
+    // the popup; slot 3 stays empty.
+    paint.set(slots[3], egui::Shape::Noop);
     inner
 }
 

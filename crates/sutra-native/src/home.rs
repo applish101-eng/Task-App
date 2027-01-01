@@ -1386,15 +1386,19 @@ impl SutraApp {
             ui.id().with(("home_widget", title)),
             Sense::click(),
         );
-        // Frosted card surface (submenu subtlety), border
-        // colour only on hover — geometry never moves.
+        // Frosted card surface; hover is a tonal wash —
+        // geometry never moves, no border.
         let hovered = ui.rect_contains_pointer(rect);
         crate::popup::paint_card_surface(
             ui,
             pal,
             rect,
             egui::Rounding::same(tokens::RADIUS_CARD),
-            if hovered { pal.secondary } else { pal.border },
+            if hovered {
+                crate::popup::CardState::Hover
+            } else {
+                crate::popup::CardState::Rest
+            },
         );
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -131,7 +131,9 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             // surfaces, cream text, warm hairlines. All values are
             // the skill §6 tokens.
             bg: color::CANVAS,
-            sidebar: color::CANVAS,
+            // No borders (v0.1.12): the sidebar is one tone
+            // darker than the canvas, cards one tone lighter.
+            sidebar: color::SIDEBAR,
             workspace: color::CANVAS,
             surface: color::RAISED,
             elevated: color::RAISED,
@@ -163,21 +165,21 @@ pub fn palette_for(appearance: Appearance) -> Palette {
             // Warm ivory translucent surfaces over the painted warm
             // backdrop (see paint_glass_backdrop). Text matches Light.
             bg: Color32::TRANSPARENT,
-            sidebar: rgba(0xF5, 0xF4, 0xED, 120),
+            sidebar: rgba(0xEA, 0xE6, 0xD9, 170),
             workspace: rgba(0xFA, 0xF9, 0xF5, 64),
-            surface: rgba(0xFF, 0xFE, 0xFA, 160),
-            elevated: rgba(0xFF, 0xFE, 0xFA, 232),
-            well: rgba(0xF0, 0xEE, 0xE6, 170),
+            surface: rgba(0xFF, 0xFE, 0xFA, 205),
+            elevated: rgba(0xFF, 0xFE, 0xFA, 240),
+            well: rgba(0xE3, 0xDF, 0xD2, 210),
             text: INK,
             secondary: color::TEXT_2_LIGHT,
             muted: color::TEXT_MUTED,
             meta: color::meta_on_canvas(false),
             error: color::error_text(false),
-            border: rgba(0x3D, 0x39, 0x29, 28),
+            border: rgba(0x3D, 0x39, 0x29, 28), // legacy tone value; never stroked
             accent: ACCENT_STRONG,
-            accent_bg: rgba(0xE8, 0xE6, 0xDC, 210),
-            hover: rgba(0xFF, 0xFE, 0xFA, 120),
-            faint: rgba(0xF0, 0xEE, 0xE6, 150),
+            accent_bg: rgba(0xDD, 0xD7, 0xC6, 235),
+            hover: rgba(0xE6, 0xE1, 0xD3, 220),
+            faint: rgba(0xED, 0xE9, 0xDD, 200),
             primary: INK,
             primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
             primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
@@ -194,23 +196,26 @@ pub fn palette_for(appearance: Appearance) -> Palette {
         Appearance::Light => Palette {
             // Claude light: ivory canvas, cream sidebar, parchment
             // wells, ink text, clay punctuation.
-            bg: color::IVORY,
-            sidebar: Color32::from_rgb(0xF5, 0xF4, 0xED),
-            workspace: color::IVORY,
+            // Light tonal ladder (v0.1.12): canvas stepped
+            // down so white cards, the darker sidebar and
+            // recessed wells separate by tone, no borders.
+            bg: color::IVORY_CANVAS,
+            sidebar: color::IVORY_SIDEBAR,
+            workspace: color::IVORY_CANVAS,
             surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            well: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+            well: color::IVORY_WELL,
             text: INK,
             secondary: color::TEXT_2_LIGHT,
             muted: color::TEXT_MUTED,
             meta: color::meta_on_canvas(false),
             error: color::error_text(false),
-            border: Color32::from_rgb(0xE4, 0xE2, 0xD9),
+            border: color::IVORY_SELECTED, // legacy tone value; never stroked
             // Deeper clay on ivory for link/accent readability.
             accent: ACCENT_STRONG,
-            accent_bg: Color32::from_rgb(0xE8, 0xE6, 0xDC),
-            hover: Color32::from_rgb(0xF0, 0xEE, 0xE6),
-            faint: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+            accent_bg: color::IVORY_SELECTED,
+            hover: color::IVORY_HOVER,
+            faint: color::IVORY_FAINT,
             primary: INK,
             primary_hover: Color32::from_rgb(0x2C, 0x2C, 0x2A),
             primary_press: Color32::from_rgb(0x00, 0x00, 0x00),
@@ -342,37 +347,45 @@ pub fn apply(
     } else {
         color::rgba(0xD9_77_57, 64)
     };
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    // No borders (v0.1.12): egui-native frames separate by
+    // tone + soft shadow only. Selection is a fill wash.
+    v.selection.stroke = Stroke::NONE;
     v.hyperlink_color = p.accent;
-    v.window_stroke = Stroke::new(1.0, popup.border);
+    v.window_stroke = Stroke::NONE;
     v.window_rounding = Rounding::same(R_LG);
     v.menu_rounding = Rounding::same(R_MD);
     v.popup_shadow = popup.shadow;
     v.window_shadow = popup.shadow;
 
-    // Inactive widgets: flat surface, hairline border.
+    // Inactive widgets: tonal surface, no border stroke.
     v.widgets.inactive.bg_fill = p.surface;
     v.widgets.inactive.weak_bg_fill = p.surface;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.rounding = R;
     v.widgets.inactive.fg_stroke = Stroke::new(1.5, p.secondary);
     // Hover: gentle lift via hover background.
     v.widgets.hovered.bg_fill = p.hover;
     v.widgets.hovered.weak_bg_fill = p.hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
     v.widgets.hovered.rounding = R;
     v.widgets.hovered.fg_stroke = Stroke::new(1.5, p.text);
-    // Active/pressed: raised warm fill, clay focus stroke.
+    // Active/pressed/focused: a full tone step of fill
+    // (egui has no glow hook; own components paint the
+    // accent glow — see components::paint_focus_glow).
     v.widgets.active.bg_fill = p.accent_bg;
     v.widgets.active.weak_bg_fill = p.accent_bg;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    v.widgets.active.bg_stroke = Stroke::NONE;
     v.widgets.active.rounding = R;
     v.widgets.active.fg_stroke = Stroke::new(1.5, p.accent);
     // Open menus/popups.
     v.widgets.open.bg_fill = p.hover;
     v.widgets.open.weak_bg_fill = p.hover;
+    v.widgets.open.bg_stroke = Stroke::NONE;
     v.widgets.open.rounding = R;
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
     v.widgets.noninteractive.rounding = R;
+    // Scrollbar thumb paints from the widget fills above
+    // (tonal, stroke-free since bg_stroke is NONE).
     ctx.set_visuals(v);
 
     let mut style = (*ctx.style()).clone();

@@ -238,7 +238,7 @@ impl SutraApp {
                     &pal,
                     rect,
                     egui::Rounding::ZERO,
-                    pal.border,
+                    crate::popup::CardState::Rest,
                 );
                 egui::Frame::none()
                     .fill(egui::Color32::TRANSPARENT)

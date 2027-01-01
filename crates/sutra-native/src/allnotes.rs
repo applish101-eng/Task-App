@@ -1752,23 +1752,22 @@ impl SutraApp {
                     );
                     let selected = st.selected.as_deref() == Some(rel.as_str());
                     let checked = st.checked.contains(rel);
-                    // Frosted card (submenu subtlety over a
-                    // picture background, tinted surface on
-                    // plain themes); hover/selection change
-                    // stroke colour only, never geometry.
-                    let stroke = if selected || checked {
-                        pal.accent
+                    // Frosted card; hover/selection change
+                    // fill tone/glow only, never geometry,
+                    // no border (v0.1.12).
+                    let state = if selected || checked {
+                        crate::popup::CardState::Selected
                     } else if ui.rect_contains_pointer(rect) {
-                        pal.secondary
+                        crate::popup::CardState::Hover
                     } else {
-                        pal.border
+                        crate::popup::CardState::Rest
                     };
                     crate::popup::paint_card_surface(
                         ui,
                         pal,
                         rect,
                         egui::Rounding::same(tokens::RADIUS_CARD),
-                        stroke,
+                        state,
                     );
 
                     let inner = rect.shrink(tokens::OBJECT_CARD_PAD);
@@ -2068,7 +2067,7 @@ impl SutraApp {
                         pal,
                         tile,
                         egui::Rounding::same(tokens::RADIUS_CONTROL),
-                        pal.border,
+                        crate::popup::CardState::Rest,
                     );
                     self.paint_note_icon(
                         ui,

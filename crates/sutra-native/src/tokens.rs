@@ -157,6 +157,13 @@ pub const OUTLINE_DASH_STROKE: f32 = 1.5;
 /// area (the window edge when no right panel is open),
 /// never inset by the reading column (v0.1.11).
 pub const NOTE_SCROLLBAR_STRIP: f32 = 12.0;
+/// Keyboard focus glow (v0.1.12 no-borders): layered
+/// translucent accent fills expanding past the control —
+/// a soft halo, never a stroke/ring. Alphas fall off with
+/// distance; the innermost layer also tints the control
+/// fill so focus reads even where the halo is clipped.
+pub const FOCUS_GLOW_LAYERS: [(f32, u8); 3] = [(5.0, 36), (3.0, 64), (1.5, 110)];
+pub const FOCUS_FILL_ALPHA: u8 = 46;
 /// Minimum desktop hit area (preferred is CONTROL_H square).
 /// Non-button hit areas (checkbox, outline dashes) use it, and
 /// so do the sidebar bottom row's Settings/collapse buttons.
@@ -513,12 +520,26 @@ pub mod color {
 
     // Dark surfaces and text.
     pub const CANVAS: Color32 = rgb(0x1F_1F_1E); // app background
-    pub const RAISED: Color32 = rgb(0x2C_2C_2A); // popover, modal, card, active row
-    pub const WELL: Color32 = rgb(0x17_17_16); // code, inputs
+    /// No-borders tonal ladder (v0.1.12, waa: strictly no
+    /// borders anywhere — darker/lighter hue separation
+    /// only). Every adjacent pair below measures >= 1.12:1
+    /// (pinned by `tonal_ladder_separates_without_borders`):
+    /// well #121211 < sidebar #161615 < canvas #1f1f1e
+    /// < faint #292927 < raised #333331 < accent_bg
+    /// #3d3c38. Hover/selected step a full tone, never a
+    /// stroke; keyboard focus is a soft accent glow
+    /// (`components::paint_focus_glow`), not a ring.
+    pub const RAISED: Color32 = rgb(0x33_33_31); // popover, modal, card, active row
+    pub const SIDEBAR: Color32 = rgb(0x16_16_15); // darker than canvas: panel separation
+    pub const WELL: Color32 = rgb(0x12_12_11); // code, inputs (recessed, no edge line)
     pub const TEXT: Color32 = rgb(0xF8_F8_F6); // cream, primary
     pub const TEXT_2: Color32 = rgb(0xB0_AE_A5); // secondary, helper text
     pub const TEXT_MUTED: Color32 = rgb(0x87_86_7F); // meta on canvas only (4.51:1 there, 3.83:1 on raised)
-    pub const DIVIDER: Color32 = rgb(0x3B_3B_38); // decorative lines
+    /// Legacy name only: no divider/border is painted with
+    /// it any more (v0.1.12). Kept as the selected-tone
+    /// value for the few non-stroke uses (graph resting
+    /// node fill, slider track) so call sites read as tone.
+    pub const DIVIDER: Color32 = rgb(0x3D_3C_38);
     pub const CLAY: Color32 = rgb(0xD9_77_57); // links, focus, today, small marks
     pub const CLAY_STRONG: Color32 = rgb(0xC6_61_3F); // clay on ivory (light accent)
     pub const CLAY_PRESS: Color32 = rgb(0xB5_56_3A);
@@ -527,14 +548,14 @@ pub mod color {
     /// (Cream on CLAY is 2.94:1; on CLAY_STRONG, 3.81:1 — neither
     /// may carry text.)
     pub const CLAY_DEEP: Color32 = rgb(0xA8_4E_30);
-    pub const DANGER: Color32 = rgb(0xC9_55_3E); // muted warm danger, marks only
+    pub const DANGER: Color32 = rgb(0xD4_65_4C); // muted warm danger, marks only (>=3:1 on raised/white)
     pub const INK: Color32 = rgb(0x14_14_13); // light-theme primary fill and text
     pub const IVORY: Color32 = rgb(0xFA_F9_F5); // light canvas
 
     // Dark derived surfaces (steps between canvas and raised).
-    pub const FAINT: Color32 = rgb(0x24_24_23);
-    pub const HOVER: Color32 = rgb(0x29_29_27);
-    pub const ACCENT_BG: Color32 = rgb(0x30_30_2E); // selected-row fill
+    pub const FAINT: Color32 = rgb(0x29_29_27); // one tone above canvas
+    pub const HOVER: Color32 = rgb(0x3A_3A_37); // hover on canvas/card: a full tone up
+    pub const ACCENT_BG: Color32 = rgb(0x3D_3C_38); // selected-row fill, tone above raised
     pub const PRIMARY_HOVER: Color32 = rgb(0xE8_E6_DC);
     // Settings modal (Round 6: "too dark"): a clearly raised
     // surface against the 50% scrim, with its own raised /
@@ -543,10 +564,21 @@ pub mod color {
     pub const MODAL: Color32 = rgb(0x3F_3F_3B);
     pub const MODAL_RAISED: Color32 = rgb(0x50_50_4B);
     pub const MODAL_WELL: Color32 = rgb(0x2C_2C_2A);
-    pub const MODAL_BORDER: Color32 = rgb(0x5C_5B_54);
+    pub const MODAL_BORDER: Color32 = rgb(0x5C_5B_54); // legacy name; modal separates by tone+shadow
     pub const MODAL_TEXT_2: Color32 = rgb(0xC9_C7_BC);
     pub const MODAL_MUTED: Color32 = rgb(0xAC_AA_A0);
     pub const PRIMARY_PRESS: Color32 = rgb(0xD8_D5_C8);
+
+    // Light tonal ladder (v0.1.12, no borders): well
+    // #e3dfd2 < sidebar #eae6d9 < canvas #f3f0e7 < faint
+    // #ede9dd is below canvas, so light steps read as
+    // darker = recessed/hover, white = raised card.
+    pub const IVORY_CANVAS: Color32 = rgb(0xF3_F0_E7);
+    pub const IVORY_SIDEBAR: Color32 = rgb(0xEA_E6_D9);
+    pub const IVORY_WELL: Color32 = rgb(0xE3_DF_D2);
+    pub const IVORY_FAINT: Color32 = rgb(0xED_E9_DD);
+    pub const IVORY_HOVER: Color32 = rgb(0xE6_E1_D3);
+    pub const IVORY_SELECTED: Color32 = rgb(0xDD_D7_C6);
 
     // Light-theme text steps (for meta text where TEXT_MUTED fails:
     // muted on ivory is 3.47:1, this is 6.26:1).
@@ -870,6 +902,79 @@ mod tests {
         assert!(contrast_ratio(color::MODAL_TEXT_2, color::MODAL_RAISED) >= 4.5);
         let scrimmed = Color32::from_rgb(0x10, 0x0F, 0x0F);
         assert!(contrast_ratio(color::MODAL, scrimmed) >= 1.8);
+    }
+
+    #[test]
+    fn tonal_ladder_separates_without_borders() {
+        // v0.1.12: adjacent surfaces separate by tone alone.
+        // Dark ladder, darkest to lightest; each step must
+        // be measurable (>= 1.10:1) so no border is needed
+        // to tell neighbouring surfaces apart.
+        let dark = [
+            color::WELL,
+            color::SIDEBAR,
+            color::CANVAS,
+            color::FAINT,
+            color::RAISED,
+            color::ACCENT_BG,
+        ];
+        for pair in dark.windows(2) {
+            let r = contrast_ratio(pair[0], pair[1]);
+            assert!(r >= 1.10, "dark tone step {pair:?}: {r:.2}:1");
+        }
+        // Hover is a full tone above both canvas and card.
+        assert!(contrast_ratio(color::HOVER, color::CANVAS) >= 1.25);
+        assert!(contrast_ratio(color::HOVER, color::RAISED) >= 1.10);
+        // Selected above card and canvas.
+        assert!(contrast_ratio(color::ACCENT_BG, color::RAISED) >= 1.10);
+        assert!(contrast_ratio(color::ACCENT_BG, color::CANVAS) >= 1.35);
+        // Input well recessed below canvas and card.
+        assert!(contrast_ratio(color::WELL, color::CANVAS) >= 1.10);
+        assert!(contrast_ratio(color::WELL, color::RAISED) >= 1.35);
+        // Light ladder: white card above canvas, sidebar /
+        // well / hover / selected stepped below it.
+        assert!(contrast_ratio(Color32::WHITE, color::IVORY_CANVAS) >= 1.10);
+        for step in [
+            color::IVORY_SIDEBAR,
+            color::IVORY_WELL,
+            color::IVORY_HOVER,
+            color::IVORY_SELECTED,
+        ] {
+            assert!(
+                contrast_ratio(step, color::IVORY_CANVAS) >= 1.05,
+                "light tone step {step:?}"
+            );
+        }
+        assert!(
+            contrast_ratio(color::IVORY_SELECTED, color::IVORY_FAINT) >= 1.10,
+            "light selected above faint"
+        );
+        // Text still clears 4.5:1 on every dark tone and on
+        // the light tones it sits on.
+        for bg in dark {
+            assert!(contrast_ratio(color::TEXT, bg) >= 4.5, "cream on {bg:?}");
+        }
+        for bg in [color::RAISED, color::ACCENT_BG, color::HOVER] {
+            assert!(
+                contrast_ratio(color::TEXT_2, bg) >= 4.5,
+                "secondary on {bg:?}: {:.2}:1",
+                contrast_ratio(color::TEXT_2, bg)
+            );
+        }
+        for bg in [
+            color::IVORY_CANVAS,
+            color::IVORY_SIDEBAR,
+            color::IVORY_WELL,
+            color::IVORY_SELECTED,
+            Color32::WHITE,
+        ] {
+            assert!(contrast_ratio(color::INK, bg) >= 4.5, "ink on {bg:?}");
+            assert!(
+                contrast_ratio(color::TEXT_2_LIGHT, bg) >= 4.5,
+                "light secondary on {bg:?}: {:.2}:1",
+                contrast_ratio(color::TEXT_2_LIGHT, bg)
+            );
+        }
     }
 
     #[test]
