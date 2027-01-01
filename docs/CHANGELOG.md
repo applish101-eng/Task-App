@@ -4,6 +4,40 @@ Version history for the native app (pure Rust, egui). A release
 goes out only when the owner says "release" and the version tag
 is pushed; see `LifeOS-Update-Setup.md`.
 
+## 0.1.11 — Transparent cards, edge scrollbar, smaller outline (2027-01-01)
+
+Version bumped to 0.1.11 locally; not pushed, tagged or
+released — awaiting approval. No exe sent.
+
+- **More transparent cards:** over a picture (background
+  + blur) theme, All-notes cards, Home widget cards and
+  note surfaces now paint the blurred crop + the
+  backdrop's own dim + a light card tint, instead of the
+  menu-alpha tint over the undimmed crop. Card tint alpha
+  is the smallest value (floor 72/255, vs the menu's
+  186 dark / 192 light) that keeps primary text ≥4.6:1
+  over the dimmed extreme pixel; at the default 70% dim
+  cards sit at that floor and the picture shows through
+  near backdrop strength. At lower dims the alpha rises
+  only as far as contrast needs. Menus/submenus keep the
+  exact subtlety from 0.1.10. Secondary/muted/meta are
+  measured against the card worst case too.
+- **Note scrollbar at the edge:** the note/page scroll
+  area spans the full centre width, so the scrollbar
+  hugs the rightmost edge of the centre area (the window
+  edge when no right panel is open) instead of sitting
+  inset by the reading column. The column stays centred
+  inside the scroll area; the centre-margin slider now
+  applies on the left only for note/page. Split's right
+  pane follows the same edge rule.
+- **Smaller chapter markers:** outline dashes shrink
+  (S6/S4/S3 → S4/S3/S2, 1.5px stroke), only slightly
+  visible at rest (secondary at 55%; current section
+  full text colour, hover/open secondary), in a slim
+  20px rail just left of the scrollbar strip (was a 40px
+  gutter). The hover trigger never enters the scrollbar
+  strip; the popover still opens 4px beside the dashes.
+
 ## 0.1.10 — Home/cards fix round (2026-12-31)
 
 Version bumped to 0.1.10 locally; not pushed, tagged or
